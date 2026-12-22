@@ -37,4 +37,52 @@ std::string IosRuntime::buildMissingApiReport(const std::vector<std::string>& mi
     return oss.str();
 }
 
+void IosRuntime::resetShimState() {
+    autoreleasePoolStack_.clear();
+    nextPoolToken_ = 0x100001ULL;
+}
+
+bool IosRuntime::handleMinimalObjcShim(
+    const std::string& symbolName,
+    uint64_t argX0,
+    uint64_t& outReturnX0,
+    std::string& outNote
+) {
+    if (symbolName == "_objc_autoreleasePoolPush") {
+        const uint64_t token = nextPoolToken_++;
+        autoreleasePoolStack_.push_back(token);
+        outReturnX0 = token;
+        std::ostringstream oss;
+        oss << "HLE shim _objc_autoreleasePoolPush() -> pool=0x" << std::hex << token
+            << std::dec << " (depth=" << autoreleasePoolStack_.size() << ")";
+        outNote = oss.str();
+        return true;
+    }
+    if (symbolName == "_objc_autoreleasePoolPop") {
+        while (!autoreleasePoolStack_.empty()) {
+            const uint64_t top = autoreleasePoolStack_.back();
+            autoreleasePoolStack_.pop_back();
+            if (top == argX0) break;
+        }
+        outReturnX0 = 0;
+        outNote = "HLE shim _objc_autoreleasePoolPop() (depth=" + std::to_string(autoreleasePoolStack_.size()) + ")";
+        return true;
+    }
+    if (symbolName == "_objc_retain" ||
+        symbolName == "_objc_retainAutorelease" ||
+        symbolName == "_objc_retainAutoreleasedReturnValue" ||
+        symbolName == "_objc_autoreleaseReturnValue" ||
+        symbolName == "_objc_claimAutoreleasedReturnValue") {
+        outReturnX0 = argX0;
+        outNote = "HLE shim " + symbolName + "() pass-through (X0 preserved)";
+        return true;
+    }
+    if (symbolName == "_objc_release") {
+        outReturnX0 = 0;
+        outNote = "HLE shim _objc_release() (no-op in trace arena)";
+        return true;
+    }
+    return false;
+}
+
 } // namespace loko2k

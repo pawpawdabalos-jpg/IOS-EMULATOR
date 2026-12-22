@@ -53,6 +53,14 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     return EngineStatus::Ok;
 }
 
+void Arm64Engine::resumeFromShim(uint64_t returnValueX0) {
+    state_.x[0] = returnValueX0;
+    state_.pc = state_.x[30];
+    state_.halted = (state_.pc == 0);
+    state_.instructionsExecuted++;
+    lastTrapTarget_ = 0;
+}
+
 EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError) {
     if (!memoryBase_ || state_.pc + 4 > memorySize_) {
         outError = "ARM64 PC out of mapped guest memory bounds";
@@ -104,6 +112,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         tr << (link ? "BLR" : "BR") << " X" << rn << " -> 0x" << std::hex << target;
         outTrace = tr.str();
         if (target == 0 || target + 4 > memorySize_) {
+            if (link) state_.x[30] = curPc + 4;
             lastTrapTarget_ = target;
             outError = std::string(link ? "BLR" : "BR") + " jumped to unresolved/unmapped target (requires dyld/runtime shim).";
             state_.halted = true;
@@ -145,6 +154,92 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
            << (take ? " [taken]" : " [not taken]");
         outTrace = tr.str();
         state_.pc = take ? static_cast<uint64_t>(static_cast<int64_t>(curPc) + delta) : (curPc + 4);
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // B.cond imm19
+    if ((insn & 0xFF000010u) == 0x54000000u) {
+        const uint32_t cond = insn & 0xFu;
+        int64_t imm19 = static_cast<int64_t>((insn >> 5) & 0x7FFFFu);
+        if (imm19 & (1LL << 18)) imm19 |= ~((1LL << 19) - 1);
+        const bool n = ((state_.pstate >> 31) & 1ULL) != 0;
+        const bool z = ((state_.pstate >> 30) & 1ULL) != 0;
+        const bool c = ((state_.pstate >> 29) & 1ULL) != 0;
+        const bool v = ((state_.pstate >> 28) & 1ULL) != 0;
+        bool take = false;
+        switch (cond) {
+            case 0x0: take = z; break;
+            case 0x1: take = !z; break;
+            case 0x2: take = c; break;
+            case 0x3: take = !c; break;
+            case 0x4: take = n; break;
+            case 0x5: take = !n; break;
+            case 0x6: take = v; break;
+            case 0x7: take = !v; break;
+            case 0x8: take = c && !z; break;
+            case 0x9: take = !c || z; break;
+            case 0xA: take = (n == v); break;
+            case 0xB: take = (n != v); break;
+            case 0xC: take = !z && (n == v); break;
+            case 0xD: take = z || (n != v); break;
+            default: take = true; break;
+        }
+        const int64_t delta = imm19 * 4;
+        tr << "B.cond(" << cond << ") " << (delta >= 0 ? "+" : "") << delta << (take ? " [taken]" : " [not taken]");
+        outTrace = tr.str();
+        state_.pc = take ? static_cast<uint64_t>(static_cast<int64_t>(curPc) + delta) : (curPc + 4);
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // TBZ / TBNZ
+    if ((insn & 0x7E000000u) == 0x36000000u) {
+        const bool isNz = (insn & 0x01000000u) != 0;
+        const uint32_t bitPos = (((insn >> 31) & 1u) << 5) | ((insn >> 19) & 0x1Fu);
+        const uint32_t rt = insn & 0x1Fu;
+        int64_t imm14 = static_cast<int64_t>((insn >> 5) & 0x3FFFu);
+        if (imm14 & (1LL << 13)) imm14 |= ~((1LL << 14) - 1);
+        const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
+        const bool bitSet = ((val >> bitPos) & 1ULL) != 0;
+        const bool take = isNz ? bitSet : !bitSet;
+        const int64_t delta = imm14 * 4;
+        tr << (isNz ? "TBNZ" : "TBZ") << " X" << rt << ", #" << bitPos << ", " << (delta >= 0 ? "+" : "") << delta
+           << (take ? " [taken]" : " [not taken]");
+        outTrace = tr.str();
+        state_.pc = take ? static_cast<uint64_t>(static_cast<int64_t>(curPc) + delta) : (curPc + 4);
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LDUR / STUR (unscaled signed 9-bit offset, 32-bit & 64-bit)
+    if ((insn & 0xBFA00C00u) == 0xB8000000u) {
+        const bool is64 = (insn & 0x40000000u) != 0;
+        const bool isLoad = (insn & 0x00400000u) != 0;
+        int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+        if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+        const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+        const size_t width = is64 ? 8u : 4u;
+        if (addr + width > memorySize_) {
+            outError = std::string(isLoad ? "LDUR" : "STUR") + " memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        if (isLoad) {
+            uint64_t val = 0;
+            std::memcpy(&val, memoryBase_ + addr, width);
+            if (rt < 31) state_.x[rt] = val;
+        } else {
+            const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
+            std::memcpy(memoryBase_ + addr, &val, width);
+        }
+        tr << (isLoad ? "LDUR" : "STUR") << (is64 ? " X" : " W") << rt << ", ["
+           << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << imm9 << "]";
+        outTrace = tr.str();
+        state_.pc += 4;
         state_.instructionsExecuted++;
         return EngineStatus::Ok;
     }

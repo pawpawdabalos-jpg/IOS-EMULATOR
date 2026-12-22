@@ -35,6 +35,7 @@ public:
     void shutdown();
     EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
+    void resumeFromShim(uint64_t returnValueX0);
     std::string formatRegisterDump() const;
     uint8_t* memoryBase() const { return memoryBase_; }
     size_t memorySize() const { return memorySize_; }
@@ -54,6 +55,19 @@ class IosRuntime {
 public:
     EngineStatus auditDylibs(const std::vector<std::string>& dylibs, std::vector<std::string>& missingOut);
     std::string buildMissingApiReport(const std::vector<std::string>& missingOut) const;
+    // Clean-room HLE shim for foundational Obj-C lifecycle primitives during entry stepping.
+    // Returns true if handled honestly with real state tracking.
+    bool handleMinimalObjcShim(
+        const std::string& symbolName,
+        uint64_t argX0,
+        uint64_t& outReturnX0,
+        std::string& outNote
+    );
+    void resetShimState();
+
+private:
+    std::vector<uint64_t> autoreleasePoolStack_;
+    uint64_t nextPoolToken_ = 0x100001ULL;
 };
 
 // D. Metal to Vulkan Graphics Backend

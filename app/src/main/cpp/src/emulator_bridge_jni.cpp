@@ -258,8 +258,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return env->NewStringUTF(out.c_str());
     }
 
+    gRuntime.resetShimState();
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 64 ? maxSteps : 16;
+    const int limit = maxSteps > 0 && maxSteps <= 128 ? maxSteps : 64;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -267,16 +268,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         auto rc = gCpu.stepInstruction(traceLine, stepErr);
         out += "  " + traceLine + "\n";
         if (rc != loko2k::EngineStatus::Ok) {
-            out += "TRAP: " + stepErr + "\n";
             if (rc == loko2k::EngineStatus::MissingRuntimeApi) {
                 const uint64_t tgt = gCpu.lastTrapTarget();
                 if ((tgt & (1ULL << 63)) != 0) {
-                    // Decode dyld_chained_ptr_64_bind / dyld_chained_ptr_arm64e_bind24
                     const uint32_t ordinal =
                         (img.chainedPointerFormat == 1 || img.chainedPointerFormat == 7 || img.chainedPointerFormat == 9)
                             ? static_cast<uint32_t>(tgt & 0xFFFFULL)
                             : static_cast<uint32_t>(tgt & 0x00FFFFFFULL);
                     const uint32_t nextStride = static_cast<uint32_t>((tgt >> 51) & 0xFFFu);
+                    if (ordinal < img.chainedImports.size()) {
+                        const auto& sym = img.chainedImports[ordinal];
+                        uint64_t shimRet = 0;
+                        std::string shimNote;
+                        if (gRuntime.handleMinimalObjcShim(sym.name, gCpu.state().x[0], shimRet, shimNote)) {
+                            out += "  -> " + shimNote + "\n";
+                            gCpu.resumeFromShim(shimRet);
+                            continue;
+                        }
+                    }
+                    out += "TRAP: " + stepErr + "\n";
                     std::ostringstream bd;
                     bd << "CHAINED BIND DECODE:\n"
                        << "  Pointer : 0x" << std::hex << tgt << std::dec
@@ -291,8 +301,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         bd << "  Symbol  : ordinal out of range (" << img.chainedImports.size() << " loaded)\n";
                     }
                     out += bd.str();
+                    break;
                 }
             }
+            out += "TRAP: " + stepErr + "\n";
             break;
         }
     }

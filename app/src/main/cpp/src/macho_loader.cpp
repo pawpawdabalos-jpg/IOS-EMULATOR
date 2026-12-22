@@ -397,6 +397,74 @@ MapReport MachOLoader::mapSegments(
         }
     }
 
+    // Apply real DYLD_CHAINED_PTR_64_OFFSET (fmt=6) rebases while preserving bind tags (bit 63 == 1)
+    if (image.hasChainedFixups && image.chainedPointerFormat == 6 && image.chainedFixupsSize >= sizeof(ChainedFixupsHeader)) {
+        const uint64_t fixupsPos = image.sliceFileOffset + static_cast<uint64_t>(image.chainedFixupsOffset);
+        file.clear();
+        file.seekg(static_cast<std::streamoff>(fixupsPos), std::ios::beg);
+        ChainedFixupsHeader fh{};
+        file.read(reinterpret_cast<char*>(&fh), sizeof(fh));
+        if (file.gcount() == static_cast<std::streamsize>(sizeof(fh)) &&
+            fh.startsOffset + sizeof(uint32_t) <= image.chainedFixupsSize) {
+            file.seekg(static_cast<std::streamoff>(fixupsPos + fh.startsOffset), std::ios::beg);
+            uint32_t segCount = 0;
+            file.read(reinterpret_cast<char*>(&segCount), sizeof(segCount));
+            if (segCount > 0 && segCount <= 64 &&
+                fh.startsOffset + 4u + static_cast<uint64_t>(segCount) * 4u <= image.chainedFixupsSize) {
+                std::vector<uint32_t> segOffsets(segCount);
+                file.read(reinterpret_cast<char*>(segOffsets.data()), static_cast<std::streamsize>(segCount * 4u));
+                for (uint32_t sOff : segOffsets) {
+                    if (sOff == 0) continue;
+                    const uint64_t segStartPos = static_cast<uint64_t>(fh.startsOffset) + sOff;
+                    if (segStartPos + 22u > image.chainedFixupsSize) continue;
+
+                    uint8_t segHdr[22]{};
+                    file.seekg(static_cast<std::streamoff>(fixupsPos + segStartPos), std::ios::beg);
+                    file.read(reinterpret_cast<char*>(segHdr), sizeof(segHdr));
+                    if (file.gcount() != 22) continue;
+
+                    uint16_t pageSize = 0;
+                    uint16_t ptrFmt = 0;
+                    uint64_t segOffset = 0;
+                    uint16_t pageCount = 0;
+                    std::memcpy(&pageSize, segHdr + 4, 2);
+                    std::memcpy(&ptrFmt, segHdr + 6, 2);
+                    std::memcpy(&segOffset, segHdr + 8, 8);
+                    std::memcpy(&pageCount, segHdr + 20, 2);
+                    if (ptrFmt != 6 || pageSize == 0 || pageCount == 0 || pageCount > 16384u) continue;
+                    if (segStartPos + 22u + static_cast<uint64_t>(pageCount) * 2u > image.chainedFixupsSize) continue;
+
+                    std::vector<uint16_t> pageStarts(pageCount);
+                    file.read(reinterpret_cast<char*>(pageStarts.data()), static_cast<std::streamsize>(pageCount * 2u));
+                    for (uint16_t p = 0; p < pageCount; ++p) {
+                        const uint16_t ps = pageStarts[p];
+                        if (ps == 0xFFFFu || (ps & 0x8000u) != 0) continue; // NONE or multi-start skipped safely
+                        uint64_t cursorOff = segOffset + static_cast<uint64_t>(p) * pageSize + ps;
+                        for (uint32_t hop = 0; hop < 4096u; ++hop) {
+                            if (cursorOff + 8u > guestMemorySize) break;
+                            uint64_t raw = 0;
+                            std::memcpy(&raw, guestMemoryBase + cursorOff, 8);
+                            const bool isBind = (raw & (1ULL << 63)) != 0;
+                            const uint32_t nextStride = static_cast<uint32_t>((raw >> 51) & 0xFFFu);
+                            if (isBind) {
+                                report.bindsDetected++;
+                            } else {
+                                const uint64_t target = raw & 0x0000000FFFFFFFFFULL;
+                                const uint64_t high8 = (raw >> 36) & 0xFFULL;
+                                const uint64_t cleanPtr = target | (high8 << 56);
+                                std::memcpy(guestMemoryBase + cursorOff, &cleanPtr, 8);
+                                report.rebasesApplied++;
+                            }
+                            if (nextStride == 0) break;
+                            cursorOff += static_cast<uint64_t>(nextStride) * 4ULL;
+                        }
+                    }
+                }
+            }
+        }
+        oss << "| Rebases=" << report.rebasesApplied << " Binds=" << report.bindsDetected << " ";
+    }
+
     if (image.entryPointOffset > 0 && image.textVmAddr >= baseVm) {
         report.entryGuestOffset = (image.textVmAddr - baseVm) + image.entryPointOffset;
     } else {
