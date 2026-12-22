@@ -18,8 +18,14 @@ public:
 };
 
 // B. ARM64 CPU Engine (Real A64 Interpreter Stepper)
+struct NeonReg {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+};
+
 struct Arm64CpuState {
     std::array<uint64_t, 31> x{}; // X0 - X30
+    std::array<NeonReg, 32> v{};  // V0 - V31 (S/D/Q FP & SIMD)
     uint64_t sp = 0;
     uint64_t pc = 0;
     uint64_t pstate = 0;

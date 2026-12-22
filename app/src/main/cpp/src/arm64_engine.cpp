@@ -255,6 +255,175 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // STP / LDP (SIMD/FP: S=32b, D=64b, Q=128b; post-index, signed offset, pre-index)
+    if ((insn & 0x3E000000u) == 0x2C000000u) {
+        const uint32_t opc = (insn >> 30) & 0x3u;
+        const uint32_t mode = (insn >> 23) & 0x3u;
+        if (opc <= 2u && (mode == 1u || mode == 2u || mode == 3u)) {
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const size_t width = (opc == 0u) ? 4u : (opc == 1u ? 8u : 16u);
+            int64_t imm7 = static_cast<int64_t>((insn >> 15) & 0x7Fu);
+            if (imm7 & (1LL << 6)) imm7 |= ~((1LL << 7) - 1);
+            const int64_t off = imm7 * static_cast<int64_t>(width);
+            const uint32_t rt2 = (insn >> 10) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+            const uint64_t addr = (mode == 1u) ? base : static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+            if (addr + width * 2u > memorySize_) {
+                outError = std::string(isLoad ? "LDP(FP)" : "STP(FP)") + " memory access out of mapped guest arena bounds.";
+                state_.halted = true;
+                return EngineStatus::MemoryAllocationFailed;
+            }
+            if (isLoad) {
+                state_.v[rt] = {};
+                state_.v[rt2] = {};
+                std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
+                std::memcpy(&state_.v[rt2], memoryBase_ + addr + width, width);
+            } else {
+                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                std::memcpy(memoryBase_ + addr + width, &state_.v[rt2], width);
+            }
+            if (mode == 1u || mode == 3u) {
+                const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+                if (rn == 31) state_.sp = updated; else state_.x[rn] = updated;
+            }
+            const char regPrefix = (opc == 0u) ? 'S' : (opc == 1u ? 'D' : 'Q');
+            tr << (isLoad ? "LDP " : "STP ") << regPrefix << rt << ", " << regPrefix << rt2 << ", ["
+               << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << off << "]"
+               << (mode == 3u ? "!" : (mode == 1u ? " (post)" : ""));
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // STR / LDR (SIMD/FP unsigned immediate: B/H/S/D/Q)
+    if ((insn & 0x3F000000u) == 0x3D000000u) {
+        const uint32_t size = (insn >> 30) & 0x3u;
+        const uint32_t opc = (insn >> 22) & 0x3u;
+        if (size == 0u || (opc & 2u) == 0u) {
+            const bool isQ = (size == 0u) && ((opc & 2u) != 0);
+            const bool isLoad = (opc & 1u) != 0;
+            const size_t width = isQ ? 16u : (1u << size);
+            const uint64_t imm12 = (insn >> 10) & 0xFFFu;
+            const uint64_t off = imm12 * width;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+            const uint64_t addr = base + off;
+            if (addr + width > memorySize_) {
+                outError = std::string(isLoad ? "LDR(FP)" : "STR(FP)") + " memory access out of mapped guest arena bounds.";
+                state_.halted = true;
+                return EngineStatus::MemoryAllocationFailed;
+            }
+            if (isLoad) {
+                state_.v[rt] = {};
+                std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
+            } else {
+                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+            }
+            const char rp = isQ ? 'Q' : (size == 3u ? 'D' : (size == 2u ? 'S' : (size == 1u ? 'H' : 'B')));
+            tr << (isLoad ? "LDR " : "STR ") << rp << rt << ", ["
+               << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // LDRB / STRB (unsigned immediate)
+    if ((insn & 0xFF800000u) == 0x39000000u) {
+        const bool isLoad = (insn & 0x00400000u) != 0;
+        const uint64_t off = (insn >> 10) & 0xFFFu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+        const uint64_t addr = base + off;
+        if (addr + 1u > memorySize_) {
+            outError = std::string(isLoad ? "LDRB" : "STRB") + " memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        if (isLoad) {
+            if (rt < 31) state_.x[rt] = memoryBase_[addr];
+        } else {
+            memoryBase_[addr] = static_cast<uint8_t>((rt < 31) ? (state_.x[rt] & 0xFFu) : 0u);
+        }
+        tr << (isLoad ? "LDRB W" : "STRB W") << rt << ", ["
+           << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LDRSW (unsigned immediate, sign-extending 32->64)
+    if ((insn & 0xFFC00000u) == 0xB9800000u) {
+        const uint64_t off = ((insn >> 10) & 0xFFFu) << 2;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+        const uint64_t addr = base + off;
+        if (addr + 4u > memorySize_) {
+            outError = "LDRSW memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        int32_t sval = 0;
+        std::memcpy(&sval, memoryBase_ + addr, 4);
+        if (rt < 31) state_.x[rt] = static_cast<uint64_t>(static_cast<int64_t>(sval));
+        tr << "LDRSW X" << rt << ", [" << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // ADD / SUB / ADDS / SUBS (shifted register)
+    if ((insn & 0x1F200000u) == 0x0B000000u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const bool isSub = (insn & 0x40000000u) != 0;
+        const bool setFlags = (insn & 0x20000000u) != 0;
+        const uint32_t shift = (insn >> 22) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t imm6 = (insn >> 10) & 0x3Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const uint32_t maxBits = sf ? 64u : 32u;
+        if (shift <= 2u && imm6 < maxBits) {
+            uint64_t lhs = (rn < 31) ? state_.x[rn] : 0;
+            uint64_t rhs = (rm < 31) ? state_.x[rm] : 0;
+            if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+            if (shift == 0u) rhs <<= imm6;
+            else if (shift == 1u) rhs >>= imm6;
+            else rhs = sf ? static_cast<uint64_t>(static_cast<int64_t>(rhs) >> imm6)
+                          : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<uint32_t>(rhs)) >> imm6));
+            uint64_t res = isSub ? (lhs - rhs) : (lhs + rhs);
+            if (!sf) res &= 0xFFFFFFFFULL;
+            if (rd < 31) state_.x[rd] = res;
+            if (setFlags) {
+                const uint64_t signMask = sf ? (1ULL << 63) : (1ULL << 31);
+                const uint64_t nBit = (res & signMask) ? 1ULL : 0ULL;
+                const uint64_t zBit = (res == 0) ? 1ULL : 0ULL;
+                const uint64_t cBit = isSub ? (lhs >= rhs ? 1ULL : 0ULL) : (res < lhs ? 1ULL : 0ULL);
+                const uint64_t vBit = isSub
+                    ? (((lhs ^ rhs) & (lhs ^ res) & signMask) ? 1ULL : 0ULL)
+                    : ((~(lhs ^ rhs) & (lhs ^ res) & signMask) ? 1ULL : 0ULL);
+                state_.pstate = (state_.pstate & ~0xF0000000ULL) | (nBit << 31) | (zBit << 30) | (cBit << 29) | (vBit << 28);
+            }
+            const char* regPfx = sf ? "X" : "W";
+            tr << (isSub ? (setFlags ? "SUBS" : "SUB") : (setFlags ? "ADDS" : "ADD"))
+               << " " << regPfx << rd << ", " << regPfx << rn << ", " << regPfx << rm;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // STP / LDP (64-bit post-index, signed offset, pre-index)
     if ((insn & 0xFE000000u) == 0xA8000000u) {
         const uint32_t mode = (insn >> 23) & 0x3u;
