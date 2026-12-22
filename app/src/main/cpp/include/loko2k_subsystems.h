@@ -38,11 +38,13 @@ public:
     std::string formatRegisterDump() const;
     uint8_t* memoryBase() const { return memoryBase_; }
     size_t memorySize() const { return memorySize_; }
+    uint64_t lastTrapTarget() const { return lastTrapTarget_; }
     const Arm64CpuState& state() const { return state_; }
 
 private:
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
+    uint64_t lastTrapTarget_ = 0;
     int32_t threadCount_ = 1;
     Arm64CpuState state_{};
 };

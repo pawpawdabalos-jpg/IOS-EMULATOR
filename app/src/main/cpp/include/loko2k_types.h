@@ -51,6 +51,12 @@ struct MachOSegment {
     uint32_t initProt = 0;
 };
 
+struct ChainedImport {
+    std::string name;
+    int32_t libOrdinal = 0;
+    bool weakImport = false;
+};
+
 struct MachOImage {
     bool valid = false;
     bool isFat = false;
@@ -62,6 +68,8 @@ struct MachOImage {
     uint32_t chainedFixupsOffset = 0;
     uint32_t chainedFixupsSize = 0;
     uint32_t chainedImportCount = 0;
+    uint32_t chainedImportsFormat = 0;
+    uint32_t chainedPointerFormat = 0;
     uint64_t entryPointOffset = 0;
     uint64_t textVmAddr = 0;
     uint64_t sliceFileOffset = 0;
@@ -70,6 +78,7 @@ struct MachOImage {
     std::vector<std::string> linkedDylibs;
     std::vector<std::string> rpaths;
     std::vector<std::string> chainedImportSample;
+    std::vector<ChainedImport> chainedImports;
     std::string error;
 };
 
@@ -78,6 +87,8 @@ struct MapReport {
     uint64_t mappedBaseVm = 0;
     uint64_t totalMappedBytes = 0;
     uint32_t segmentsMapped = 0;
+    uint32_t rebasesApplied = 0;
+    uint32_t bindsDetected = 0;
     uint64_t entryGuestOffset = 0;
     std::string summary;
 };

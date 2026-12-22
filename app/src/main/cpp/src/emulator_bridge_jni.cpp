@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,32 @@ std::string jstringToStd(JNIEnv* env, jstring js) {
     std::string out = chars ? chars : "";
     if (chars) env->ReleaseStringUTFChars(js, chars);
     return out;
+}
+
+const char* chainedPointerFormatName(uint32_t fmt) {
+    switch (fmt) {
+        case 1: return "ARM64E";
+        case 2: return "PTR_64";
+        case 3: return "PTR_32";
+        case 4: return "PTR_32_CACHE";
+        case 5: return "PTR_32_FIRMWARE";
+        case 6: return "PTR_64_OFFSET";
+        case 7: return "ARM64E_OFFSET";
+        case 8: return "ARM64E_KERNEL";
+        case 9: return "ARM64E_USERLAND";
+        case 12: return "ARM64E_USERLAND24";
+        default: return "UNKNOWN";
+    }
+}
+
+std::string resolveDylibLabel(const loko2k::MachOImage& img, int32_t libOrd) {
+    if (libOrd > 0 && static_cast<size_t>(libOrd) <= img.linkedDylibs.size()) {
+        return img.linkedDylibs[static_cast<size_t>(libOrd - 1)];
+    }
+    if (libOrd == -1) return "RT_SELF";
+    if (libOrd == -2) return "MAIN_EXECUTABLE";
+    if (libOrd == -3) return "FLAT_LOOKUP";
+    return "lib#" + std::to_string(libOrd);
 }
 } // namespace
 
@@ -209,7 +236,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
            " | ChainedFixups: " + (img.hasChainedFixups ? "YES" : "NO") +
-           " (imports=" + std::to_string(img.chainedImportCount) + ")\n";
+           " (imports=" + std::to_string(img.chainedImportCount) +
+           ", fmt=" + chainedPointerFormatName(img.chainedPointerFormat) +
+           "/" + std::to_string(img.chainedPointerFormat) + ")\n";
     if (!img.chainedImportSample.empty()) {
         out += "Sample imports: ";
         for (size_t i = 0; i < img.chainedImportSample.size(); ++i) {
@@ -239,6 +268,31 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         out += "  " + traceLine + "\n";
         if (rc != loko2k::EngineStatus::Ok) {
             out += "TRAP: " + stepErr + "\n";
+            if (rc == loko2k::EngineStatus::MissingRuntimeApi) {
+                const uint64_t tgt = gCpu.lastTrapTarget();
+                if ((tgt & (1ULL << 63)) != 0) {
+                    // Decode dyld_chained_ptr_64_bind / dyld_chained_ptr_arm64e_bind24
+                    const uint32_t ordinal =
+                        (img.chainedPointerFormat == 1 || img.chainedPointerFormat == 7 || img.chainedPointerFormat == 9)
+                            ? static_cast<uint32_t>(tgt & 0xFFFFULL)
+                            : static_cast<uint32_t>(tgt & 0x00FFFFFFULL);
+                    const uint32_t nextStride = static_cast<uint32_t>((tgt >> 51) & 0xFFFu);
+                    std::ostringstream bd;
+                    bd << "CHAINED BIND DECODE:\n"
+                       << "  Pointer : 0x" << std::hex << tgt << std::dec
+                       << " (bind=1, next=" << nextStride
+                       << ", ordinal=" << ordinal << " / 0x" << std::hex << ordinal << std::dec << ")\n";
+                    if (ordinal < img.chainedImports.size()) {
+                        const auto& sym = img.chainedImports[ordinal];
+                        bd << "  Symbol  : " << (sym.name.empty() ? "<unnamed>" : sym.name) << "\n"
+                           << "  Dylib   : " << resolveDylibLabel(img, sym.libOrdinal)
+                           << " (lib#" << sym.libOrdinal << ", weak=" << (sym.weakImport ? "YES" : "NO") << ")\n";
+                    } else {
+                        bd << "  Symbol  : ordinal out of range (" << img.chainedImports.size() << " loaded)\n";
+                    }
+                    out += bd.str();
+                }
+            }
             break;
         }
     }

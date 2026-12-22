@@ -39,6 +39,7 @@ void Arm64Engine::shutdown() {
     }
     memoryBase_ = nullptr;
     memorySize_ = 0;
+    lastTrapTarget_ = 0;
     state_ = {};
 }
 
@@ -48,6 +49,7 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     state_.pc = entryPc;
     state_.sp = initialSp;
     state_.halted = false;
+    lastTrapTarget_ = 0;
     return EngineStatus::Ok;
 }
 
@@ -102,6 +104,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         tr << (link ? "BLR" : "BR") << " X" << rn << " -> 0x" << std::hex << target;
         outTrace = tr.str();
         if (target == 0 || target + 4 > memorySize_) {
+            lastTrapTarget_ = target;
             outError = std::string(link ? "BLR" : "BR") + " jumped to unresolved/unmapped target (requires dyld/runtime shim).";
             state_.halted = true;
             return EngineStatus::MissingRuntimeApi;

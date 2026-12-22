@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -468,12 +469,36 @@ fun LaunchDiagnosticsOverlayScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     Column(modifier = Modifier.fillMaxSize()) {
         OverlayTopBar(
             title = "Execution Diagnostics",
             subtitle = state.game?.title ?: "Native Launch Session",
-            onBack = onBack
+            onBack = onBack,
+            trailing = {
+                state.outcome?.let { outcome ->
+                    IconButton(
+                        onClick = {
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, "LOKO2K Trace: ${state.game?.title ?: "Game"}")
+                                putExtra(android.content.Intent.EXTRA_TEXT, outcome.report)
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(sendIntent, "Share Execution Trace")
+                            )
+                        },
+                        modifier = Modifier.testTag("share_diagnostics_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Share trace report",
+                            tint = ElectricBlueBright
+                        )
+                    }
+                }
+            }
         )
 
         LazyColumn(
@@ -497,8 +522,14 @@ fun LaunchDiagnosticsOverlayScreen(
 
             state.outcome?.let { outcome ->
                 item {
+                    val tracedRealEntry = outcome.report.contains("Executed=")
+                    val cardAccent = when {
+                        outcome.executed -> StatusPass
+                        tracedRealEntry -> StatusWarn
+                        else -> StatusFail
+                    }
                     TelemetryCard(
-                        borderColor = (if (outcome.executed) StatusPass else StatusFail).copy(alpha = 0.6f)
+                        borderColor = cardAccent.copy(alpha = 0.6f)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
@@ -506,10 +537,19 @@ fun LaunchDiagnosticsOverlayScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(outcome.statusLabel, style = MaterialTheme.typography.titleLarge, color = if (outcome.executed) StatusPass else StatusFail, modifier = Modifier.weight(1f))
-                                TextPill("exit=${outcome.exitCode}", accent = if (outcome.executed) StatusPass else StatusFail)
+                                Text(outcome.statusLabel, style = MaterialTheme.typography.titleLarge, color = cardAccent, modifier = Modifier.weight(1f))
+                                TextPill("exit=${outcome.exitCode}", accent = cardAccent)
                             }
-                            Text(outcome.report, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            if (tracedRealEntry && !outcome.executed) {
+                                Text(
+                                    "Real ARM64 code executed up to the first unresolved iOS dyld import. Game cannot open yet until dyld linking, Apple framework shims, and Metal→Vulkan are implemented.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanTelemetry
+                                )
+                            }
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(outcome.report, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
                             if (!outcome.executed) {
                                 SecondaryActionButton(
                                     text = "View Native Engine Build Guide",
