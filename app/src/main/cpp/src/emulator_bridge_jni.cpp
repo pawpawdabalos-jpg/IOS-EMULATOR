@@ -1,6 +1,7 @@
 #include "loko2k_subsystems.h"
 #include <jni.h>
 #include <android/log.h>
+#include <cstring>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -54,6 +55,75 @@ std::string resolveDylibLabel(const loko2k::MachOImage& img, int32_t libOrd) {
     if (libOrd == -2) return "MAIN_EXECUTABLE";
     if (libOrd == -3) return "FLAT_LOOKUP";
     return "lib#" + std::to_string(libOrd);
+}
+
+std::string readGuestCString(const uint8_t* mem, size_t memSize, uint64_t addr, size_t maxLen = 128) {
+    if (!mem || addr == 0 || addr >= memSize) return "";
+    const size_t avail = memSize - static_cast<size_t>(addr);
+    const size_t cap = avail < maxLen ? avail : maxLen;
+    const char* p = reinterpret_cast<const char*>(mem + addr);
+    const size_t len = strnlen(p, cap);
+    // Reject non-printable junk pointers
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(p[i]);
+        if (c < 0x20 || c > 0x7E) return "";
+    }
+    return std::string(p, len);
+}
+
+std::string describeChainedBind(const loko2k::MachOImage& img, uint64_t ptr) {
+    const uint32_t ord =
+        (img.chainedPointerFormat == 1 || img.chainedPointerFormat == 7 || img.chainedPointerFormat == 9)
+            ? static_cast<uint32_t>(ptr & 0xFFFFULL)
+            : static_cast<uint32_t>(ptr & 0x00FFFFFFULL);
+    if (ord < img.chainedImports.size()) {
+        const auto& sym = img.chainedImports[ord];
+        return sym.name + " (" + resolveDylibLabel(img, sym.libOrdinal) + ")";
+    }
+    return "chained_bind_ordinal_" + std::to_string(ord);
+}
+
+std::string describeObjcReceiver(
+    const loko2k::MachOImage& img,
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t x0
+) {
+    if (x0 == 0) return "nil (0x0)";
+    if ((x0 & (1ULL << 63)) != 0) return describeChainedBind(img, x0);
+    if (!mem || x0 + 40 > memSize) return "<out-of-bounds>";
+
+    // Check if [x0] is an isa pointing to a chained bind metaclass/class
+    uint64_t isa = 0;
+    std::memcpy(&isa, mem + x0, 8);
+    if ((isa & (1ULL << 63)) != 0) {
+        return "class/obj isa -> " + describeChainedBind(img, isa);
+    }
+
+    // Try reading Obj-C2 arm64 class_t->bits (+32) -> class_ro_t->name (+24)
+    uint64_t bits = 0;
+    std::memcpy(&bits, mem + x0 + 32, 8);
+    const uint64_t roPtr = bits & 0x00007FFFFFFFFFF8ULL;
+    if (roPtr != 0 && roPtr + 32 <= memSize) {
+        uint64_t namePtr = 0;
+        std::memcpy(&namePtr, mem + roPtr + 24, 8);
+        std::string clsName = readGuestCString(mem, memSize, namePtr, 96);
+        if (!clsName.empty()) return "Class(" + clsName + ")";
+    }
+
+    // Fallback: try dereferencing isa as class_t
+    if (isa != 0 && isa + 40 <= memSize) {
+        uint64_t isaBits = 0;
+        std::memcpy(&isaBits, mem + isa + 32, 8);
+        const uint64_t isaRo = isaBits & 0x00007FFFFFFFFFF8ULL;
+        if (isaRo != 0 && isaRo + 32 <= memSize) {
+            uint64_t namePtr = 0;
+            std::memcpy(&namePtr, mem + isaRo + 24, 8);
+            std::string clsName = readGuestCString(mem, memSize, namePtr, 96);
+            if (!clsName.empty()) return "Instance/Metaclass(" + clsName + ")";
+        }
+    }
+    return "<unresolved objc_object>";
 }
 } // namespace
 
@@ -297,6 +367,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         bd << "  Symbol  : " << (sym.name.empty() ? "<unnamed>" : sym.name) << "\n"
                            << "  Dylib   : " << resolveDylibLabel(img, sym.libOrdinal)
                            << " (lib#" << sym.libOrdinal << ", weak=" << (sym.weakImport ? "YES" : "NO") << ")\n";
+                        if (sym.name == "_objc_msgSend" ||
+                            sym.name == "_objc_msgSendSuper" ||
+                            sym.name == "_objc_msgSendSuper2") {
+                            const uint64_t rx = gCpu.state().x[0];
+                            const uint64_t sel = gCpu.state().x[1];
+                            const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
+                            const std::string rxDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
+                            bd << "OBJC_MSGSEND DECODE:\n"
+                               << "  Receiver (X0): 0x" << std::hex << rx << " -> " << rxDesc << "\n"
+                               << "  Selector (X1): 0x" << sel << " -> \""
+                               << (selStr.empty() ? "<unreadable>" : selStr) << "\"\n"
+                               << "  Args         : X2=0x" << gCpu.state().x[2]
+                               << " X3=0x" << gCpu.state().x[3]
+                               << " X4=0x" << gCpu.state().x[4] << std::dec << "\n";
+                        }
                     } else {
                         bd << "  Symbol  : ordinal out of range (" << img.chainedImports.size() << " loaded)\n";
                     }

@@ -320,11 +320,12 @@ class EmulatorViewModel(
             val currentTelemetry = repository.getDeviceTelemetry()
             _telemetry.value = currentTelemetry
             val pkgCount = dataPackages.value.count { it.gameId == game.id }
-            val preflight = repository.getGamePreflightSteps(game, pkgCount, config.value, currentTelemetry)
             val outcome = repository.attemptLaunchGame(game)
+            val updatedGame = game.copy(lastLaunchResult = outcome.statusLabel)
+            val preflight = repository.getGamePreflightSteps(updatedGame, pkgCount, config.value, currentTelemetry)
             _launchState.value = LaunchSessionUiState(
                 isLaunching = false,
-                game = game,
+                game = updatedGame,
                 preflightSteps = preflight,
                 outcome = outcome
             )
