@@ -85,7 +85,7 @@ object EmulatorBridge {
 
             if (initRc != 0) {
                 val tracePreview = try {
-                    nativeTraceEntry("$appBundlePath/$executableName", 128)
+                    nativeTraceEntry("$appBundlePath/$executableName", 256)
                 } catch (e: Throwable) {
                     "Trace error: ${e.message ?: e.javaClass.simpleName}"
                 }

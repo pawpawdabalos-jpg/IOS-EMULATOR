@@ -81,13 +81,19 @@ bool IosRuntime::handleMinimalMsgSend(
     uint64_t& outReturnX0,
     std::string& outNote
 ) {
-    // Real NSObject root semantics: [cls class] == cls, [obj self] == obj
-    if (selector == "class" || selector == "self") {
+    // Real NSObject root semantics: [cls class] == cls, [obj self/retain/autorelease] == obj
+    if (selector == "class" || selector == "self" ||
+        selector == "retain" || selector == "autorelease") {
         outReturnX0 = receiverX0;
         std::ostringstream oss;
         oss << "HLE objc_msgSend([" << receiverDesc << " " << selector
             << "]) -> 0x" << std::hex << receiverX0;
         outNote = oss.str();
+        return true;
+    }
+    if (selector == "release") {
+        outReturnX0 = 0;
+        outNote = "HLE objc_msgSend([" + receiverDesc + " release]) (no-op in trace arena)";
         return true;
     }
     return false;
@@ -120,10 +126,13 @@ bool IosRuntime::handleMinimalObjcShim(
         return true;
     }
     if (symbolName == "_objc_retain" ||
+        symbolName == "_objc_autorelease" ||
         symbolName == "_objc_retainAutorelease" ||
         symbolName == "_objc_retainAutoreleasedReturnValue" ||
         symbolName == "_objc_autoreleaseReturnValue" ||
-        symbolName == "_objc_claimAutoreleasedReturnValue") {
+        symbolName == "_objc_claimAutoreleasedReturnValue" ||
+        symbolName == "_objc_unsafeClaimAutoreleasedReturnValue" ||
+        symbolName == "_objc_retainAutoreleaseReturnValue") {
         outReturnX0 = argX0;
         outNote = "HLE shim " + symbolName + "() pass-through (X0 preserved)";
         return true;

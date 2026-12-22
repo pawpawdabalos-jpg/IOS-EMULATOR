@@ -83,6 +83,25 @@ std::string describeChainedBind(const loko2k::MachOImage& img, uint64_t ptr) {
     return "chained_bind_ordinal_" + std::to_string(ord);
 }
 
+bool resolveChainedImportName(const loko2k::MachOImage& img, uint64_t ptr, std::string& outName) {
+    if ((ptr & (1ULL << 63)) == 0) return false;
+    const uint32_t ord =
+        (img.chainedPointerFormat == 1 || img.chainedPointerFormat == 7 || img.chainedPointerFormat == 9)
+            ? static_cast<uint32_t>(ptr & 0xFFFFULL)
+            : static_cast<uint32_t>(ptr & 0x00FFFFFFULL);
+    if (ord >= img.chainedImports.size()) return false;
+    outName = img.chainedImports[ord].name;
+    return !outName.empty();
+}
+
+std::string stripObjcClassPrefix(const std::string& symName) {
+    constexpr const char* kCls = "_OBJC_CLASS_$_";
+    constexpr const char* kMeta = "_OBJC_METACLASS_$_";
+    if (symName.rfind(kCls, 0) == 0) return symName.substr(std::strlen(kCls));
+    if (symName.rfind(kMeta, 0) == 0) return symName.substr(std::strlen(kMeta));
+    return symName;
+}
+
 std::string readGuestClassName(const uint8_t* mem, size_t memSize, uint64_t clsPtr) {
     if (!mem || clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40 > memSize) return "";
     uint64_t bits = 0;
@@ -246,6 +265,27 @@ std::string describeObjcReceiver(
         if (!isaClsName.empty()) return "Instance/Metaclass(" + isaClsName + ")";
     }
     return "<unresolved objc_object>";
+}
+
+std::string resolveClassNameForAlloc(
+    const loko2k::MachOImage& img,
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t clsPtr,
+    uint64_t& outGuestClsPtr
+) {
+    outGuestClsPtr = 0;
+    if (clsPtr == 0) return "";
+    std::string bindSym;
+    if (resolveChainedImportName(img, clsPtr, bindSym)) {
+        return stripObjcClassPrefix(bindSym);
+    }
+    std::string guestCls = readGuestClassName(mem, memSize, clsPtr);
+    if (!guestCls.empty()) {
+        outGuestClsPtr = clsPtr;
+        return guestCls;
+    }
+    return "";
 }
 } // namespace
 
@@ -454,7 +494,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t lastInspectedClassPtr = 0;
     bool enteredAppDelegate = false;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 256 ? maxSteps : 128;
+    const int limit = maxSteps > 0 && maxSteps <= 512 ? maxSteps : 256;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -482,6 +522,104 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             out += "  -> " + shimNote + "\n";
                             gCpu.resumeFromShim(shimRet);
                             continue;
+                        }
+                        if (sym.name == "_objc_alloc" ||
+                            sym.name == "_objc_allocWithZone" ||
+                            sym.name == "_objc_alloc_init" ||
+                            sym.name == "_objc_opt_new") {
+                            const uint64_t clsPtr = gCpu.state().x[0];
+                            uint64_t guestClsPtr = 0;
+                            const std::string clsName = resolveClassNameForAlloc(
+                                img, gCpu.memoryBase(), gCpu.memorySize(), clsPtr, guestClsPtr
+                            );
+                            if (!clsName.empty()) {
+                                const bool wantsInit = (sym.name == "_objc_alloc_init" || sym.name == "_objc_opt_new");
+                                const bool guestOverridesInit = wantsInit && guestClsPtr != 0 &&
+                                    findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, "init") != 0;
+                                if (!guestOverridesInit) {
+                                    const uint64_t instHandle = gRuntime.createObjectInstance(clsName, guestClsPtr);
+                                    std::ostringstream an;
+                                    an << "HLE " << sym.name << "(" << clsName << ") -> Instance(" << clsName
+                                       << ") handle=0x" << std::hex << instHandle;
+                                    out += "  -> " + an.str() + "\n";
+                                    gCpu.resumeFromShim(instHandle);
+                                    continue;
+                                }
+                            }
+                        }
+                        if (sym.name == "_objc_storeStrong") {
+                            const uint64_t loc = gCpu.state().x[0];
+                            const uint64_t val = gCpu.state().x[1];
+                            if (loc != 0 && loc + 8 <= gCpu.memorySize()) {
+                                std::memcpy(gCpu.memoryBase() + loc, &val, 8);
+                                std::ostringstream sn;
+                                sn << "HLE _objc_storeStrong(*0x" << std::hex << loc << " = 0x" << val
+                                   << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), val) << "])";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_initWeak") {
+                            const uint64_t loc = gCpu.state().x[0];
+                            const uint64_t val = gCpu.state().x[1];
+                            if (loc != 0 && loc + 8 <= gCpu.memorySize()) {
+                                std::memcpy(gCpu.memoryBase() + loc, &val, 8);
+                                std::ostringstream sn;
+                                sn << "HLE _objc_initWeak(*0x" << std::hex << loc << " = 0x" << val << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(val);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_loadWeakRetained") {
+                            const uint64_t loc = gCpu.state().x[0];
+                            if (loc != 0 && loc + 8 <= gCpu.memorySize()) {
+                                uint64_t val = 0;
+                                std::memcpy(&val, gCpu.memoryBase() + loc, 8);
+                                std::ostringstream sn;
+                                sn << "HLE _objc_loadWeakRetained(*0x" << std::hex << loc << ") -> 0x" << val;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(val);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_destroyWeak") {
+                            const uint64_t loc = gCpu.state().x[0];
+                            if (loc != 0 && loc + 8 <= gCpu.memorySize()) {
+                                const uint64_t zero = 0;
+                                std::memcpy(gCpu.memoryBase() + loc, &zero, 8);
+                                std::ostringstream sn;
+                                sn << "HLE _objc_destroyWeak(*0x" << std::hex << loc << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_opt_class") {
+                            const uint64_t obj = gCpu.state().x[0];
+                            if (obj == 0) {
+                                out += "  -> HLE _objc_opt_class(nil) -> nil\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                            std::string instCls;
+                            uint64_t instClsPtr = 0;
+                            if (gRuntime.lookupObjectInstance(obj, instCls, instClsPtr) && instClsPtr != 0) {
+                                std::ostringstream sn;
+                                sn << "HLE _objc_opt_class(" << instCls << ") -> Class(" << instCls
+                                   << ") @ 0x" << std::hex << instClsPtr;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(instClsPtr);
+                                continue;
+                            }
+                            if (!readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), obj).empty()) {
+                                std::ostringstream sn;
+                                sn << "HLE _objc_opt_class(Class) -> 0x" << std::hex << obj;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(obj);
+                                continue;
+                            }
                         }
                         if (sym.name == "_NSStringFromClass") {
                             const uint64_t clsPtr = gCpu.state().x[0];
@@ -511,6 +649,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 out += "  -> " + shimNote + "\n";
                                 gCpu.resumeFromShim(shimRet);
                                 continue;
+                            }
+                            if (selStr == "alloc" || selStr == "allocWithZone:") {
+                                uint64_t guestClsPtr = 0;
+                                const std::string clsName = resolveClassNameForAlloc(
+                                    img, gCpu.memoryBase(), gCpu.memorySize(), rx, guestClsPtr
+                                );
+                                if (!clsName.empty()) {
+                                    const uint64_t instHandle = gRuntime.createObjectInstance(clsName, guestClsPtr);
+                                    std::ostringstream an;
+                                    an << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                       << "]) -> Instance(" << clsName << ") handle=0x" << std::hex << instHandle;
+                                    out += "  -> " + an.str() + "\n";
+                                    gCpu.resumeFromShim(instHandle);
+                                    continue;
+                                }
+                            }
+                            if (selStr == "init") {
+                                std::string instCls;
+                                uint64_t instClsPtr = 0;
+                                if (gRuntime.lookupObjectInstance(rx, instCls, instClsPtr)) {
+                                    const bool hasCustomInit = (instClsPtr != 0) &&
+                                        (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, "init") != 0);
+                                    if (!hasCustomInit) {
+                                        std::ostringstream in;
+                                        in << "HLE objc_msgSend([" << rxDesc << " init]) -> 0x" << std::hex << rx;
+                                        out += "  -> " + in.str() + "\n";
+                                        gCpu.resumeFromShim(rx);
+                                        continue;
+                                    }
+                                }
                             }
                         }
                         if (sym.name == "_UIApplicationMain" && !enteredAppDelegate && lastInspectedClassPtr != 0) {
@@ -559,9 +727,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                << "  Receiver (X0): 0x" << std::hex << rx << " -> " << rxDesc << "\n"
                                << "  Selector (X1): 0x" << sel << " -> \""
                                << (selStr.empty() ? "<unreadable>" : selStr) << "\"\n"
-                               << "  Args         : X2=0x" << gCpu.state().x[2]
-                               << " X3=0x" << gCpu.state().x[3]
-                               << " X4=0x" << gCpu.state().x[4] << std::dec << "\n";
+                               << "  Arg (X2)     : 0x" << gCpu.state().x[2] << " -> "
+                               << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2]) << "\n"
+                               << "  Arg (X3)     : 0x" << gCpu.state().x[3] << " -> "
+                               << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[3]) << "\n"
+                               << "  Arg (X4)     : 0x" << gCpu.state().x[4] << std::dec << "\n";
                         } else if (sym.name == "_UIApplicationMain") {
                             bd << "UIAPPLICATIONMAIN DECODE:\n"
                                << "  argc (X0)     : " << gCpu.state().x[0] << "\n"
