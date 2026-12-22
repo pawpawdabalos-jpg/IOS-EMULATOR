@@ -393,11 +393,8 @@ class IpaInstaller(
                 )
             )
 
-            // Locate optional icon PNG inside .app bundle (if uncrushed/readable)
-            val iconFile = targetAppDir.listFiles()?.firstOrNull {
-                it.isFile && it.extension.equals("png", ignoreCase = true) &&
-                    it.name.contains("AppIcon", ignoreCase = true)
-            }
+            // Extract & uncrush best iOS app icon from Info.plist / .app bundle
+            val iconPath = com.example.core.parser.IosIconExtractor.extractBestIcon(targetAppDir, gameRoot)
 
             // Write real install manifest & log file into managed game directory
             val manifestFile = File(gameRoot, "config/install_manifest.txt")
@@ -437,7 +434,7 @@ class IpaInstaller(
                 executableName = executableName,
                 rootPath = gameRoot.absolutePath,
                 appBundlePath = targetAppDir.absolutePath,
-                iconPath = iconFile?.absolutePath,
+                iconPath = iconPath,
                 installedSizeBytes = storageLayout.dirSize(gameRoot),
                 plistMetadata = plist,
                 machOInfo = machO,

@@ -290,6 +290,10 @@ class EmulatorRepository(
         log(LogLevel.INFO, "Library", "Uninstalled ${game.title}", "Removed ${game.rootPath}", game.id)
     }
 
+    suspend fun updateGameIconPath(game: InstalledGameEntity, iconPath: String) = withContext(Dispatchers.IO) {
+        db.installedGameDao().update(game.copy(iconPath = iconPath))
+    }
+
     /**
      * Genuine execution attempt invoking EmulatorBridge.attemptNativeLaunch().
      * Never simulates a playable game or emits fake success messages.

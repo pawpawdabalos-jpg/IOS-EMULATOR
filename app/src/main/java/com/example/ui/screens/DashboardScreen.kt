@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -167,24 +168,46 @@ fun DashboardScreen(
                                     )
                                 )
                         )
-                        Column(
+                        val targetIcon = androidx.compose.runtime.remember(nbaInstalled?.iconPath) {
+                            nbaInstalled?.iconPath?.let { path ->
+                                try {
+                                    android.graphics.BitmapFactory.decodeFile(path)?.asImageBitmap()
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                        }
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = if (nbaInstalled != null) "INSTALLED TARGET" else "PRIMARY TARGET",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ElectricBlueBright
-                            )
-                            Text(
-                                text = nbaInstalled?.title ?: "NBA 2K26 Arcade Edition",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (targetIcon != null) {
+                                Image(
+                                    bitmap = targetIcon,
+                                    contentDescription = "${nbaInstalled?.title ?: "Game"} icon",
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (nbaInstalled != null) "INSTALLED TARGET" else "PRIMARY TARGET",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ElectricBlueBright
+                                )
+                                Text(
+                                    text = nbaInstalled?.title ?: "NBA 2K26 Arcade Edition",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 

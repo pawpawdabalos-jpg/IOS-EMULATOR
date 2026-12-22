@@ -508,6 +508,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     gRuntime.resetShimState();
     uint64_t lastInspectedClassPtr = 0;
+    uint64_t nextCStringAddr = 0x1F700000ULL;
+    const uint64_t cStringArenaEnd = 0x1F7FFF00ULL;
     bool enteredAppDelegate = false;
     std::vector<uint64_t> callReturnStack;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
@@ -1021,6 +1023,126 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 out += "  -> " + cn.str() + "\n";
                                 gCpu.resumeFromShim(colHandle);
                                 continue;
+                            }
+                            if (rxBindCls == "NSString") {
+                                if (selStr == "stringWithCString:encoding:" || selStr == "stringWithUTF8String:") {
+                                    const uint64_t cPtr = gCpu.state().x[2];
+                                    const std::string val = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), cPtr, 4096);
+                                    const uint64_t strHandle = gRuntime.createStringObject(val);
+                                    std::ostringstream sn;
+                                    sn << "HLE objc_msgSend([NSString " << selStr << " \"" << val
+                                       << "\"]) -> NSString handle=0x" << std::hex << strHandle;
+                                    out += "  -> " + sn.str() + "\n";
+                                    gCpu.resumeFromShim(strHandle);
+                                    continue;
+                                }
+                                if (selStr == "stringWithString:") {
+                                    std::string val;
+                                    gRuntime.lookupStringObject(gCpu.state().x[2], val);
+                                    const uint64_t strHandle = gRuntime.createStringObject(val);
+                                    std::ostringstream sn;
+                                    sn << "HLE objc_msgSend([NSString stringWithString:\"" << val
+                                       << "\"]) -> NSString handle=0x" << std::hex << strHandle;
+                                    out += "  -> " + sn.str() + "\n";
+                                    gCpu.resumeFromShim(strHandle);
+                                    continue;
+                                }
+                                if (selStr == "string") {
+                                    const uint64_t strHandle = gRuntime.createStringObject("");
+                                    out += "  -> HLE objc_msgSend([NSString string]) -> \"\"\n";
+                                    gCpu.resumeFromShim(strHandle);
+                                    continue;
+                                }
+                            }
+                            {
+                                std::string sVal;
+                                if (gRuntime.lookupStringObject(rx, sVal)) {
+                                    if (selStr == "UTF8String" || selStr == "cStringUsingEncoding:") {
+                                        const size_t need = sVal.size() + 1u;
+                                        if (nextCStringAddr + need <= cStringArenaEnd &&
+                                            nextCStringAddr + need <= gCpu.memorySize()) {
+                                            const uint64_t outPtr = nextCStringAddr;
+                                            std::memcpy(gCpu.memoryBase() + outPtr, sVal.c_str(), need);
+                                            nextCStringAddr += (need + 15ULL) & ~15ULL;
+                                            std::ostringstream sn;
+                                            sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
+                                               << "]) -> 0x" << std::hex << outPtr;
+                                            out += "  -> " + sn.str() + "\n";
+                                            gCpu.resumeFromShim(outPtr);
+                                            continue;
+                                        }
+                                    }
+                                    if (selStr == "length" || selStr == "lengthOfBytesUsingEncoding:") {
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
+                                           << "]) -> " << std::dec << sVal.size();
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(sVal.size());
+                                        continue;
+                                    }
+                                    if (selStr == "isEqualToString:" || selStr == "isEqual:") {
+                                        std::string other;
+                                        const bool hasOther = gRuntime.lookupStringObject(gCpu.state().x[2], other);
+                                        const bool eq = hasOther && (sVal == other);
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
+                                           << " \"" << other << "\"]) -> " << (eq ? "YES" : "NO");
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(eq ? 1ULL : 0ULL);
+                                        continue;
+                                    }
+                                    if (selStr == "hasPrefix:") {
+                                        std::string pfx;
+                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], pfx);
+                                        const bool match = has && (sVal.rfind(pfx, 0) == 0);
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") hasPrefix:\""
+                                           << pfx << "\"]) -> " << (match ? "YES" : "NO");
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(match ? 1ULL : 0ULL);
+                                        continue;
+                                    }
+                                    if (selStr == "hasSuffix:") {
+                                        std::string sfx;
+                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], sfx);
+                                        const bool match = has && sVal.size() >= sfx.size() &&
+                                            sVal.compare(sVal.size() - sfx.size(), sfx.size(), sfx) == 0;
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") hasSuffix:\""
+                                           << sfx << "\"]) -> " << (match ? "YES" : "NO");
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(match ? 1ULL : 0ULL);
+                                        continue;
+                                    }
+                                    if (selStr == "containsString:") {
+                                        std::string sub;
+                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], sub);
+                                        const bool match = has && (sVal.find(sub) != std::string::npos);
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") containsString:\""
+                                           << sub << "\"]) -> " << (match ? "YES" : "NO");
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(match ? 1ULL : 0ULL);
+                                        continue;
+                                    }
+                                    if (selStr == "copy" || selStr == "mutableCopy" || selStr == "description" || selStr == "lowercaseString" || selStr == "uppercaseString") {
+                                        std::string outStr = sVal;
+                                        if (selStr == "lowercaseString") {
+                                            std::transform(outStr.begin(), outStr.end(), outStr.begin(), [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c); });
+                                        } else if (selStr == "uppercaseString") {
+                                            std::transform(outStr.begin(), outStr.end(), outStr.begin(), [](unsigned char c) { return static_cast<char>(c >= 'a' && c <= 'z' ? c - 32 : c); });
+                                        }
+                                        const uint64_t retH = (selStr == "lowercaseString" || selStr == "uppercaseString")
+                                            ? gRuntime.createStringObject(outStr)
+                                            : rx;
+                                        std::ostringstream sn;
+                                        sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
+                                           << "]) -> 0x" << std::hex << retH;
+                                        out += "  -> " + sn.str() + "\n";
+                                        gCpu.resumeFromShim(retH);
+                                        continue;
+                                    }
+                                }
                             }
                             {
                                 std::string instCls;

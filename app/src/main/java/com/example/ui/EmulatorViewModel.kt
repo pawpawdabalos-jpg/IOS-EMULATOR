@@ -24,6 +24,7 @@ import com.example.data.local.InstalledGameEntity
 import com.example.data.local.IpswFirmwareEntity
 import com.example.data.repository.EmulatorRepository
 import com.example.nativebridge.NativeLaunchOutcome
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +32,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class InstallUiState(
     val isInstalling: Boolean = false,
@@ -114,12 +117,32 @@ class EmulatorViewModel(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
+    private val iconBackfillAttempted = HashSet<String>()
+
     init {
         viewModelScope.launch {
             repository.ensureDefaultConfig()
             refreshTelemetry()
             refreshCacheSize()
         }
+        viewModelScope.launch {
+            repository.installedGames.collect { games ->
+                games.forEach { game ->
+                    if (iconBackfillAttempted.add(game.id)) {
+                        launch { backfillGameIconIfNeeded(game) }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun backfillGameIconIfNeeded(game: InstalledGameEntity) = withContext(Dispatchers.IO) {
+        if (com.example.core.parser.IosIconExtractor.isReadableImage(game.iconPath)) return@withContext
+        val fixedPath = com.example.core.parser.IosIconExtractor.extractBestIcon(
+            File(game.appBundlePath),
+            File(game.rootPath)
+        ) ?: return@withContext
+        repository.updateGameIconPath(game, fixedPath)
     }
 
     fun selectTab(tab: NavigationTab) {
