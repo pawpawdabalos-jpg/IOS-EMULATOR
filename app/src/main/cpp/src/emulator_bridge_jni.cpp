@@ -505,15 +505,40 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     gRuntime.resetShimState();
     uint64_t lastInspectedClassPtr = 0;
     bool enteredAppDelegate = false;
+    std::vector<uint64_t> callReturnStack;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
     const int limit = maxSteps > 0 && maxSteps <= 512 ? maxSteps : 256;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
     for (int i = 0; i < limit; ++i) {
+        if (gCpu.state().halted) {
+            if (!callReturnStack.empty()) {
+                const uint64_t resumePc = callReturnStack.back();
+                callReturnStack.pop_back();
+                std::ostringstream rt;
+                rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
+                   << std::dec << " (depth=" << callReturnStack.size() << ")\n";
+                out += rt.str();
+                gCpu.resumeAt(resumePc);
+            } else {
+                out += "  -> Method returned cleanly to sentinel LR=0.\n";
+                break;
+            }
+        }
         auto rc = gCpu.stepInstruction(traceLine, stepErr);
         out += "  " + traceLine + "\n";
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
+            if (!callReturnStack.empty()) {
+                const uint64_t resumePc = callReturnStack.back();
+                callReturnStack.pop_back();
+                std::ostringstream rt;
+                rt << "  <- returned to PC=0x" << std::hex << resumePc
+                   << std::dec << " (depth=" << callReturnStack.size() << ")\n";
+                out += rt.str();
+                gCpu.resumeAt(resumePc);
+                continue;
+            }
             out += "  -> Method returned cleanly to sentinel LR=0.\n";
             break;
         }
@@ -769,6 +794,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.resumeFromShim(0);
                                             continue;
                                         }
+                                    }
+                                }
+                            }
+                            // Dispatch directly into real compiled ARM64 method on guest Obj-C instances/classes
+                            if (!selStr.empty() && callReturnStack.size() < 16) {
+                                uint64_t guestClsPtr = 0;
+                                std::string instCls;
+                                if (gRuntime.lookupObjectInstance(rx, instCls, guestClsPtr) && guestClsPtr != 0) {
+                                    const uint64_t methodImp = findObjcClassMethodImp(
+                                        gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, selStr
+                                    );
+                                    if (methodImp != 0 && methodImp + 4 <= gCpu.memorySize()) {
+                                        callReturnStack.push_back(gCpu.state().x[30]);
+                                        std::ostringstream dn;
+                                        dn << "-> dispatching -[" << instCls << " " << selStr
+                                           << "] @ IMP=0x" << std::hex << methodImp
+                                           << std::dec << " (depth=" << callReturnStack.size() << ")";
+                                        out += "  " + dn.str() + "\n";
+                                        gCpu.enterMethod(
+                                            methodImp,
+                                            rx,
+                                            sel,
+                                            gCpu.state().x[2],
+                                            gCpu.state().x[3]
+                                        );
+                                        continue;
                                     }
                                 }
                             }

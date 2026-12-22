@@ -63,7 +63,7 @@ bool IosRuntime::lookupStringObject(uint64_t handle, std::string& outValue) cons
 
 uint64_t IosRuntime::createObjectInstance(const std::string& className, uint64_t guestClassPtr) {
     const uint64_t handle = nextObjectHandle_;
-    nextObjectHandle_ += 0x10ULL;
+    nextObjectHandle_ += 0x400ULL;
     objectInstances_[handle] = SyntheticObject{className, guestClassPtr};
     return handle;
 }

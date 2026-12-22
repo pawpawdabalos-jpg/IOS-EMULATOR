@@ -61,6 +61,12 @@ void Arm64Engine::resumeFromShim(uint64_t returnValueX0) {
     lastTrapTarget_ = 0;
 }
 
+void Arm64Engine::resumeAt(uint64_t nextPc) {
+    state_.pc = nextPc;
+    state_.halted = (nextPc == 0);
+    lastTrapTarget_ = 0;
+}
+
 void Arm64Engine::setDoubleReg(uint32_t idx, double value) {
     if (idx >= state_.v.size()) return;
     state_.v[idx].hi = 0;
@@ -510,6 +516,51 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             tr << (isLoad ? "LDP" : "STP") << " X" << rt << ", X" << rt2 << ", ["
                << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << off << "]"
                << (mode == 3 ? "!" : (mode == 1 ? " (post)" : ""));
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // STR / LDR (register offset, 32-bit & 64-bit: UXTW/LSL/SXTW/SXTX)
+    if ((insn & 0xBFA00C00u) == 0xB8200800u) {
+        const bool is64 = (insn & 0x40000000u) != 0;
+        const bool isLoad = (insn & 0x00400000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t option = (insn >> 13) & 0x7u;
+        const bool scale = (insn & 0x00001000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        if (option == 2u || option == 3u || option == 6u || option == 7u) {
+            const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+            uint64_t idx = (rm < 31) ? state_.x[rm] : 0;
+            if (option == 2u) {
+                idx &= 0xFFFFFFFFULL;
+            } else if (option == 6u) {
+                idx = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(idx & 0xFFFFFFFFULL)));
+            }
+            const uint32_t shift = scale ? (is64 ? 3u : 2u) : 0u;
+            const uint64_t off = idx << shift;
+            const uint64_t addr = base + off;
+            const size_t width = is64 ? 8u : 4u;
+            if (addr + width > memorySize_) {
+                outError = std::string(isLoad ? "LDR(reg)" : "STR(reg)") + " memory access out of mapped guest arena bounds.";
+                state_.halted = true;
+                return EngineStatus::MemoryAllocationFailed;
+            }
+            if (isLoad) {
+                uint64_t val = 0;
+                std::memcpy(&val, memoryBase_ + addr, width);
+                if (rt < 31) state_.x[rt] = val;
+            } else {
+                const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
+            tr << (isLoad ? "LDR" : "STR") << (is64 ? " X" : " W") << rt << ", ["
+               << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", X" << rm;
+            if (shift != 0u) tr << " LSL #" << shift;
+            tr << "]";
             outTrace = tr.str();
             state_.pc += 4;
             state_.instructionsExecuted++;

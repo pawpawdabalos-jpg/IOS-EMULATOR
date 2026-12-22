@@ -44,6 +44,7 @@ public:
     void enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
     void resumeFromShim(uint64_t returnValueX0);
+    void resumeAt(uint64_t nextPc);
     void setDoubleReg(uint32_t idx, double value);
     double getDoubleReg(uint32_t idx) const;
     std::string formatRegisterDump() const;
