@@ -2,10 +2,13 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <sys/utsname.h>
+#include <unistd.h>
 #include <vector>
 
 #define LOG_TAG "LOKO2K_Native"
@@ -650,6 +653,104 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 gCpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
                                 continue;
                             }
+                        }
+                        if (sym.name == "_uname") {
+                            const uint64_t bufPtr = gCpu.state().x[0];
+                            // Darwin struct utsname ABI: 5 fields x 256 bytes = 1280 bytes
+                            constexpr size_t kDarwinField = 256u;
+                            constexpr size_t kDarwinUtsnameSize = 5u * kDarwinField;
+                            if (bufPtr != 0 && bufPtr <= gCpu.memorySize() &&
+                                gCpu.memorySize() - bufPtr >= kDarwinUtsnameSize) {
+                                uint8_t* dst = gCpu.memoryBase() + bufPtr;
+                                std::memset(dst, 0, kDarwinUtsnameSize);
+                                struct utsname host{};
+                                const bool hasHost = (::uname(&host) == 0);
+                                const char* node = (hasHost && host.nodename[0] != '\0') ? host.nodename : "loko2k-android";
+                                const char* rel = (hasHost && host.release[0] != '\0') ? host.release : "0.0.0";
+                                const char* mach = "arm64";
+                                auto writeField = [&](size_t idx, const char* val) {
+                                    std::strncpy(reinterpret_cast<char*>(dst + idx * kDarwinField), val, kDarwinField - 1);
+                                };
+                                writeField(0, "Darwin");
+                                writeField(1, node);
+                                writeField(2, rel);
+                                writeField(3, "LOKO2K clean-room Darwin ABI on Android");
+                                writeField(4, mach);
+                                std::ostringstream sn;
+                                sn << "HLE _uname(0x" << std::hex << bufPtr
+                                   << ") -> Darwin/" << mach << " (node=" << node << ", rel=" << rel << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_strnlen") {
+                            const uint64_t s = gCpu.state().x[0];
+                            const uint64_t maxLen = gCpu.state().x[1];
+                            if (s != 0 && s < gCpu.memorySize()) {
+                                const size_t avail = gCpu.memorySize() - static_cast<size_t>(s);
+                                const size_t cap = std::min(static_cast<size_t>(maxLen), std::min(avail, static_cast<size_t>(65536u)));
+                                const size_t len = strnlen(reinterpret_cast<const char*>(gCpu.memoryBase() + s), cap);
+                                std::ostringstream sn;
+                                sn << "HLE _strnlen(0x" << std::hex << s << ", " << std::dec << maxLen << ") -> " << len;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(len);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_strstr") {
+                            const uint64_t hay = gCpu.state().x[0];
+                            const uint64_t ndl = gCpu.state().x[1];
+                            if (hay != 0 && ndl != 0 && hay < gCpu.memorySize() && ndl < gCpu.memorySize()) {
+                                const char* hPtr = reinterpret_cast<const char*>(gCpu.memoryBase() + hay);
+                                const char* nPtr = reinterpret_cast<const char*>(gCpu.memoryBase() + ndl);
+                                const size_t hAvail = std::min(gCpu.memorySize() - static_cast<size_t>(hay), static_cast<size_t>(65536u));
+                                const size_t nAvail = std::min(gCpu.memorySize() - static_cast<size_t>(ndl), static_cast<size_t>(4096u));
+                                const std::string hStr(hPtr, strnlen(hPtr, hAvail));
+                                const std::string nStr(nPtr, strnlen(nPtr, nAvail));
+                                const size_t pos = hStr.find(nStr);
+                                const uint64_t ret = (pos == std::string::npos) ? 0ULL : (hay + static_cast<uint64_t>(pos));
+                                std::ostringstream sn;
+                                sn << "HLE _strstr(\"" << hStr.substr(0, 32) << "\", \"" << nStr.substr(0, 32)
+                                   << "\") -> 0x" << std::hex << ret;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(ret);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_strchr") {
+                            const uint64_t s = gCpu.state().x[0];
+                            const int ch = static_cast<int>(gCpu.state().x[1] & 0xFFu);
+                            if (s != 0 && s < gCpu.memorySize()) {
+                                const char* sPtr = reinterpret_cast<const char*>(gCpu.memoryBase() + s);
+                                const size_t avail = std::min(gCpu.memorySize() - static_cast<size_t>(s), static_cast<size_t>(65536u));
+                                const size_t len = strnlen(sPtr, avail);
+                                uint64_t ret = 0;
+                                if (ch == 0) {
+                                    ret = s + static_cast<uint64_t>(len);
+                                } else {
+                                    const void* found = std::memchr(sPtr, ch, len);
+                                    if (found != nullptr) {
+                                        ret = s + static_cast<uint64_t>(static_cast<const char*>(found) - sPtr);
+                                    }
+                                }
+                                std::ostringstream sn;
+                                sn << "HLE _strchr(0x" << std::hex << s << ", 0x" << ch << ") -> 0x" << ret;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(ret);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_getpid" || sym.name == "_getuid" || sym.name == "_geteuid") {
+                            const uint64_t val =
+                                (sym.name == "_getpid") ? static_cast<uint64_t>(::getpid())
+                                : (sym.name == "_getuid") ? static_cast<uint64_t>(::getuid())
+                                : static_cast<uint64_t>(::geteuid());
+                            std::ostringstream sn;
+                            sn << "HLE " << sym.name << "() -> " << std::dec << val;
+                            out += "  -> " + sn.str() + "\n";
+                            gCpu.resumeFromShim(val);
+                            continue;
                         }
                         uint64_t shimRet = 0;
                         std::string shimNote;
