@@ -53,6 +53,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TextPill
+import com.example.ui.components.TransferProgressPanel
 import com.example.ui.theme.CyanTelemetry
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
@@ -145,10 +146,10 @@ fun DataManagerScreen(
                             Surface(
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onSelectGame(game.id) },
-                                color = if (selected) ElectricBlue.copy(alpha = 0.22f) else SurfaceLevel2,
-                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) ElectricBlue.copy(alpha = 0.16f) else SurfaceLevel2,
+                                shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, if (selected) ElectricBlueBright else OutlineSubtle)
                             ) {
                                 Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -180,10 +181,10 @@ fun DataManagerScreen(
                             Surface(
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onSelectDestination(dest) },
-                                color = if (selected) RoyalViolet.copy(alpha = 0.24f) else SurfaceLevel2,
-                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) RoyalViolet.copy(alpha = 0.2f) else SurfaceLevel2,
+                                shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, if (selected) RoyalViolet else OutlineSubtle)
                             ) {
                                 Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -242,18 +243,13 @@ fun DataManagerScreen(
                 }
             }
 
-            // Preview card before committing copy/extract
+            // Live progress bar during archive preview & import
             if (state.isBusy) {
                 item {
-                    TelemetryCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = ElectricBlueBright, strokeWidth = 2.dp)
-                            Text("Processing archive stream...", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                        }
-                    }
+                    TransferProgressPanel(
+                        progress = state.progress,
+                        accent = ElectricBlue
+                    )
                 }
             } else if (state.pendingUri != null) {
                 item {

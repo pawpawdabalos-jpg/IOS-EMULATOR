@@ -101,6 +101,12 @@ public:
     uint64_t getWindowRootVC(uint64_t windowHandle) const;
     void addWindowSubview(uint64_t windowHandle, uint64_t subviewHandle);
     void setWindowKeyAndVisible(uint64_t windowHandle, bool visible);
+    void setViewBackgroundColor(uint64_t viewHandle, uint64_t colorHandle);
+    uint64_t getViewBackgroundColor(uint64_t viewHandle) const;
+    void setViewContentScaleFactor(uint64_t viewHandle, double scale);
+    double getViewContentScaleFactor(uint64_t viewHandle) const;
+    void setViewOpaque(uint64_t viewHandle, bool opaque);
+    bool isViewOpaque(uint64_t viewHandle) const;
     void resetShimState();
 
 private:
@@ -114,6 +120,9 @@ private:
         double w = 0.0;
         double h = 0.0;
         uint64_t rootViewController = 0;
+        uint64_t backgroundColor = 0;
+        double contentScaleFactor = 1.0;
+        bool opaque = true;
         std::vector<uint64_t> subviews;
         bool keyAndVisible = false;
     };

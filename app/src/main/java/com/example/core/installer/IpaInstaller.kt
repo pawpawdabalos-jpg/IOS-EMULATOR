@@ -7,6 +7,7 @@ import com.example.core.model.CheckStatus
 import com.example.core.model.InstallStepResult
 import com.example.core.model.MachOLoadInfo
 import com.example.core.model.PlistMetadata
+import com.example.core.model.TransferProgress
 import com.example.core.parser.MachOParser
 import com.example.core.parser.PlistParser
 import com.example.core.storage.StorageLayout
@@ -15,6 +16,8 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
@@ -49,14 +52,22 @@ class IpaInstaller(
 ) {
     suspend fun installFromUri(
         uri: Uri,
-        onProgress: (String) -> Unit = {}
+        onProgress: (TransferProgress) -> Unit = {}
     ): IpaInstallReport = withContext(Dispatchers.IO) {
         val steps = mutableListOf<InstallStepResult>()
         val fileName = resolveDisplayName(uri) ?: "imported.ipa"
+        val archiveSizeBytes = resolveFileSize(uri)
         val tempRoot = File(context.cacheDir, "ipa_staging_${System.currentTimeMillis()}").apply { mkdirs() }
 
         try {
-            onProgress("Validating archive header...")
+            onProgress(
+                TransferProgress(
+                    stage = "Validating archive header",
+                    fraction = 0.02f,
+                    totalBytes = archiveSizeBytes,
+                    currentFile = fileName
+                )
+            )
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: return@withContext failReport(
                     fileName,
@@ -69,8 +80,10 @@ class IpaInstaller(
             var totalBytes = 0L
             var foundAppFolderName: String? = null
             var isZipValid = false
+            var lastProgressEmitMs = 0L
+            val countingStream = CountingInputStream(inputStream)
 
-            BufferedInputStream(inputStream).use { bis ->
+            BufferedInputStream(countingStream, 64 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -104,9 +117,16 @@ class IpaInstaller(
                     )
                 )
 
-                onProgress("Extracting Payload/*.app contents...")
+                onProgress(
+                    TransferProgress(
+                        stage = "Extracting Payload/*.app",
+                        fraction = if (archiveSizeBytes > 0L) 0.04f else null,
+                        totalBytes = archiveSizeBytes,
+                        currentFile = fileName
+                    )
+                )
                 ZipInputStream(bis).use { zis ->
-                    val buffer = ByteArray(32 * 1024)
+                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         val normalized = entry.name.replace('\\', '/')
@@ -127,12 +147,27 @@ class IpaInstaller(
                                     if (len <= 0) break
                                     fos.write(buffer, 0, len)
                                     totalBytes += len
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastProgressEmitMs >= 120L) {
+                                        lastProgressEmitMs = now
+                                        val frac = if (archiveSizeBytes > 0L) {
+                                            0.04f + (countingStream.bytesRead.toFloat() / archiveSizeBytes.toFloat())
+                                                .coerceIn(0f, 1f) * 0.74f
+                                        } else null
+                                        onProgress(
+                                            TransferProgress(
+                                                stage = "Extracting Payload/*.app",
+                                                fraction = frac,
+                                                bytesProcessed = if (archiveSizeBytes > 0L) countingStream.bytesRead.coerceAtMost(archiveSizeBytes) else totalBytes,
+                                                totalBytes = archiveSizeBytes,
+                                                itemsProcessed = extractedEntries,
+                                                currentFile = normalized.substringAfterLast('/')
+                                            )
+                                        )
+                                    }
                                 }
                             }
                             extractedEntries++
-                            if (extractedEntries % 25 == 0) {
-                                onProgress("Extracted $extractedEntries files (${StorageLayout.formatBytes(totalBytes)})...")
-                            }
                         }
                         zis.closeEntry()
                     }
@@ -193,7 +228,16 @@ class IpaInstaller(
             )
 
             // Step 4: Parse Info.plist
-            onProgress("Parsing Info.plist metadata...")
+            onProgress(
+                TransferProgress(
+                    stage = "Parsing Info.plist metadata",
+                    fraction = 0.80f,
+                    bytesProcessed = totalBytes,
+                    totalBytes = totalBytes,
+                    itemsProcessed = extractedEntries,
+                    currentFile = "Info.plist"
+                )
+            )
             val infoPlistFile = File(appBundleDir, "Info.plist")
             if (!infoPlistFile.exists()) {
                 steps.add(
@@ -236,15 +280,53 @@ class IpaInstaller(
                 )
             )
 
-            // Step 5: Move bundle into managed LOKO2K directory hierarchy
-            onProgress("Registering managed game directories...")
+            // Step 5: Move/copy bundle into managed LOKO2K directory hierarchy with live progress
             val folderSlug = StorageLayout.sanitizeSlug(
                 if (bundleId.contains("nba2k", ignoreCase = true)) "NBA2K26" else title
             )
             val gameRoot = storageLayout.ensureGameDirectories(folderSlug)
             val targetAppDir = File(gameRoot, "app/${appBundleDir.name}")
             if (targetAppDir.exists()) targetAppDir.deleteRecursively()
-            appBundleDir.copyRecursively(targetAppDir, overwrite = true)
+            targetAppDir.mkdirs()
+
+            val bundleFiles = appBundleDir.walkTopDown().filter { it.isFile }.toList()
+            val bundleTotalBytes = bundleFiles.sumOf { it.length() }.coerceAtLeast(1L)
+            var bundleCopiedBytes = 0L
+            var bundleCopiedCount = 0
+            val copyBuf = ByteArray(64 * 1024)
+            lastProgressEmitMs = 0L
+
+            bundleFiles.forEach { src ->
+                val rel = src.relativeTo(appBundleDir).path
+                val dst = File(targetAppDir, rel)
+                dst.parentFile?.mkdirs()
+                src.inputStream().use { ins ->
+                    FileOutputStream(dst).use { out ->
+                        while (true) {
+                            val len = ins.read(copyBuf)
+                            if (len <= 0) break
+                            out.write(copyBuf, 0, len)
+                            bundleCopiedBytes += len
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressEmitMs >= 120L) {
+                                lastProgressEmitMs = now
+                                val copyFrac = (bundleCopiedBytes.toFloat() / bundleTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                onProgress(
+                                    TransferProgress(
+                                        stage = "Installing bundle into LOKO2K storage",
+                                        fraction = 0.82f + copyFrac * 0.12f,
+                                        bytesProcessed = bundleCopiedBytes,
+                                        totalBytes = bundleTotalBytes,
+                                        itemsProcessed = bundleCopiedCount,
+                                        currentFile = src.name
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                bundleCopiedCount++
+            }
 
             steps.add(
                 InstallStepResult(
@@ -256,7 +338,16 @@ class IpaInstaller(
             )
 
             // Step 6: Inspect actual Mach-O executable
-            onProgress("Inspecting Mach-O executable & DRM...")
+            onProgress(
+                TransferProgress(
+                    stage = "Auditing Mach-O binary & DRM",
+                    fraction = 0.96f,
+                    bytesProcessed = bundleTotalBytes,
+                    totalBytes = bundleTotalBytes,
+                    itemsProcessed = bundleCopiedCount,
+                    currentFile = executableName
+                )
+            )
             val execFile = File(targetAppDir, executableName)
             val machO = MachOParser.inspectExecutable(execFile)
             val execStepStatus = when {
@@ -403,5 +494,40 @@ class IpaInstaller(
         } catch (_: Exception) {
             uri.lastPathSegment
         }
+    }
+
+    private fun resolveFileSize(uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else 0L
+                } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+}
+
+internal class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+    @Volatile
+    var bytesRead: Long = 0L
+        private set
+
+    override fun read(): Int {
+        val b = super.read()
+        if (b >= 0) bytesRead++
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = super.read(b, off, len)
+        if (n > 0) bytesRead += n
+        return n
+    }
+
+    override fun skip(n: Long): Long {
+        val s = super.skip(n)
+        if (s > 0) bytesRead += s
+        return s
     }
 }

@@ -124,6 +124,33 @@ void IosRuntime::setWindowKeyAndVisible(uint64_t windowHandle, bool visible) {
     windows_[windowHandle].keyAndVisible = visible;
 }
 
+void IosRuntime::setViewBackgroundColor(uint64_t viewHandle, uint64_t colorHandle) {
+    windows_[viewHandle].backgroundColor = colorHandle;
+}
+
+uint64_t IosRuntime::getViewBackgroundColor(uint64_t viewHandle) const {
+    auto it = windows_.find(viewHandle);
+    return (it == windows_.end()) ? 0 : it->second.backgroundColor;
+}
+
+void IosRuntime::setViewContentScaleFactor(uint64_t viewHandle, double scale) {
+    windows_[viewHandle].contentScaleFactor = scale;
+}
+
+double IosRuntime::getViewContentScaleFactor(uint64_t viewHandle) const {
+    auto it = windows_.find(viewHandle);
+    return (it == windows_.end()) ? 1.0 : it->second.contentScaleFactor;
+}
+
+void IosRuntime::setViewOpaque(uint64_t viewHandle, bool opaque) {
+    windows_[viewHandle].opaque = opaque;
+}
+
+bool IosRuntime::isViewOpaque(uint64_t viewHandle) const {
+    auto it = windows_.find(viewHandle);
+    return (it == windows_.end()) ? true : it->second.opaque;
+}
+
 bool IosRuntime::handleMinimalMsgSend(
     uint64_t receiverX0,
     const std::string& selector,

@@ -98,10 +98,10 @@ fun LogsScreen(
                     Surface(
                         modifier = Modifier
                             .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { filterLevel = lvl },
-                        color = if (selected) ElectricBlue.copy(alpha = 0.22f) else SurfaceLevel2,
-                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) ElectricBlue.copy(alpha = 0.16f) else SurfaceLevel2,
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, if (selected) ElectricBlueBright else OutlineSubtle)
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -144,7 +144,7 @@ fun LogsScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = SurfaceLevel2,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, OutlineSubtle)
                 ) {
                     Column(

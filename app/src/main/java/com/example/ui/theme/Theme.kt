@@ -13,11 +13,11 @@ import androidx.core.view.WindowCompat
 
 private val Loko2kDarkColorScheme = darkColorScheme(
     primary = ElectricBlue,
-    onPrimary = TextPrimary,
+    onPrimary = ObsidianBg,
     primaryContainer = ElectricBlueContainer,
     onPrimaryContainer = ElectricBlueBright,
     secondary = RoyalViolet,
-    onSecondary = TextPrimary,
+    onSecondary = ObsidianBg,
     secondaryContainer = RoyalVioletContainer,
     onSecondaryContainer = RoyalVioletBright,
     tertiary = CyanTelemetry,
@@ -42,11 +42,11 @@ private val Loko2kDarkColorScheme = darkColorScheme(
 )
 
 val Loko2kShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(10.dp),
+    extraLarge = RoundedCornerShape(14.dp)
 )
 
 @Composable

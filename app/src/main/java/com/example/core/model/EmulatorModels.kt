@@ -96,6 +96,15 @@ data class ArchiveEntryPreview(
     val isDuplicate: Boolean = false
 )
 
+data class TransferProgress(
+    val stage: String = "",
+    val fraction: Float? = null,
+    val bytesProcessed: Long = 0L,
+    val totalBytes: Long = 0L,
+    val itemsProcessed: Int = 0,
+    val currentFile: String = ""
+)
+
 data class DeviceTelemetry(
     val manufacturer: String,
     val model: String,

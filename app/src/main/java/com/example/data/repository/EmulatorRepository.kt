@@ -15,6 +15,7 @@ import com.example.core.model.GameDataDestination
 import com.example.core.model.LogLevel
 import com.example.core.model.PreflightCheckItem
 import com.example.core.model.StorageBreakdown
+import com.example.core.model.TransferProgress
 import com.example.core.storage.StorageLayout
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.EmulatorConfigEntity
@@ -130,7 +131,7 @@ class EmulatorRepository(
         cleared
     }
 
-    suspend fun installIpa(uri: Uri, onProgress: (String) -> Unit): IpaInstallReport {
+    suspend fun installIpa(uri: Uri, onProgress: (TransferProgress) -> Unit): IpaInstallReport {
         val report = ipaInstaller.installFromUri(uri, onProgress)
         if (report.success && report.gameId != null && report.rootPath != null && report.appBundlePath != null) {
             val machO = report.machOInfo
@@ -175,7 +176,7 @@ class EmulatorRepository(
         return report
     }
 
-    suspend fun importIpsw(uri: Uri, onProgress: (String) -> Unit): IpswInspectionReport {
+    suspend fun importIpsw(uri: Uri, onProgress: (TransferProgress) -> Unit): IpswInspectionReport {
         val report = ipswInspector.inspectAndRegister(uri, onProgress)
         if (report.success && report.firmwareId != null) {
             db.ipswFirmwareDao().upsert(
@@ -226,18 +227,20 @@ class EmulatorRepository(
     suspend fun previewDataPackage(
         uri: Uri,
         game: InstalledGameEntity,
-        destination: GameDataDestination
+        destination: GameDataDestination,
+        onProgress: (TransferProgress) -> Unit = {}
     ): Pair<String, List<ArchiveEntryPreview>> =
-        dataManager.previewArchive(uri, game.rootPath, destination)
+        dataManager.previewArchive(uri, game.rootPath, destination, onProgress)
 
     suspend fun importDataPackage(
         uri: Uri,
         game: InstalledGameEntity,
         destination: GameDataDestination,
         extractIfZip: Boolean,
-        skipDuplicates: Boolean
+        skipDuplicates: Boolean,
+        onProgress: (TransferProgress) -> Unit = {}
     ): DataImportResult {
-        val result = dataManager.importDataFile(uri, game.rootPath, destination, extractIfZip, skipDuplicates)
+        val result = dataManager.importDataFile(uri, game.rootPath, destination, extractIfZip, skipDuplicates, onProgress)
         if (result.success) {
             db.gameDataPackageDao().insert(
                 GameDataPackageEntity(

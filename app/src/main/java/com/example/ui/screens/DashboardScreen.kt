@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,26 +20,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsBasketball
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -56,23 +55,20 @@ import com.example.core.model.PreflightCheckItem
 import com.example.core.storage.StorageLayout
 import com.example.data.local.InstalledGameEntity
 import com.example.ui.components.GradientPrimaryButton
-import com.example.ui.components.MetricTile
-import com.example.ui.components.QuickActionTile
-import com.example.ui.components.SectionHeader
+import com.example.ui.components.SegmentedReadinessBar
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
-import com.example.ui.components.TextPill
+import com.example.ui.components.ToolRowItem
 import com.example.ui.theme.CyanTelemetry
-import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OutlineStrong
 import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.RoyalVioletBright
 import com.example.ui.theme.StatusFail
 import com.example.ui.theme.StatusPass
 import com.example.ui.theme.StatusWarn
 import com.example.ui.theme.SurfaceLevel2
+import com.example.ui.theme.SurfaceLevel3
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -88,312 +84,181 @@ fun DashboardScreen(
     onLaunchGame: (InstalledGameEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val nbaInstalled = games.firstOrNull {
+        it.title.contains("2K", ignoreCase = true) || it.bundleId.contains("2k", ignoreCase = true)
+    }
+    val mutedBannerFilter = ColorFilter.colorMatrix(
+        ColorMatrix().apply { setToSaturation(0.25f) }
+    )
+
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Banner
+        // Clean Handheld Console Header Bar
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.35f)),
-                color = SurfaceLevel2
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_hero_dashboard),
-                        contentDescription = "LOKO2K ARM64 emulator banner",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(216.dp),
-                        contentScale = ContentScale.Crop
+                Image(
+                    painter = painterResource(id = R.drawable.ic_loko2k_fg),
+                    contentDescription = "LOKO2K",
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(7.dp)),
+                    contentScale = ContentScale.Crop
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LOKO2K",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(216.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        ObsidianBg.copy(alpha = 0.30f),
-                                        ObsidianBg.copy(alpha = 0.78f),
-                                        ObsidianBg.copy(alpha = 0.96f)
-                                    )
-                                )
-                            )
+                    Text(
+                        text = "iOS ARM64 Runtime Workbench",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
                     )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_loko2k_fg),
-                                contentDescription = "LOKO2K Logo",
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                contentScale = ContentScale.Crop
-                            )
-                            TextPill(text = "ARM64 • VULKAN • NDK", accent = ElectricBlueBright)
-                            Spacer(Modifier.weight(1f))
-                            StatusBadge(
-                                status = if (telemetry?.nativeLibraryLoaded == true) CheckStatus.PASS else CheckStatus.FAIL,
-                                label = if (telemetry?.nativeLibraryLoaded == true) "NDK LIVE" else "NDK ABSENT"
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "LOKO2K iOS EMULATOR",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = "Android ARM64 shell, genuine IPA/Mach-O inspector, isolated data manager, and native C++17 NDK engine architecture.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GradientPrimaryButton(
-                                text = "Install IPA",
-                                icon = Icons.Filled.InstallMobile,
-                                onClick = { onOpenOverlay(OverlayScreen.InstallIpa) },
-                                modifier = Modifier.weight(1f),
-                                testTag = "dashboard_install_ipa_button"
-                            )
-                            Surface(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        val first = games.firstOrNull()
-                                        if (first != null) onLaunchGame(first)
-                                        else onOpenOverlay(OverlayScreen.NativeArchitectureDocs)
-                                    }
-                                    .testTag("dashboard_launch_button"),
-                                color = ObsidianBg.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.55f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (games.isNotEmpty()) Icons.Filled.PlayArrow else Icons.Filled.Build,
-                                        contentDescription = null,
-                                        tint = RoyalVioletBright,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = if (games.isNotEmpty()) "Launch" else "Engine Docs",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
-            }
-        }
-
-        // Hardware Telemetry Strip (Real Android values)
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricTile(
-                    label = "ARCH / OS",
-                    value = if (telemetry?.isArm64Device == true) "ARM64" else (telemetry?.supportedAbis?.firstOrNull() ?: "—"),
-                    subtext = "Android ${telemetry?.androidVersion ?: "—"}",
-                    icon = Icons.Filled.Memory,
-                    accent = ElectricBlueBright,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricTile(
-                    label = "GRAPHICS",
-                    value = if (telemetry?.vulkanSupported == true) "Vulkan" else "Missing",
-                    subtext = telemetry?.vulkanVersionString ?: "Probing…",
-                    icon = Icons.Filled.Layers,
-                    accent = if (telemetry?.vulkanSupported == true) RoyalVioletBright else StatusFail,
-                    modifier = Modifier.weight(1f)
+                StatusBadge(
+                    status = if (telemetry?.nativeLibraryLoaded == true) CheckStatus.PASS else CheckStatus.FAIL,
+                    label = if (telemetry?.nativeLibraryLoaded == true) "NDK LIVE" else "NO NDK"
                 )
             }
         }
 
+        // Primary Target Card (matte editorial card + 12-segment readiness bar)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                MetricTile(
-                    label = "FREE STORAGE",
-                    value = telemetry?.let { StorageLayout.formatBytes(it.availableStorageBytes) } ?: "—",
-                    subtext = "${games.size} installed title(s)",
-                    icon = Icons.Filled.Storage,
-                    accent = CyanTelemetry,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricTile(
-                    label = "RAM AVAIL",
-                    value = telemetry?.let { StorageLayout.formatBytes(it.availableRamBytes) } ?: "—",
-                    subtext = telemetry?.let { "${it.cpuCoreCount} CPU cores" } ?: "—",
-                    icon = Icons.Filled.GraphicEq,
-                    accent = StatusPass,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Primary Target: NBA 2K26 Arcade Edition Card
-        item {
-            val nbaInstalled = games.firstOrNull {
-                it.title.contains("2K", ignoreCase = true) || it.bundleId.contains("2k", ignoreCase = true)
-            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = SurfaceLevel2,
-                border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, OutlineStrong)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(126.dp)
+                            .height(112.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_nba_target_banner),
-                            contentDescription = "NBA 2K26 Arcade Edition target environment",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
+                            contentDescription = "Target environment",
+                            modifier = Modifier.fillMaxWidth().height(112.dp),
+                            contentScale = ContentScale.Crop,
+                            colorFilter = mutedBannerFilter
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth()
+                                .height(112.dp)
                                 .background(
-                                    Brush.horizontalGradient(
+                                    Brush.verticalGradient(
                                         listOf(
-                                            ObsidianBg.copy(alpha = 0.92f),
-                                            ObsidianBg.copy(alpha = 0.55f),
-                                            ObsidianBg.copy(alpha = 0.30f)
+                                            ObsidianBg.copy(alpha = 0.25f),
+                                            SurfaceLevel2.copy(alpha = 0.94f)
                                         )
                                     )
                                 )
                         )
                         Column(
                             modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.SportsBasketball,
-                                    contentDescription = null,
-                                    tint = RoyalVioletBright,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    "PRIMARY TARGET APPLICATION",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RoyalVioletBright
-                                )
-                            }
                             Text(
-                                "NBA 2K26 Arcade Edition",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = TextPrimary
+                                text = if (nbaInstalled != null) "INSTALLED TARGET" else "PRIMARY TARGET",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricBlueBright
                             )
                             Text(
-                                if (nbaInstalled != null) {
-                                    "Imported: ${nbaInstalled.bundleId} • ${nbaInstalled.installStatus}"
-                                } else {
-                                    "Not imported • 12-step native verification pipeline ready"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                text = nbaInstalled?.title ?: "NBA 2K26 Arcade Edition",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // Compact step status summary
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val passed = nbaSteps.count { it.status == CheckStatus.PASS }
                         val blocked = nbaSteps.count { it.status == CheckStatus.BLOCKED || it.status == CheckStatus.FAIL }
                         val pending = nbaSteps.count { it.status == CheckStatus.PENDING }
+
+                        if (nbaSteps.isNotEmpty()) {
+                            SegmentedReadinessBar(steps = nbaSteps)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            StatusBadge(CheckStatus.PASS, "$passed PASS")
-                            StatusBadge(CheckStatus.BLOCKED, "$blocked BLOCK/FAIL")
-                            StatusBadge(CheckStatus.PENDING, "$pending PENDING")
+                            Text(
+                                text = "$passed pass · $blocked blocked · $pending pending",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = nbaInstalled?.installStatus ?: "Not imported",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            text = "Honest status: commercial iOS execution requires a compiled ARM64 NDK engine, decrypted Mach-O binary, Apple framework shims, and Metal→Vulkan AIR translation.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted
-                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GradientPrimaryButton(
+                                text = if (games.isNotEmpty()) "Launch" else "Install IPA",
+                                icon = if (games.isNotEmpty()) Icons.Filled.PlayArrow else Icons.Filled.InstallMobile,
+                                onClick = {
+                                    val first = games.firstOrNull()
+                                    if (first != null) onLaunchGame(first)
+                                    else onOpenOverlay(OverlayScreen.InstallIpa)
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = if (games.isNotEmpty()) "dashboard_launch_button" else "dashboard_install_ipa_button"
+                            )
                             Surface(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(0.85f)
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         if (nbaInstalled != null) onOpenOverlay(OverlayScreen.GameDetail(nbaInstalled.id))
                                         else onOpenOverlay(OverlayScreen.InstallIpa)
-                                    },
-                                color = ElectricBlue.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.45f))
+                                    }
+                                    .testTag(if (games.isNotEmpty()) "dashboard_install_ipa_button" else "dashboard_launch_button"),
+                                color = SurfaceLevel3,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, OutlineStrong)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = if (nbaInstalled != null) "View 12-Step Audit" else "Import IPA",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = ElectricBlueBright,
-                                        maxLines = 1
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (nbaInstalled != null) Icons.Filled.Build else Icons.Filled.Info,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
-                                color = RoyalViolet.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.45f))
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "Engine Docs",
+                                        text = if (nbaInstalled != null) "Inspect" else "Import",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = RoyalVioletBright,
+                                        color = TextPrimary,
                                         maxLines = 1
                                     )
                                 }
@@ -404,117 +269,154 @@ fun DashboardScreen(
             }
         }
 
-        // Control Deck Grid (all requested dashboard modules)
+        // Unified Hardware Telemetry Spec Grid (1 crisp bordered panel, no floating rainbow tiles)
         item {
-            SectionHeader(
-                title = "Emulator Modules",
-                subtitle = "Real file management, binary auditing & hardware diagnostics"
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceLevel2,
+                border = BorderStroke(1.dp, OutlineSubtle)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        SpecCell(
+                            label = "CPU / ABI",
+                            value = if (telemetry?.isArm64Device == true) "ARM64" else (telemetry?.supportedAbis?.firstOrNull() ?: "—"),
+                            detail = telemetry?.let { "${it.cpuCoreCount} cores · Android ${it.androidVersion}" } ?: "—",
+                            valueColor = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        VerticalDivider(modifier = Modifier.height(68.dp), thickness = 1.dp, color = OutlineSubtle)
+                        SpecCell(
+                            label = "GRAPHICS",
+                            value = if (telemetry?.vulkanSupported == true) "Vulkan" else "Missing",
+                            detail = telemetry?.vulkanVersionString ?: "Probing…",
+                            valueColor = if (telemetry?.vulkanSupported == true) StatusPass else StatusFail,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle)
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        SpecCell(
+                            label = "STORAGE FREE",
+                            value = telemetry?.let { StorageLayout.formatBytes(it.availableStorageBytes) } ?: "—",
+                            detail = "${games.size} installed game(s)",
+                            valueColor = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        VerticalDivider(modifier = Modifier.height(68.dp), thickness = 1.dp, color = OutlineSubtle)
+                        SpecCell(
+                            label = "MEMORY FREE",
+                            value = telemetry?.let { StorageLayout.formatBytes(it.availableRamBytes) } ?: "—",
+                            detail = telemetry?.let { "of ${StorageLayout.formatBytes(it.totalRamBytes)}" } ?: "—",
+                            valueColor = TextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Grouped Console Menu (clean Dolphin/PPSSPP-style list with hairline dividers)
+        item {
+            Text(
+                text = "SYSTEM & TOOLS",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                modifier = Modifier.padding(start = 2.dp, top = 2.dp)
             )
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickActionTile(
-                        title = "Installed Games",
-                        subtitle = "${games.size} registered",
-                        icon = Icons.Filled.SportsBasketball,
-                        accent = ElectricBlueBright,
-                        testTag = "tile_installed_games",
-                        onClick = { onNavigateTab(NavigationTab.LIBRARY) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickActionTile(
-                        title = "Install IPA",
-                        subtitle = "Extract & audit",
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceLevel2,
+                border = BorderStroke(1.dp, OutlineSubtle)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ToolRowItem(
+                        title = "Install IPA Archive",
+                        subtitle = "Extract Payload/*.app and audit Mach-O",
                         icon = Icons.Filled.InstallMobile,
-                        accent = RoyalVioletBright,
+                        iconTint = ElectricBlueBright,
                         testTag = "tile_install_ipa",
-                        onClick = { onOpenOverlay(OverlayScreen.InstallIpa) },
-                        modifier = Modifier.weight(1f)
+                        onClick = { onOpenOverlay(OverlayScreen.InstallIpa) }
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickActionTile(
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "Installed Games",
+                        subtitle = "Manage bundles, audits, and launch tests",
+                        icon = Icons.Filled.SportsBasketball,
+                        trailingText = "${games.size}",
+                        testTag = "tile_installed_games",
+                        onClick = { onNavigateTab(NavigationTab.LIBRARY) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
                         title = "Data Manager",
-                        subtitle = "ZIP / resources",
+                        subtitle = "Import ZIP packs and game resources",
                         icon = Icons.Filled.FolderZip,
-                        accent = CyanTelemetry,
                         testTag = "tile_data_manager",
-                        onClick = { onNavigateTab(NavigationTab.DATA) },
-                        modifier = Modifier.weight(1f)
+                        onClick = { onNavigateTab(NavigationTab.DATA) }
                     )
-                    QuickActionTile(
-                        title = "Graphics & CPU",
-                        subtitle = "Vulkan / threads",
-                        icon = Icons.Filled.Tune,
-                        accent = ElectricBlue,
-                        testTag = "tile_graphics_cpu",
-                        onClick = { onNavigateTab(NavigationTab.SETTINGS) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickActionTile(
-                        title = "Emulator Logs",
-                        subtitle = "$logCount events",
-                        icon = Icons.Filled.Terminal,
-                        accent = StatusWarn,
-                        testTag = "tile_emulator_logs",
-                        onClick = { onNavigateTab(NavigationTab.LOGS) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickActionTile(
-                        title = "System Info",
-                        subtitle = "Hardware & JNI",
-                        icon = Icons.Filled.Info,
-                        accent = StatusPass,
-                        testTag = "tile_system_info",
-                        onClick = { onOpenOverlay(OverlayScreen.SystemInfo) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickActionTile(
-                        title = "Import IPSW",
-                        subtitle = "iOS firmware scan",
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "IPSW Firmware Inspector",
+                        subtitle = "Stream BuildManifest.plist without extracting DMGs",
                         icon = Icons.Filled.Layers,
-                        accent = CyanTelemetry,
+                        iconTint = CyanTelemetry,
                         testTag = "tile_import_ipsw",
-                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
-                        modifier = Modifier.weight(1f)
+                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) }
                     )
-                    QuickActionTile(
-                        title = "Native Engine",
-                        subtitle = "C++17 NDK docs",
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "Emulator Logs",
+                        subtitle = "Runtime traces, traps, and diagnostics",
+                        icon = Icons.Filled.Terminal,
+                        trailingText = "$logCount",
+                        testTag = "tile_emulator_logs",
+                        onClick = { onNavigateTab(NavigationTab.LOGS) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "Graphics & CPU Settings",
+                        subtitle = "Threads, memory arena, renderer, cache",
+                        icon = Icons.Filled.Tune,
+                        testTag = "tile_graphics_cpu",
+                        onClick = { onNavigateTab(NavigationTab.SETTINGS) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "System Information",
+                        subtitle = "Live hardware, Vulkan, and JNI probe",
+                        icon = Icons.Filled.Info,
+                        testTag = "tile_system_info",
+                        onClick = { onOpenOverlay(OverlayScreen.SystemInfo) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    ToolRowItem(
+                        title = "Native Engine Architecture",
+                        subtitle = "C++17 NDK modules & compatibility status",
                         icon = Icons.Filled.Build,
-                        accent = Color(0xFFF472B6),
                         testTag = "tile_native_engine",
-                        onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
-                        modifier = Modifier.weight(1f)
+                        onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) }
                     )
                 }
             }
         }
 
-        // Native Bridge Honest Notice Card
         if (telemetry?.nativeLibraryLoaded == false) {
             item {
                 TelemetryCard(borderColor = StatusWarn.copy(alpha = 0.45f)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Filled.Build, contentDescription = null, tint = StatusWarn, modifier = Modifier.size(18.dp))
-                            Text(
-                                "Native Library Status: libloko2k_engine.so Not Bundled",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = StatusWarn
-                            )
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "This build environment does not provide Android NDK/CMake. Full C++17 source code for Mach-O loading, ARM64 CPU, iOS runtime auditing, Metal→Vulkan probe, AAudio, and JNI lives in app/src/main/cpp/.",
+                            "libloko2k_engine.so not bundled",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = StatusWarn
+                        )
+                        Text(
+                            "NDK/CMake compilation runs outside this container. C++17 source lives in app/src/main/cpp/.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -523,6 +425,41 @@ fun DashboardScreen(
             }
         }
 
-        item { Spacer(Modifier.height(12.dp)) }
+        item { Spacer(Modifier.height(10.dp)) }
+    }
+}
+
+@Composable
+private fun SpecCell(
+    label: String,
+    value: String,
+    detail: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextMuted,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

@@ -900,16 +900,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                             // Clean-room UIKit: UIScreen (backed by real Android DisplayMetrics)
                             std::string rxBindSym;
-                            const bool isUIScreenClass =
-                                resolveChainedImportName(img, rx, rxBindSym) &&
-                                stripObjcClassPrefix(rxBindSym) == "UIScreen";
-                            if (isUIScreenClass && selStr == "mainScreen") {
+                            const std::string rxBindCls =
+                                resolveChainedImportName(img, rx, rxBindSym) ? stripObjcClassPrefix(rxBindSym) : "";
+                            if (rxBindCls == "UIScreen" && selStr == "mainScreen") {
                                 const uint64_t scrHandle = gRuntime.getOrCreateMainScreen();
                                 std::ostringstream sn;
                                 sn << "HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x"
                                    << std::hex << scrHandle;
                                 out += "  -> " + sn.str() + "\n";
                                 gCpu.resumeFromShim(scrHandle);
+                                continue;
+                            }
+                            if (rxBindCls == "UIColor" &&
+                                (selStr == "clearColor" || selStr == "blackColor" || selStr == "whiteColor")) {
+                                const uint64_t colHandle = gRuntime.createObjectInstance("UIColor", 0);
+                                std::ostringstream cn;
+                                cn << "HLE objc_msgSend([UIColor " << selStr << "]) -> Instance(UIColor) handle=0x"
+                                   << std::hex << colHandle;
+                                out += "  -> " + cn.str() + "\n";
+                                gCpu.resumeFromShim(colHandle);
                                 continue;
                             }
                             {
@@ -1012,18 +1021,75 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             continue;
                                         }
                                     }
-                                    if ((instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") &&
-                                        (selStr == "setContentScaleFactor:" ||
-                                         selStr == "setMultipleTouchEnabled:" ||
-                                         selStr == "setUserInteractionEnabled:" ||
-                                         selStr == "setOpaque:" ||
-                                         selStr == "setAutoresizingMask:")) {
+                                    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") {
                                         const bool isGuest = (instClsPtr != 0) &&
                                             (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, selStr) != 0);
                                         if (!isGuest) {
-                                            out += "  -> HLE objc_msgSend([" + rxDesc + " " + selStr + "]) (UIView property tracked)\n";
-                                            gCpu.resumeFromShim(0);
-                                            continue;
+                                            if (selStr == "setBackgroundColor:") {
+                                                const uint64_t col = gCpu.state().x[2];
+                                                gRuntime.setViewBackgroundColor(rx, col);
+                                                std::ostringstream vn;
+                                                vn << "HLE objc_msgSend([" << rxDesc << " setBackgroundColor:"
+                                                   << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), col) << "])";
+                                                out += "  -> " + vn.str() + "\n";
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
+                                            if (selStr == "backgroundColor") {
+                                                const uint64_t col = gRuntime.getViewBackgroundColor(rx);
+                                                std::ostringstream vn;
+                                                vn << "HLE objc_msgSend([" << rxDesc << " backgroundColor]) -> 0x" << std::hex << col;
+                                                out += "  -> " + vn.str() + "\n";
+                                                gCpu.resumeFromShim(col);
+                                                continue;
+                                            }
+                                            if (selStr == "setOpaque:") {
+                                                const bool op = (gCpu.state().x[2] & 0xFFu) != 0;
+                                                gRuntime.setViewOpaque(rx, op);
+                                                out += "  -> HLE objc_msgSend([" + rxDesc + " setOpaque:" + (op ? "YES" : "NO") + "])\n";
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
+                                            if (selStr == "isOpaque") {
+                                                const bool op = gRuntime.isViewOpaque(rx);
+                                                out += "  -> HLE objc_msgSend([" + rxDesc + " isOpaque]) -> " + (op ? "YES" : "NO") + "\n";
+                                                gCpu.resumeFromShim(op ? 1ULL : 0ULL);
+                                                continue;
+                                            }
+                                            if (selStr == "setContentScaleFactor:") {
+                                                const double sf = gCpu.getDoubleReg(0);
+                                                gRuntime.setViewContentScaleFactor(rx, sf);
+                                                std::ostringstream vn;
+                                                vn << "HLE objc_msgSend([" << rxDesc << " setContentScaleFactor:" << sf << "])";
+                                                out += "  -> " + vn.str() + "\n";
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
+                                            if (selStr == "contentScaleFactor") {
+                                                const double sf = gRuntime.getViewContentScaleFactor(rx);
+                                                gCpu.resumeFromShim(0);
+                                                gCpu.setDoubleReg(0, sf);
+                                                std::ostringstream vn;
+                                                vn << "HLE objc_msgSend([" << rxDesc << " contentScaleFactor]) -> " << sf << " (D0)";
+                                                out += "  -> " + vn.str() + "\n";
+                                                continue;
+                                            }
+                                            if (selStr == "setMultipleTouchEnabled:" ||
+                                                selStr == "setUserInteractionEnabled:" ||
+                                                selStr == "setExclusiveTouch:" ||
+                                                selStr == "setClearsContextBeforeDrawing:" ||
+                                                selStr == "setClipsToBounds:" ||
+                                                selStr == "setHidden:" ||
+                                                selStr == "setAlpha:" ||
+                                                selStr == "setTag:" ||
+                                                selStr == "setAutoresizingMask:" ||
+                                                selStr == "setTranslatesAutoresizingMaskIntoConstraints:" ||
+                                                selStr == "setNeedsLayout" ||
+                                                selStr == "setNeedsDisplay") {
+                                                out += "  -> HLE objc_msgSend([" + rxDesc + " " + selStr + "]) (UIView property tracked)\n";
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
                                         }
                                     }
                                     if (instCls != "UIWindow" && (selStr == "bounds" || selStr == "frame")) {

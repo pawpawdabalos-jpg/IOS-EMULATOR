@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.core.model.CheckStatus
 import com.example.core.model.InstallStepResult
+import com.example.core.model.TransferProgress
 import com.example.core.parser.PlistParser
 import com.example.core.storage.StorageLayout
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,7 @@ class IpswInspector(
 ) {
     suspend fun inspectAndRegister(
         uri: Uri,
-        onProgress: (String) -> Unit = {}
+        onProgress: (TransferProgress) -> Unit = {}
     ): IpswInspectionReport = withContext(Dispatchers.IO) {
         val steps = mutableListOf<InstallStepResult>()
         val fileName = resolveDisplayName(uri) ?: "firmware.ipsw"
@@ -59,7 +60,14 @@ class IpswInspector(
             ?: return@withContext fail(fileName, archiveSize, steps, "Unable to open selected .ipsw stream.")
 
         try {
-            onProgress("Validating IPSW archive header...")
+            onProgress(
+                TransferProgress(
+                    stage = "Validating IPSW header",
+                    fraction = 0.02f,
+                    totalBytes = archiveSize,
+                    currentFile = fileName
+                )
+            )
             var entryCount = 0
             var uncompressedTotal = 0L
             var hasBuildManifest = false
@@ -69,8 +77,10 @@ class IpswInspector(
             val dmgImages = mutableListOf<String>()
             var buildManifestBytes: ByteArray? = null
             var restorePlistBytes: ByteArray? = null
+            var lastEmitMs = 0L
+            val counting = CountingInputStream(input)
 
-            BufferedInputStream(input).use { bis ->
+            BufferedInputStream(counting, 64 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -100,7 +110,14 @@ class IpswInspector(
                     )
                 )
 
-                onProgress("Scanning IPSW entries (streaming, low memory)...")
+                onProgress(
+                    TransferProgress(
+                        stage = "Scanning IPSW entries",
+                        fraction = if (archiveSize > 0L) 0.04f else null,
+                        totalBytes = archiveSize,
+                        currentFile = fileName
+                    )
+                )
                 ZipInputStream(bis).use { zis ->
                     val skipBuf = ByteArray(64 * 1024)
                     while (true) {
@@ -134,8 +151,22 @@ class IpswInspector(
                             }
                         }
 
-                        if (entryCount % 25 == 0) {
-                            onProgress("Scanned $entryCount entries in $fileName...")
+                        val now = System.currentTimeMillis()
+                        if (entryCount % 15 == 0 || now - lastEmitMs >= 150L) {
+                            lastEmitMs = now
+                            val frac = if (archiveSize > 0L) {
+                                0.04f + (counting.bytesRead.toFloat() / archiveSize.toFloat()).coerceIn(0f, 1f) * 0.86f
+                            } else null
+                            onProgress(
+                                TransferProgress(
+                                    stage = "Scanning IPSW entries",
+                                    fraction = frac,
+                                    bytesProcessed = if (archiveSize > 0L) counting.bytesRead.coerceAtMost(archiveSize) else counting.bytesRead,
+                                    totalBytes = archiveSize,
+                                    itemsProcessed = entryCount,
+                                    currentFile = name.substringAfterLast('/')
+                                )
+                            )
                         }
                         // Ensure stream advances if entry wasn't read fully
                         if (name != "BuildManifest.plist" && name != "Restore.plist") {
@@ -165,7 +196,16 @@ class IpswInspector(
             )
 
             // Step 3: Parse BuildManifest.plist / Restore.plist
-            onProgress("Parsing BuildManifest.plist & Restore.plist...")
+            onProgress(
+                TransferProgress(
+                    stage = "Parsing BuildManifest & Restore plists",
+                    fraction = 0.94f,
+                    bytesProcessed = archiveSize,
+                    totalBytes = archiveSize,
+                    itemsProcessed = entryCount,
+                    currentFile = "BuildManifest.plist"
+                )
+            )
             var iosVersion = "Unknown"
             var buildVersion = "Unknown"
             var manifestFormat = "Missing"

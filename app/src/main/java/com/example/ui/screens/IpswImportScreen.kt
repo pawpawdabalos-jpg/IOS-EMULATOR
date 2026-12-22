@@ -44,6 +44,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TextPill
+import com.example.ui.components.TransferProgressPanel
 import com.example.ui.theme.CyanTelemetry
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.OutlineSubtle
@@ -130,21 +131,10 @@ fun IpswImportScreen(
                             color = TextSecondary
                         )
                         if (state.isScanning) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    color = CyanTelemetry,
-                                    strokeWidth = 2.dp
-                                )
-                                Text(
-                                    state.progressMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = CyanTelemetry
-                                )
-                            }
+                            TransferProgressPanel(
+                                progress = state.progress,
+                                accent = CyanTelemetry
+                            )
                         } else {
                             GradientPrimaryButton(
                                 text = if (state.lastReport == null) "Select .ipsw Firmware" else "Inspect Another .ipsw",

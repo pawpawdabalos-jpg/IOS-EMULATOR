@@ -25,9 +25,10 @@ import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,10 +54,14 @@ import com.example.ui.components.SecondaryActionButton
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.TextPill
+import com.example.ui.components.TransferProgressPanel
 import com.example.ui.theme.CyanTelemetry
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.RoyalVioletBright
+import com.example.ui.theme.SurfaceHighest
+import com.example.ui.theme.SurfaceLevel1
 import com.example.ui.theme.StatusBlocked
 import com.example.ui.theme.StatusFail
 import com.example.ui.theme.StatusPass
@@ -74,32 +79,34 @@ fun OverlayTopBar(
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    Surface(
-        color = SurfaceLevel2,
-        border = BorderStroke(1.dp, OutlineSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = SurfaceLevel1,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("overlay_back_button")) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = TextPrimary
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack, modifier = Modifier.testTag("overlay_back_button")) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TextPrimary
+                    )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+                trailing?.invoke()
             }
-            trailing?.invoke()
         }
+        HorizontalDivider(thickness = 1.dp, color = OutlineSubtle)
     }
 }
 
@@ -141,17 +148,10 @@ fun InstallIpaOverlayScreen(
                             color = TextSecondary
                         )
                         if (state.isInstalling) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    color = ElectricBlueBright,
-                                    strokeWidth = 2.dp
-                                )
-                                Text(state.progressMessage, style = MaterialTheme.typography.bodyMedium, color = ElectricBlueBright)
-                            }
+                            TransferProgressPanel(
+                                progress = state.progress,
+                                accent = ElectricBlue
+                            )
                         } else {
                             GradientPrimaryButton(
                                 text = if (state.lastReport == null) "Browse for .ipa File" else "Install Another .ipa",
@@ -208,7 +208,7 @@ fun InstallIpaOverlayScreen(
                 items(report.steps, key = { it.index }) { step ->
                     Surface(
                         color = SurfaceLevel2,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, OutlineSubtle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -340,6 +340,15 @@ fun GameDetailOverlayScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                                 testTag = "export_report_button"
+                            )
+                        }
+                        if (isTracing) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                                color = ElectricBlue,
+                                trackColor = SurfaceHighest
                             )
                         }
                         traceResult?.let { trace ->
@@ -509,12 +518,15 @@ fun LaunchDiagnosticsOverlayScreen(
             if (state.isLaunching) {
                 item {
                     TelemetryCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = ElectricBlueBright, strokeWidth = 2.dp)
-                            Text("Running preflight audit and invoking EmulatorBridge JNI...", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Running preflight audit & invoking EmulatorBridge JNI…", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                                color = ElectricBlue,
+                                trackColor = SurfaceHighest
+                            )
                         }
                     }
                 }
@@ -566,7 +578,7 @@ fun LaunchDiagnosticsOverlayScreen(
             items(state.preflightSteps, key = { it.id }) { step ->
                 Surface(
                     color = SurfaceLevel2,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, OutlineSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -708,7 +720,7 @@ fun NativeArchitectureOverlayScreen(
                 }
                 Surface(
                     color = SurfaceLevel2,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, OutlineSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {

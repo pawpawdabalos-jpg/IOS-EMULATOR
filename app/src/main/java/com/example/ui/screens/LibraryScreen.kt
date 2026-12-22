@@ -179,11 +179,11 @@ private fun GameLibraryCard(
             .clickable(onClick = onSettings)
             .testTag("game_card_${game.id}"),
         color = SurfaceLevel2,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, OutlineSubtle)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -192,13 +192,9 @@ private fun GameLibraryCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(60.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(ElectricBlue.copy(alpha = 0.28f), RoyalViolet.copy(alpha = 0.28f))
-                            )
-                        ),
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SurfaceLevel3),
                     contentAlignment = Alignment.Center
                 ) {
                     if (iconBitmap != null) {
@@ -213,7 +209,7 @@ private fun GameLibraryCard(
                             imageVector = Icons.Filled.SportsBasketball,
                             contentDescription = "${game.title} icon",
                             tint = ElectricBlueBright,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
@@ -228,12 +224,12 @@ private fun GameLibraryCard(
                     Text(
                         text = game.bundleId,
                         style = MaterialTheme.typography.labelSmall,
-                        color = ElectricBlueBright,
+                        color = TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "v${game.version} • ${StorageLayout.formatBytes(game.totalSizeBytes)} • iOS ${game.minOsVersion}+",
+                        text = "v${game.version} · ${StorageLayout.formatBytes(game.totalSizeBytes)} · iOS ${game.minOsVersion}+",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                         maxLines = 1,
@@ -247,7 +243,7 @@ private fun GameLibraryCard(
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = "Uninstall ${game.title}",
-                        tint = StatusFail
+                        tint = TextMuted
                     )
                 }
             }
@@ -258,13 +254,13 @@ private fun GameLibraryCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StatusBadge(status = statusKind, label = game.installStatus)
-                TextPill(text = game.architectures.ifBlank { "No Arch" }, accent = CyanTelemetry)
+                TextPill(text = game.architectures.ifBlank { "No Arch" }, accent = TextSecondary)
             }
 
             // Metadata Grid
             Surface(
                 color = SurfaceLevel3,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -280,7 +276,7 @@ private fun GameLibraryCard(
                 }
             }
 
-            // Actions Row: MANAGE DATA, SETTINGS, PLAY
+            // Actions Row: Data, Audit, PLAY
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -289,18 +285,18 @@ private fun GameLibraryCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onManageData)
                         .testTag("manage_data_btn_${game.id}"),
                     color = SurfaceLevel3,
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, OutlineSubtle)
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.FolderZip, contentDescription = null, tint = CyanTelemetry, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.FolderZip, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
                         Text(" Data", style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1)
                     }
                 }
@@ -308,18 +304,18 @@ private fun GameLibraryCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onSettings)
                         .testTag("settings_btn_${game.id}"),
                     color = SurfaceLevel3,
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, OutlineSubtle)
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Tune, contentDescription = null, tint = RoyalVioletBright, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Tune, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
                         Text(" Audit", style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1)
                     }
                 }

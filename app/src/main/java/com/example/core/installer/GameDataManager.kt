@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.core.model.ArchiveEntryPreview
 import com.example.core.model.GameDataDestination
+import com.example.core.model.TransferProgress
 import com.example.core.parser.MachOParser
 import com.example.core.storage.StorageLayout
 import kotlinx.coroutines.Dispatchers
@@ -47,16 +48,28 @@ class GameDataManager(
     suspend fun previewArchive(
         uri: Uri,
         gameRootPath: String,
-        destination: GameDataDestination
+        destination: GameDataDestination,
+        onProgress: (TransferProgress) -> Unit = {}
     ): Pair<String, List<ArchiveEntryPreview>> = withContext(Dispatchers.IO) {
         val fileName = resolveDisplayName(uri) ?: "data_package"
+        val archiveSize = resolveFileSize(uri)
         val destDir = storageLayout.getSubDirectory(gameRootPath, destination)
         val previews = mutableListOf<ArchiveEntryPreview>()
+
+        onProgress(
+            TransferProgress(
+                stage = "Reading package index",
+                fraction = if (archiveSize > 0L) 0.05f else null,
+                totalBytes = archiveSize,
+                currentFile = fileName
+            )
+        )
 
         val input = context.contentResolver.openInputStream(uri)
             ?: return@withContext fileName to emptyList()
 
-        BufferedInputStream(input).use { bis ->
+        val counting = CountingInputStream(input)
+        BufferedInputStream(counting, 64 * 1024).use { bis ->
             bis.mark(8)
             val magic = ByteArray(4)
             val read = bis.read(magic)
@@ -78,6 +91,20 @@ class GameDataManager(
                         )
                         zis.closeEntry()
                         count++
+                        if (count % 15 == 0) {
+                            onProgress(
+                                TransferProgress(
+                                    stage = "Previewing ZIP entries",
+                                    fraction = if (archiveSize > 0L) {
+                                        (counting.bytesRead.toFloat() / archiveSize.toFloat()).coerceIn(0.05f, 0.98f)
+                                    } else null,
+                                    bytesProcessed = counting.bytesRead,
+                                    totalBytes = archiveSize,
+                                    itemsProcessed = count,
+                                    currentFile = entry.name.substringAfterLast('/')
+                                )
+                            )
+                        }
                     }
                 }
             } else {
@@ -100,9 +127,11 @@ class GameDataManager(
         gameRootPath: String,
         destination: GameDataDestination,
         extractIfZip: Boolean,
-        skipDuplicates: Boolean
+        skipDuplicates: Boolean,
+        onProgress: (TransferProgress) -> Unit = {}
     ): DataImportResult = withContext(Dispatchers.IO) {
         val fileName = resolveDisplayName(uri) ?: "imported_resource.bin"
+        val archiveSize = resolveFileSize(uri)
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val destDir = storageLayout.getSubDirectory(gameRootPath, destination)
         val warnings = mutableListOf<String>()
@@ -145,7 +174,10 @@ class GameDataManager(
                 else -> "RESOURCE"
             }
 
-            BufferedInputStream(input).use { bis ->
+            val counting = CountingInputStream(input)
+            var lastEmitMs = 0L
+
+            BufferedInputStream(counting, 64 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -154,8 +186,16 @@ class GameDataManager(
 
                 if (isZipSignature && extractIfZip) {
                     sourceType = if (ext == "obb") "OBB (ZIP)" else "ZIP Archive"
+                    onProgress(
+                        TransferProgress(
+                            stage = "Extracting data to ${destination.folderName}/",
+                            fraction = if (archiveSize > 0L) 0.02f else null,
+                            totalBytes = archiveSize,
+                            currentFile = fileName
+                        )
+                    )
                     ZipInputStream(bis).use { zis ->
-                        val buf = ByteArray(32 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         while (true) {
                             val entry = zis.nextEntry ?: break
                             val target = storageLayout.resolveSafeZipEntry(destDir, entry.name)
@@ -172,6 +212,23 @@ class GameDataManager(
                                             if (len <= 0) break
                                             fos.write(buf, 0, len)
                                             bytesCopied += len
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastEmitMs >= 120L) {
+                                                lastEmitMs = now
+                                                val frac = if (archiveSize > 0L) {
+                                                    (counting.bytesRead.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.96f)
+                                                } else null
+                                                onProgress(
+                                                    TransferProgress(
+                                                        stage = "Extracting data to ${destination.folderName}/",
+                                                        fraction = frac,
+                                                        bytesProcessed = if (archiveSize > 0L) counting.bytesRead.coerceAtMost(archiveSize) else bytesCopied,
+                                                        totalBytes = archiveSize,
+                                                        itemsProcessed = copied,
+                                                        currentFile = entry.name.substringAfterLast('/')
+                                                    )
+                                                )
+                                            }
                                         }
                                     }
                                     copied++
@@ -189,16 +246,51 @@ class GameDataManager(
                         duplicates++
                         checksum = MachOParser.computeSha256(target)
                     } else {
+                        onProgress(
+                            TransferProgress(
+                                stage = "Copying file to ${destination.folderName}/",
+                                fraction = if (archiveSize > 0L) 0.02f else null,
+                                totalBytes = archiveSize,
+                                currentFile = fileName
+                            )
+                        )
                         FileOutputStream(target).use { fos ->
-                            val buf = ByteArray(32 * 1024)
+                            val buf = ByteArray(64 * 1024)
                             while (true) {
                                 val len = bis.read(buf)
                                 if (len <= 0) break
                                 fos.write(buf, 0, len)
                                 bytesCopied += len
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs >= 120L) {
+                                    lastEmitMs = now
+                                    val frac = if (archiveSize > 0L) {
+                                        (bytesCopied.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.95f)
+                                    } else null
+                                    onProgress(
+                                        TransferProgress(
+                                            stage = "Copying file to ${destination.folderName}/",
+                                            fraction = frac,
+                                            bytesProcessed = bytesCopied,
+                                            totalBytes = archiveSize,
+                                            itemsProcessed = 1,
+                                            currentFile = fileName
+                                        )
+                                    )
+                                }
                             }
                         }
                         copied = 1
+                        onProgress(
+                            TransferProgress(
+                                stage = "Computing SHA-256 checksum",
+                                fraction = 0.97f,
+                                bytesProcessed = bytesCopied,
+                                totalBytes = archiveSize,
+                                itemsProcessed = 1,
+                                currentFile = fileName
+                            )
+                        )
                         checksum = MachOParser.computeSha256(target)
                     }
                 }

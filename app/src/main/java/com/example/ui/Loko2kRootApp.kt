@@ -104,31 +104,38 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail && currentOverlay == null) {
-                    NavigationBar(
-                        containerColor = SurfaceLevel1,
-                        windowInsets = WindowInsets.navigationBars
-                    ) {
-                        NavigationTab.entries.forEach { tab ->
-                            val selected = tab == selectedTab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectTab(tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = tabIcon(tab, selected),
-                                        contentDescription = tab.label
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.HorizontalDivider(
+                            thickness = 1.dp,
+                            color = com.example.ui.theme.OutlineSubtle
+                        )
+                        NavigationBar(
+                            containerColor = SurfaceLevel1,
+                            tonalElevation = 0.dp,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            NavigationTab.entries.forEach { tab ->
+                                val selected = tab == selectedTab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tabIcon(tab, selected),
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = { Text(tab.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = ElectricBlueBright,
+                                        selectedTextColor = TextPrimary,
+                                        indicatorColor = ElectricBlue.copy(alpha = 0.16f),
+                                        unselectedIconColor = TextMuted,
+                                        unselectedTextColor = TextMuted
                                     )
-                                },
-                                label = { Text(tab.label, maxLines = 1) },
-                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = ElectricBlueBright,
-                                    selectedTextColor = ElectricBlueBright,
-                                    indicatorColor = ElectricBlue.copy(alpha = 0.2f),
-                                    unselectedIconColor = TextMuted,
-                                    unselectedTextColor = TextMuted
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -156,13 +163,17 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = ElectricBlueBright,
                                     selectedTextColor = TextPrimary,
-                                    indicatorColor = ElectricBlue.copy(alpha = 0.2f),
+                                    indicatorColor = ElectricBlue.copy(alpha = 0.16f),
                                     unselectedIconColor = TextMuted,
                                     unselectedTextColor = TextMuted
                                 )
                             )
                         }
                     }
+                    androidx.compose.material3.VerticalDivider(
+                        thickness = 1.dp,
+                        color = com.example.ui.theme.OutlineSubtle
+                    )
                 }
 
                 Box(

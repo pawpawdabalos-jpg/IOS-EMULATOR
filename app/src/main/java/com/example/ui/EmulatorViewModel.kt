@@ -16,6 +16,7 @@ import com.example.core.model.NavigationTab
 import com.example.core.model.OverlayScreen
 import com.example.core.model.PreflightCheckItem
 import com.example.core.model.StorageBreakdown
+import com.example.core.model.TransferProgress
 import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.EmulatorConfigEntity
 import com.example.data.local.GameDataPackageEntity
@@ -33,13 +34,13 @@ import kotlinx.coroutines.launch
 
 data class InstallUiState(
     val isInstalling: Boolean = false,
-    val progressMessage: String = "",
+    val progress: TransferProgress = TransferProgress(),
     val lastReport: IpaInstallReport? = null
 )
 
 data class IpswUiState(
     val isScanning: Boolean = false,
-    val progressMessage: String = "",
+    val progress: TransferProgress = TransferProgress(),
     val lastReport: IpswInspectionReport? = null
 )
 
@@ -49,6 +50,7 @@ data class DataManagerUiState(
     val extractIfZip: Boolean = true,
     val skipDuplicates: Boolean = true,
     val isBusy: Boolean = false,
+    val progress: TransferProgress = TransferProgress(),
     val pendingUri: Uri? = null,
     val previewFileName: String? = null,
     val previewEntries: List<ArchiveEntryPreview> = emptyList(),
@@ -174,13 +176,19 @@ class EmulatorViewModel(
     fun startIpaInstall(uri: Uri) {
         if (_installState.value.isInstalling) return
         viewModelScope.launch {
-            _installState.value = InstallUiState(isInstalling = true, progressMessage = "Opening IPA stream...")
-            val report = repository.installIpa(uri) { progress ->
-                _installState.update { it.copy(progressMessage = progress) }
+            _installState.value = InstallUiState(
+                isInstalling = true,
+                progress = TransferProgress(stage = "Opening IPA stream", fraction = 0.01f)
+            )
+            val report = repository.installIpa(uri) { prog ->
+                _installState.update { it.copy(progress = prog) }
             }
             _installState.value = InstallUiState(
                 isInstalling = false,
-                progressMessage = if (report.success) "Inspection complete" else "Install failed",
+                progress = TransferProgress(
+                    stage = if (report.success) "Installation complete" else "Install failed",
+                    fraction = if (report.success) 1f else null
+                ),
                 lastReport = report
             )
             refreshCacheSize()
@@ -194,13 +202,19 @@ class EmulatorViewModel(
     fun startIpswImport(uri: Uri) {
         if (_ipswState.value.isScanning) return
         viewModelScope.launch {
-            _ipswState.value = IpswUiState(isScanning = true, progressMessage = "Opening IPSW archive stream...")
-            val report = repository.importIpsw(uri) { progress ->
-                _ipswState.update { it.copy(progressMessage = progress) }
+            _ipswState.value = IpswUiState(
+                isScanning = true,
+                progress = TransferProgress(stage = "Opening IPSW archive stream", fraction = 0.01f)
+            )
+            val report = repository.importIpsw(uri) { prog ->
+                _ipswState.update { it.copy(progress = prog) }
             }
             _ipswState.value = IpswUiState(
                 isScanning = false,
-                progressMessage = if (report.success) "Firmware scan complete" else "Scan failed",
+                progress = TransferProgress(
+                    stage = if (report.success) "Firmware scan complete" else "Scan failed",
+                    fraction = if (report.success) 1f else null
+                ),
                 lastReport = report
             )
         }
@@ -250,11 +264,24 @@ class EmulatorViewModel(
 
     fun previewDataUri(uri: Uri, game: InstalledGameEntity) {
         viewModelScope.launch {
-            _dataState.update { it.copy(isBusy = true, lastImportResult = null) }
-            val (name, entries) = repository.previewDataPackage(uri, game, _dataState.value.selectedDestination)
+            _dataState.update {
+                it.copy(
+                    isBusy = true,
+                    progress = TransferProgress(stage = "Inspecting data package", fraction = 0.02f),
+                    lastImportResult = null
+                )
+            }
+            val (name, entries) = repository.previewDataPackage(
+                uri = uri,
+                game = game,
+                destination = _dataState.value.selectedDestination
+            ) { prog ->
+                _dataState.update { it.copy(progress = prog) }
+            }
             _dataState.update {
                 it.copy(
                     isBusy = false,
+                    progress = TransferProgress(),
                     pendingUri = uri,
                     previewFileName = name,
                     previewEntries = entries
@@ -271,17 +298,28 @@ class EmulatorViewModel(
         val state = _dataState.value
         val uri = state.pendingUri ?: return
         viewModelScope.launch {
-            _dataState.update { it.copy(isBusy = true) }
+            _dataState.update {
+                it.copy(
+                    isBusy = true,
+                    progress = TransferProgress(
+                        stage = "Preparing import to ${state.selectedDestination.folderName}/",
+                        fraction = 0.02f
+                    )
+                )
+            }
             val result = repository.importDataPackage(
                 uri = uri,
                 game = game,
                 destination = state.selectedDestination,
                 extractIfZip = state.extractIfZip,
                 skipDuplicates = state.skipDuplicates
-            )
+            ) { prog ->
+                _dataState.update { it.copy(progress = prog) }
+            }
             _dataState.update {
                 it.copy(
                     isBusy = false,
+                    progress = TransferProgress(),
                     pendingUri = null,
                     previewFileName = null,
                     previewEntries = emptyList(),

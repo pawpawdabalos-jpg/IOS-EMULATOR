@@ -257,10 +257,10 @@ private fun ChoiceRow(
                 Surface(
                     modifier = Modifier
                         .height(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelect(opt) },
-                    color = if (isSelected) ElectricBlue.copy(alpha = 0.22f) else SurfaceLevel2,
-                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) ElectricBlue.copy(alpha = 0.16f) else SurfaceLevel2,
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, if (isSelected) ElectricBlueBright else OutlineSubtle)
                 ) {
                     Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
