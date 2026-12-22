@@ -91,7 +91,10 @@ public:
     double displayScale() const { return displayScale_; }
     uint64_t getOrCreateMainScreen();
     void setWindowFrame(uint64_t windowHandle, double x, double y, double w, double h);
+    bool getWindowFrame(uint64_t windowHandle, double& x, double& y, double& w, double& h) const;
     void setWindowRootVC(uint64_t windowHandle, uint64_t vcHandle);
+    uint64_t getWindowRootVC(uint64_t windowHandle) const;
+    void addWindowSubview(uint64_t windowHandle, uint64_t subviewHandle);
     void setWindowKeyAndVisible(uint64_t windowHandle, bool visible);
     void resetShimState();
 
@@ -106,6 +109,7 @@ private:
         double w = 0.0;
         double h = 0.0;
         uint64_t rootViewController = 0;
+        std::vector<uint64_t> subviews;
         bool keyAndVisible = false;
     };
     std::vector<uint64_t> autoreleasePoolStack_;

@@ -734,6 +734,33 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t rx = gCpu.state().x[0];
                             const uint64_t sel = gCpu.state().x[1];
                             const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
+                            const bool isSuper = (sym.name == "_objc_msgSendSuper" || sym.name == "_objc_msgSendSuper2");
+                            if (isSuper && rx != 0 && rx <= gCpu.memorySize() && gCpu.memorySize() - rx >= 16) {
+                                uint64_t realRx = 0;
+                                std::memcpy(&realRx, gCpu.memoryBase() + rx, 8);
+                                const std::string realDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), realRx);
+                                if (selStr == "initWithFrame:") {
+                                    const double x = gCpu.getDoubleReg(0);
+                                    const double y = gCpu.getDoubleReg(1);
+                                    const double w = gCpu.getDoubleReg(2);
+                                    const double h = gCpu.getDoubleReg(3);
+                                    gRuntime.setWindowFrame(realRx, x, y, w, h);
+                                    std::ostringstream sn;
+                                    sn << "HLE " << sym.name << "([super(" << realDesc << ") initWithFrame:{{"
+                                       << x << ", " << y << "}, {" << w << ", " << h << "}}]) -> 0x" << std::hex << realRx;
+                                    out += "  -> " + sn.str() + "\n";
+                                    gCpu.resumeFromShim(realRx);
+                                    continue;
+                                }
+                                if (selStr == "init" || selStr == "self") {
+                                    std::ostringstream sn;
+                                    sn << "HLE " << sym.name << "([super(" << realDesc << ") " << selStr
+                                       << "]) -> 0x" << std::hex << realRx;
+                                    out += "  -> " + sn.str() + "\n";
+                                    gCpu.resumeFromShim(realRx);
+                                    continue;
+                                }
+                            }
                             const std::string rxDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
                             if (gRuntime.handleMinimalMsgSend(rx, selStr, rxDesc, shimRet, shimNote)) {
                                 if (!readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx).empty()) {
@@ -834,12 +861,48 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.resumeFromShim(rx);
                                             continue;
                                         }
+                                        if (selStr == "bounds" || selStr == "frame") {
+                                            double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+                                            if (gRuntime.getWindowFrame(rx, x, y, w, h)) {
+                                                const double outX = (selStr == "bounds") ? 0.0 : x;
+                                                const double outY = (selStr == "bounds") ? 0.0 : y;
+                                                gCpu.resumeFromShim(0);
+                                                gCpu.setDoubleReg(0, outX);
+                                                gCpu.setDoubleReg(1, outY);
+                                                gCpu.setDoubleReg(2, w);
+                                                gCpu.setDoubleReg(3, h);
+                                                std::ostringstream bn;
+                                                bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                                   << "]) -> CGRect{{" << outX << ", " << outY
+                                                   << "}, {" << w << ", " << h << "}} (D0..D3)";
+                                                out += "  -> " + bn.str() + "\n";
+                                                continue;
+                                            }
+                                        }
                                         if (selStr == "setRootViewController:") {
                                             const uint64_t vc = gCpu.state().x[2];
                                             gRuntime.setWindowRootVC(rx, vc);
                                             std::ostringstream wn;
                                             wn << "HLE objc_msgSend([" << rxDesc << " setRootViewController:"
                                                << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), vc) << "])";
+                                            out += "  -> " + wn.str() + "\n";
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
+                                        if (selStr == "rootViewController") {
+                                            const uint64_t vc = gRuntime.getWindowRootVC(rx);
+                                            std::ostringstream wn;
+                                            wn << "HLE objc_msgSend([" << rxDesc << " rootViewController]) -> 0x" << std::hex << vc;
+                                            out += "  -> " + wn.str() + "\n";
+                                            gCpu.resumeFromShim(vc);
+                                            continue;
+                                        }
+                                        if (selStr == "addSubview:") {
+                                            const uint64_t sub = gCpu.state().x[2];
+                                            gRuntime.addWindowSubview(rx, sub);
+                                            std::ostringstream wn;
+                                            wn << "HLE objc_msgSend([" << rxDesc << " addSubview:"
+                                               << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), sub) << "])";
                                             out += "  -> " + wn.str() + "\n";
                                             gCpu.resumeFromShim(0);
                                             continue;
@@ -922,8 +985,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t sel = gCpu.state().x[1];
                             const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
                             const std::string rxDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
+                            std::string superNote;
+                            if ((sym.name == "_objc_msgSendSuper" || sym.name == "_objc_msgSendSuper2") &&
+                                rx != 0 && rx <= gCpu.memorySize() && gCpu.memorySize() - rx >= 16) {
+                                uint64_t realRx = 0;
+                                std::memcpy(&realRx, gCpu.memoryBase() + rx, 8);
+                                std::ostringstream sn;
+                                sn << "  Super.self   : 0x" << std::hex << realRx << " -> "
+                                   << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), realRx) << "\n";
+                                superNote = sn.str();
+                            }
                             bd << "OBJC_MSGSEND DECODE:\n"
                                << "  Receiver (X0): 0x" << std::hex << rx << " -> " << rxDesc << "\n"
+                               << superNote
                                << "  Selector (X1): 0x" << sel << " -> \""
                                << (selStr.empty() ? "<unreadable>" : selStr) << "\"\n"
                                << "  Arg (X2)     : 0x" << gCpu.state().x[2] << " -> "

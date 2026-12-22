@@ -97,8 +97,27 @@ void IosRuntime::setWindowFrame(uint64_t windowHandle, double x, double y, doubl
     win.h = h;
 }
 
+bool IosRuntime::getWindowFrame(uint64_t windowHandle, double& x, double& y, double& w, double& h) const {
+    auto it = windows_.find(windowHandle);
+    if (it == windows_.end()) return false;
+    x = it->second.x;
+    y = it->second.y;
+    w = it->second.w;
+    h = it->second.h;
+    return true;
+}
+
 void IosRuntime::setWindowRootVC(uint64_t windowHandle, uint64_t vcHandle) {
     windows_[windowHandle].rootViewController = vcHandle;
+}
+
+uint64_t IosRuntime::getWindowRootVC(uint64_t windowHandle) const {
+    auto it = windows_.find(windowHandle);
+    return (it == windows_.end()) ? 0 : it->second.rootViewController;
+}
+
+void IosRuntime::addWindowSubview(uint64_t windowHandle, uint64_t subviewHandle) {
+    windows_[windowHandle].subviews.push_back(subviewHandle);
 }
 
 void IosRuntime::setWindowKeyAndVisible(uint64_t windowHandle, bool visible) {
