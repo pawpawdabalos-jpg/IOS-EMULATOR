@@ -602,6 +602,7 @@ fun LaunchDiagnosticsOverlayScreen(
 @Composable
 fun SystemInfoOverlayScreen(
     telemetry: DeviceTelemetry?,
+    networkMode: com.example.core.model.NetworkMode = com.example.core.model.NetworkMode.OFFLINE,
     onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -649,6 +650,22 @@ fun SystemInfoOverlayScreen(
                             KvRow("Audio Sample Rate", "${telemetry.audioSampleRateHz} Hz")
                             KvRow("Audio Buffer", "${telemetry.audioFramesPerBuffer} frames")
                             KvRow("Controllers", if (telemetry.connectedControllers.isEmpty()) "None detected" else telemetry.connectedControllers.joinToString())
+                        }
+                    }
+                }
+                item {
+                    val net = telemetry.networkStatus
+                    TelemetryCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Network & Wi-Fi", style = MaterialTheme.typography.titleMedium, color = CyanTelemetry)
+                            KvRow("Emulator Policy", networkMode.label)
+                            KvRow("Android Transport", net?.transportLabel ?: "Unknown")
+                            KvRow("Internet Validated", if (net?.isValidated == true) "YES" else "NO")
+                            Text(
+                                "Wi-Fi mode only reflects real Android connectivity; Apple Arcade, GameKit, and iCloud servers are not spoofed.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
                         }
                     }
                 }

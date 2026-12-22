@@ -4,11 +4,14 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.StatFs
 import android.view.InputDevice
 import com.example.core.model.CheckStatus
 import com.example.core.model.DeviceTelemetry
+import com.example.core.model.NetworkStatus
 import com.example.core.model.PreflightCheckItem
 import com.example.core.storage.StorageLayout
 import com.example.data.local.EmulatorConfigEntity
@@ -79,8 +82,38 @@ class SystemDiagnostics(
             audioFramesPerBuffer = framesPerBuf,
             connectedControllers = controllers,
             nativeLibraryLoaded = EmulatorBridge.isNativeLoaded,
-            nativeLibraryError = EmulatorBridge.loadError
+            nativeLibraryError = EmulatorBridge.loadError,
+            networkStatus = queryNetworkStatus()
         )
+    }
+
+    fun queryNetworkStatus(): NetworkStatus {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return NetworkStatus()
+            val caps = cm.getNetworkCapabilities(network) ?: return NetworkStatus()
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val transport = when {
+                isWifi -> "Wi-Fi"
+                isEthernet -> "Ethernet"
+                isCellular -> "Mobile Data"
+                hasInternet -> "Other Network"
+                else -> "Local Only"
+            }
+            NetworkStatus(
+                isConnected = hasInternet || isWifi || isCellular || isEthernet,
+                isWifi = isWifi || isEthernet,
+                isCellular = isCellular,
+                isValidated = isValidated,
+                transportLabel = transport
+            )
+        } catch (_: Exception) {
+            NetworkStatus(transportLabel = "Unavailable")
+        }
     }
 
     fun detectConnectedControllers(): List<String> {

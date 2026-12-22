@@ -222,6 +222,86 @@ uint64_t findObjcClassMethodImp(
     return 0;
 }
 
+uint64_t findObjcHierarchyMethodImp(
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t clsPtr,
+    const std::string& targetSelector
+) {
+    uint64_t cur = clsPtr;
+    for (int depth = 0; depth < 6 && cur != 0; ++depth) {
+        if ((cur & (1ULL << 63)) != 0 || cur + 16 > memSize) break;
+        const uint64_t imp = findObjcClassMethodImp(mem, memSize, cur, targetSelector);
+        if (imp != 0) return imp;
+        uint64_t superCls = 0;
+        std::memcpy(&superCls, mem + cur + 8, 8);
+        if (superCls == cur) break;
+        cur = superCls;
+    }
+    return 0;
+}
+
+bool isHleInstanceSelectorImplemented(
+    const std::string& clsName,
+    bool isStringObj,
+    const std::string& sel
+) {
+    if (sel == "class" || sel == "self" || sel == "retain" ||
+        sel == "release" || sel == "autorelease" || sel == "respondsToSelector:") {
+        return true;
+    }
+    if (isStringObj || clsName == "NSString") {
+        return sel == "UTF8String" || sel == "cStringUsingEncoding:" ||
+            sel == "length" || sel == "lengthOfBytesUsingEncoding:" ||
+            sel == "isEqualToString:" || sel == "isEqual:" ||
+            sel == "hasPrefix:" || sel == "hasSuffix:" || sel == "containsString:" ||
+            sel == "copy" || sel == "mutableCopy" || sel == "description" ||
+            sel == "lowercaseString" || sel == "uppercaseString";
+    }
+    if (clsName == "UIScreen") {
+        return sel == "bounds" || sel == "nativeBounds" ||
+            sel == "scale" || sel == "nativeScale";
+    }
+    if (clsName == "UIWindow") {
+        if (sel == "init" || sel == "initWithFrame:" || sel == "bounds" || sel == "frame" ||
+            sel == "setRootViewController:" || sel == "rootViewController" ||
+            sel == "addSubview:" || sel == "makeKeyAndVisible") {
+            return true;
+        }
+    }
+    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
+        return sel == "init" || sel == "initWithFrame:" || sel == "bounds" || sel == "frame" ||
+            sel == "setBackgroundColor:" || sel == "backgroundColor" ||
+            sel == "setOpaque:" || sel == "isOpaque" ||
+            sel == "setContentScaleFactor:" || sel == "contentScaleFactor" ||
+            sel == "setMultipleTouchEnabled:" || sel == "setUserInteractionEnabled:" ||
+            sel == "setExclusiveTouch:" || sel == "setClearsContextBeforeDrawing:" ||
+            sel == "setClipsToBounds:" || sel == "setHidden:" ||
+            sel == "setAlpha:" || sel == "setTag:" ||
+            sel == "setAutoresizingMask:" || sel == "setTranslatesAutoresizingMaskIntoConstraints:" ||
+            sel == "setNeedsLayout" || sel == "setNeedsDisplay";
+    }
+    return false;
+}
+
+bool isHleClassSelectorImplemented(const std::string& clsName, const std::string& sel) {
+    if (sel == "class" || sel == "self" || sel == "retain" ||
+        sel == "release" || sel == "autorelease" ||
+        sel == "respondsToSelector:" || sel == "instancesRespondToSelector:" ||
+        sel == "alloc" || sel == "allocWithZone:") {
+        return true;
+    }
+    if (clsName == "UIScreen") return sel == "mainScreen";
+    if (clsName == "UIColor") {
+        return sel == "clearColor" || sel == "blackColor" || sel == "whiteColor";
+    }
+    if (clsName == "NSString") {
+        return sel == "stringWithCString:encoding:" || sel == "stringWithUTF8String:" ||
+            sel == "stringWithString:" || sel == "string";
+    }
+    return false;
+}
+
 std::string describeObjcReceiver(
     const loko2k::MachOImage& img,
     const uint8_t* mem,
@@ -969,6 +1049,80 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                                 out += "  -> " + shimNote + "\n";
                                 gCpu.resumeFromShim(shimRet);
+                                continue;
+                            }
+                            if (selStr == "respondsToSelector:" || selStr == "instancesRespondToSelector:") {
+                                const uint64_t querySelPtr = gCpu.state().x[2];
+                                const std::string querySel =
+                                    readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), querySelPtr, 128);
+                                std::string sVal;
+                                std::string instCls;
+                                uint64_t instClsPtr = 0;
+                                bool hasResp = false;
+                                std::string reason = "missing";
+                                if (querySel.empty()) {
+                                    reason = "empty_sel";
+                                } else if (selStr == "respondsToSelector:" && gRuntime.lookupStringObject(rx, sVal)) {
+                                    hasResp = isHleInstanceSelectorImplemented("NSString", true, querySel);
+                                    reason = hasResp ? "HLE_NSString" : "missing";
+                                } else if (selStr == "respondsToSelector:" &&
+                                           gRuntime.lookupObjectInstance(rx, instCls, instClsPtr)) {
+                                    if (instClsPtr != 0 &&
+                                        findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, querySel) != 0) {
+                                        hasResp = true;
+                                        reason = "guest_method";
+                                    } else if (isHleInstanceSelectorImplemented(instCls, false, querySel)) {
+                                        hasResp = true;
+                                        reason = "HLE_" + instCls;
+                                    }
+                                } else {
+                                    std::string bindSym;
+                                    const std::string bindCls =
+                                        resolveChainedImportName(img, rx, bindSym) ? stripObjcClassPrefix(bindSym) : "";
+                                    const std::string directCls =
+                                        readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx);
+                                    if (!directCls.empty()) {
+                                        if (selStr == "instancesRespondToSelector:") {
+                                            if (findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), rx, querySel) != 0) {
+                                                hasResp = true;
+                                                reason = "guest_inst_method";
+                                            } else if (isHleInstanceSelectorImplemented(directCls, false, querySel)) {
+                                                hasResp = true;
+                                                reason = "HLE_inst_" + directCls;
+                                            }
+                                        } else {
+                                            uint64_t metaCls = 0;
+                                            if (rx + 8 <= gCpu.memorySize()) {
+                                                std::memcpy(&metaCls, gCpu.memoryBase() + rx, 8);
+                                            }
+                                            if (metaCls != 0 &&
+                                                findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), metaCls, querySel) != 0) {
+                                                hasResp = true;
+                                                reason = "guest_cls_method";
+                                            } else if (isHleClassSelectorImplemented(directCls, querySel)) {
+                                                hasResp = true;
+                                                reason = "HLE_cls_" + directCls;
+                                            }
+                                        }
+                                    } else if (!bindCls.empty()) {
+                                        if (selStr == "instancesRespondToSelector:") {
+                                            hasResp = isHleInstanceSelectorImplemented(bindCls, bindCls == "NSString", querySel);
+                                            reason = hasResp ? ("HLE_inst_" + bindCls) : "missing";
+                                        } else {
+                                            hasResp = isHleClassSelectorImplemented(bindCls, querySel);
+                                            reason = hasResp ? ("HLE_cls_" + bindCls) : "missing";
+                                        }
+                                    } else {
+                                        reason = "unknown_rx";
+                                    }
+                                }
+                                std::ostringstream rn;
+                                rn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                   << "\"" << (querySel.empty() ? "<unreadable>" : querySel)
+                                   << "\"]) -> " << (hasResp ? "YES" : "NO")
+                                   << " (" << reason << ")";
+                                out += "  -> " + rn.str() + "\n";
+                                gCpu.resumeFromShim(hasResp ? 1ULL : 0ULL);
                                 continue;
                             }
                             if (selStr == "alloc" || selStr == "allocWithZone:") {

@@ -77,7 +77,12 @@ class EmulatorRepository(
 
     suspend fun updateConfig(newConfig: EmulatorConfigEntity) {
         db.emulatorConfigDao().upsert(newConfig)
-        log(LogLevel.INFO, "Config", "Updated emulator configuration", "CPU threads=${newConfig.cpuThreadCount}, RAM=${newConfig.memoryAllocationMb}MB, Res=${newConfig.resolutionScale}")
+        log(
+            LogLevel.INFO,
+            "Config",
+            "Updated emulator configuration",
+            "CPU threads=${newConfig.cpuThreadCount}, RAM=${newConfig.memoryAllocationMb}MB, Res=${newConfig.resolutionScale}, Net=${newConfig.networkMode}"
+        )
     }
 
     suspend fun log(
@@ -304,7 +309,7 @@ class EmulatorRepository(
             LogLevel.INFO,
             "Execution",
             "Launch requested for ${game.title} (${game.bundleId})",
-            "Executable: ${game.executableName} · Threads=${cfg.cpuThreadCount} · RAM=${cfg.memoryAllocationMb}MB",
+            "Executable: ${game.executableName} · Threads=${cfg.cpuThreadCount} · RAM=${cfg.memoryAllocationMb}MB · Net=${cfg.networkMode}",
             game.id
         )
 

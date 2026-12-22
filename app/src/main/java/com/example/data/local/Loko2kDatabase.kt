@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EmulatorConfigEntity::class,
         IpswFirmwareEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class Loko2kDatabase : RoomDatabase() {
@@ -58,6 +58,14 @@ abstract class Loko2kDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `emulator_config` ADD COLUMN `networkMode` TEXT NOT NULL DEFAULT 'OFFLINE'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): Loko2kDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -65,7 +73,7 @@ abstract class Loko2kDatabase : RoomDatabase() {
                     Loko2kDatabase::class.java,
                     "loko2k_emulator.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

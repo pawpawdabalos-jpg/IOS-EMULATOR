@@ -37,6 +37,29 @@ enum class NavigationTab(val label: String) {
     SETTINGS("Settings")
 }
 
+enum class NetworkMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    OFFLINE("Offline Only", "OFFLINE", "Strict local mode. Emulated network access stays disabled."),
+    WIFI_ONLY("Wi-Fi Only", "WI-FI", "Allows emulated network checks only when Android is on Wi-Fi."),
+    ALLOW_ONLINE("Wi-Fi + Data", "ONLINE", "Allows Wi-Fi or mobile data. Apple Arcade, GameKit, and iCloud remain unsupported.");
+
+    companion object {
+        fun fromStored(value: String?): NetworkMode =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: OFFLINE
+    }
+}
+
+data class NetworkStatus(
+    val isConnected: Boolean = false,
+    val isWifi: Boolean = false,
+    val isCellular: Boolean = false,
+    val isValidated: Boolean = false,
+    val transportLabel: String = "Disconnected"
+)
+
 sealed interface OverlayScreen {
     data object InstallIpa : OverlayScreen
     data object ImportIpsw : OverlayScreen
@@ -125,7 +148,8 @@ data class DeviceTelemetry(
     val audioFramesPerBuffer: Int,
     val connectedControllers: List<String>,
     val nativeLibraryLoaded: Boolean,
-    val nativeLibraryError: String?
+    val nativeLibraryError: String?,
+    val networkStatus: NetworkStatus? = null
 )
 
 data class PreflightCheckItem(

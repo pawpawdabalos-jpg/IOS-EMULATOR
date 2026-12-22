@@ -20,6 +20,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -30,13 +35,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.core.model.CheckStatus
+import com.example.core.model.NetworkMode
+import com.example.core.model.NetworkStatus
 import com.example.core.model.OverlayScreen
 import com.example.core.storage.StorageLayout
 import com.example.data.local.EmulatorConfigEntity
 import com.example.ui.components.SecondaryActionButton
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
+import com.example.ui.theme.CyanTelemetry
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.OutlineSubtle
@@ -51,9 +62,11 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     config: EmulatorConfigEntity,
+    networkStatus: NetworkStatus?,
     cacheBytes: Long,
     storageRootPath: String,
     onUpdateConfig: ((EmulatorConfigEntity) -> EmulatorConfigEntity) -> Unit,
+    onRefreshNetwork: () -> Unit,
     onClearCaches: () -> Unit,
     onOpenOverlay: (OverlayScreen) -> Unit,
     modifier: Modifier = Modifier
@@ -181,6 +194,112 @@ fun SettingsScreen(
                             valueRange = 0f..100f,
                             colors = SliderDefaults.colors(thumbColor = RoyalVioletBright, activeTrackColor = RoyalViolet)
                         )
+                    }
+                }
+            }
+        }
+
+        // Network / Wi-Fi Mode
+        item {
+            val activeMode = NetworkMode.fromStored(config.networkMode)
+            val isNetworkEnabled = activeMode != NetworkMode.OFFLINE
+            val liveNet = networkStatus ?: NetworkStatus()
+            val statusBadgeState = when {
+                activeMode == NetworkMode.OFFLINE -> CheckStatus.PENDING
+                activeMode == NetworkMode.WIFI_ONLY && liveNet.isWifi -> CheckStatus.PASS
+                activeMode == NetworkMode.ALLOW_ONLINE && liveNet.isConnected -> CheckStatus.PASS
+                else -> CheckStatus.WARN
+            }
+            val statusBadgeLabel = when {
+                activeMode == NetworkMode.OFFLINE -> "OFFLINE"
+                activeMode == NetworkMode.WIFI_ONLY && liveNet.isWifi -> "WI-FI LIVE"
+                activeMode == NetworkMode.WIFI_ONLY -> "NO WI-FI"
+                liveNet.isWifi -> "WI-FI LIVE"
+                liveNet.isCellular -> "DATA LIVE"
+                else -> "DISCONNECTED"
+            }
+
+            TelemetryCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (isNetworkEnabled) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+                                contentDescription = if (isNetworkEnabled) "Network enabled" else "Offline mode",
+                                tint = if (isNetworkEnabled) CyanTelemetry else TextMuted
+                            )
+                            Text("Network — Wi-Fi / Offline", style = MaterialTheme.typography.titleMedium, color = CyanTelemetry)
+                        }
+                        StatusBadge(status = statusBadgeState, label = statusBadgeLabel)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Allow Wi-Fi / Network", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            Text(activeMode.description, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        }
+                        Switch(
+                            checked = isNetworkEnabled,
+                            onCheckedChange = { checked ->
+                                onUpdateConfig {
+                                    it.copy(networkMode = if (checked) NetworkMode.WIFI_ONLY.name else NetworkMode.OFFLINE.name)
+                                }
+                            },
+                            modifier = Modifier.testTag("network_mode_switch")
+                        )
+                    }
+                    ChoiceRow(
+                        label = "Connection Policy",
+                        options = NetworkMode.entries.map { it.label },
+                        selected = activeMode.label,
+                        onSelect = { selectedLabel ->
+                            val picked = NetworkMode.entries.firstOrNull { it.label == selectedLabel } ?: NetworkMode.OFFLINE
+                            onUpdateConfig { it.copy(networkMode = picked.name) }
+                        }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Host Android: ${liveNet.transportLabel}" +
+                                    if (liveNet.isConnected) {
+                                        if (liveNet.isValidated) " (internet verified)" else " (no internet verified)"
+                                    } else {
+                                        ""
+                                    },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = "Apple Arcade, GameKit, and iCloud servers are not spoofed in online mode.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshNetwork,
+                            modifier = Modifier.testTag("refresh_network_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh Android network status",
+                                tint = ElectricBlueBright
+                            )
+                        }
                     }
                 }
             }

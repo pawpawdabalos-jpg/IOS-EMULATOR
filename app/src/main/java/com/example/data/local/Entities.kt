@@ -76,7 +76,8 @@ data class EmulatorConfigEntity(
     val controllerPreset: String = "NBA 2K26 Basketball",
     val controlSensitivity: Float = 1.0f,
     val virtualOverlayOpacity: Float = 0.78f,
-    val customButtonScale: Float = 1.0f
+    val customButtonScale: Float = 1.0f,
+    val networkMode: String = "OFFLINE"
 )
 
 @Entity(tableName = "ipsw_firmware")

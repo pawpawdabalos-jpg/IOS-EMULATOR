@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsBasketball
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +53,7 @@ import com.example.R
 import com.example.core.model.CheckStatus
 import com.example.core.model.DeviceTelemetry
 import com.example.core.model.NavigationTab
+import com.example.core.model.NetworkMode
 import com.example.core.model.OverlayScreen
 import com.example.core.model.PreflightCheckItem
 import com.example.core.storage.StorageLayout
@@ -80,6 +83,7 @@ fun DashboardScreen(
     telemetry: DeviceTelemetry?,
     nbaSteps: List<PreflightCheckItem>,
     logCount: Int,
+    networkMode: NetworkMode = NetworkMode.OFFLINE,
     onNavigateTab: (NavigationTab) -> Unit,
     onOpenOverlay: (OverlayScreen) -> Unit,
     onLaunchGame: (InstalledGameEntity) -> Unit,
@@ -400,6 +404,24 @@ fun DashboardScreen(
                         trailingText = "$logCount",
                         testTag = "tile_emulator_logs",
                         onClick = { onNavigateTab(NavigationTab.LOGS) }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
+                    val liveNet = telemetry?.networkStatus
+                    val netSubtitle = when {
+                        networkMode == NetworkMode.OFFLINE -> "Strict local mode · network disabled"
+                        networkMode == NetworkMode.WIFI_ONLY && liveNet?.isWifi == true -> "Wi-Fi connected (${liveNet.transportLabel})"
+                        networkMode == NetworkMode.WIFI_ONLY -> "Waiting for Android Wi-Fi"
+                        liveNet?.isConnected == true -> "Allowed · ${liveNet.transportLabel} active"
+                        else -> "Allowed · no active connection"
+                    }
+                    ToolRowItem(
+                        title = "Network / Wi-Fi Mode",
+                        subtitle = netSubtitle,
+                        icon = if (networkMode == NetworkMode.OFFLINE) Icons.Filled.WifiOff else Icons.Filled.Wifi,
+                        iconTint = if (networkMode == NetworkMode.OFFLINE) TextMuted else CyanTelemetry,
+                        trailingText = networkMode.shortLabel,
+                        testTag = "tile_network_mode",
+                        onClick = { onNavigateTab(NavigationTab.SETTINGS) }
                     )
                     HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
                     ToolRowItem(

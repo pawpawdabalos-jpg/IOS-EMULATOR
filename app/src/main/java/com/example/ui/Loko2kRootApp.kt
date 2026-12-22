@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.NavigationTab
+import com.example.core.model.NetworkMode
 import com.example.core.model.OverlayScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DataManagerScreen
@@ -94,6 +95,7 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
 
     val currentOverlay = overlayStack.lastOrNull()
     val nbaSteps = remember(telemetry) { viewModel.getNbaTargetSteps() }
+    val activeNetworkMode = remember(config.networkMode) { NetworkMode.fromStored(config.networkMode) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -197,6 +199,7 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                         telemetry = telemetry,
                                         nbaSteps = nbaSteps,
                                         logCount = logs.size,
+                                        networkMode = activeNetworkMode,
                                         onNavigateTab = viewModel::selectTab,
                                         onOpenOverlay = viewModel::pushOverlay,
                                         onLaunchGame = viewModel::launchGame,
@@ -236,9 +239,11 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                     )
                                     NavigationTab.SETTINGS -> SettingsScreen(
                                         config = config,
+                                        networkStatus = telemetry?.networkStatus,
                                         cacheBytes = cacheBytes,
                                         storageRootPath = viewModel.repository.storageLayout.rootDir.absolutePath,
                                         onUpdateConfig = viewModel::updateConfig,
+                                        onRefreshNetwork = viewModel::refreshTelemetry,
                                         onClearCaches = viewModel::clearAllCaches,
                                         onOpenOverlay = viewModel::pushOverlay,
                                         modifier = contentModifier
@@ -301,6 +306,7 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                             OverlayScreen.SystemInfo -> Box(contentModifier) {
                                 SystemInfoOverlayScreen(
                                     telemetry = telemetry,
+                                    networkMode = activeNetworkMode,
                                     onRefresh = viewModel::refreshTelemetry,
                                     onBack = viewModel::popOverlay
                                 )
