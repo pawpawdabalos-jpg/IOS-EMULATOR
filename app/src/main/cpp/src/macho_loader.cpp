@@ -1,0 +1,189 @@
+#include "loko2k_subsystems.h"
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+namespace loko2k {
+
+namespace {
+constexpr uint32_t kMhMagic64 = 0xFEEDFACF;
+constexpr uint32_t kMhCigam64 = 0xCFFAEDFE;
+constexpr uint32_t kFatMagic = 0xCAFEBABE;
+constexpr uint32_t kCpuTypeArm64 = 0x0100000C;
+
+constexpr uint32_t kLcSegment64 = 0x19;
+constexpr uint32_t kLcLoadDylib = 0x0C;
+constexpr uint32_t kLcLoadWeakDylib = 0x80000018;
+constexpr uint32_t kLcRpath = 0x8000001C;
+constexpr uint32_t kLcEncryptionInfo64 = 0x2C;
+constexpr uint32_t kLcMain = 0x80000028;
+
+uint32_t bswap32(uint32_t v) {
+    return ((v & 0x000000FFu) << 24) |
+           ((v & 0x0000FF00u) << 8)  |
+           ((v & 0x00FF0000u) >> 8)  |
+           ((v & 0xFF000000u) >> 24);
+}
+
+struct MachHeader64 {
+    uint32_t magic;
+    uint32_t cputype;
+    uint32_t cpusubtype;
+    uint32_t filetype;
+    uint32_t ncmds;
+    uint32_t sizeofcmds;
+    uint32_t flags;
+    uint32_t reserved;
+};
+
+struct LoadCommand {
+    uint32_t cmd;
+    uint32_t cmdsize;
+};
+
+struct SegmentCommand64 {
+    uint32_t cmd;
+    uint32_t cmdsize;
+    char segname[16];
+    uint64_t vmaddr;
+    uint64_t vmsize;
+    uint64_t fileoff;
+    uint64_t filesize;
+    uint32_t maxprot;
+    uint32_t initprot;
+    uint32_t nsects;
+    uint32_t flags;
+};
+
+struct EncryptionInfo64 {
+    uint32_t cmd;
+    uint32_t cmdsize;
+    uint32_t cryptoff;
+    uint32_t cryptsize;
+    uint32_t cryptid;
+    uint32_t pad;
+};
+} // namespace
+
+MachOImage MachOLoader::parseFile(const std::string& path) {
+    MachOImage img;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        img.error = "Unable to open executable: " + path;
+        return img;
+    }
+
+    const std::streamsize fileSize = file.tellg();
+    if (fileSize < static_cast<std::streamsize>(sizeof(MachHeader64))) {
+        img.error = "Executable file smaller than Mach-O 64-bit header";
+        return img;
+    }
+
+    file.seekg(0, std::ios::beg);
+    uint32_t firstMagicRaw = 0;
+    file.read(reinterpret_cast<char*>(&firstMagicRaw), sizeof(firstMagicRaw));
+    uint32_t firstMagicBe = bswap32(firstMagicRaw);
+
+    uint64_t sliceOffset = 0;
+    if (firstMagicBe == kFatMagic) {
+        img.isFat = true;
+        uint32_t nfatRaw = 0;
+        file.read(reinterpret_cast<char*>(&nfatRaw), sizeof(nfatRaw));
+        const uint32_t nfat = bswap32(nfatRaw);
+        bool foundArm64 = false;
+        for (uint32_t i = 0; i < nfat && i < 16; ++i) {
+            uint32_t arch[5]{};
+            file.read(reinterpret_cast<char*>(arch), sizeof(arch));
+            if (bswap32(arch[0]) == kCpuTypeArm64) {
+                sliceOffset = bswap32(arch[2]);
+                foundArm64 = true;
+                break;
+            }
+        }
+        if (!foundArm64) {
+            img.error = "Universal Fat Binary does not contain an ARM64 slice";
+            return img;
+        }
+    }
+
+    img.sliceFileOffset = sliceOffset;
+    file.seekg(static_cast<std::streamoff>(sliceOffset), std::ios::beg);
+    MachHeader64 hdr{};
+    file.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
+
+    if (hdr.magic != kMhMagic64 && hdr.magic != kMhCigam64) {
+        img.error = "Invalid Mach-O 64-bit magic number";
+        return img;
+    }
+
+    img.valid = true;
+    img.hasArm64 = (hdr.cputype == kCpuTypeArm64);
+    if (!img.hasArm64) {
+        img.error = "Mach-O slice is not ARM64 (CPU_TYPE_ARM64 required)";
+        return img;
+    }
+
+    std::vector<uint8_t> cmdBuf(hdr.sizeofcmds);
+    if (hdr.sizeofcmds > 0) {
+        file.read(reinterpret_cast<char*>(cmdBuf.data()), hdr.sizeofcmds);
+    }
+
+    size_t cursor = 0;
+    for (uint32_t i = 0; i < hdr.ncmds && cursor + sizeof(LoadCommand) <= cmdBuf.size(); ++i) {
+        LoadCommand lc{};
+        std::memcpy(&lc, cmdBuf.data() + cursor, sizeof(lc));
+        if (lc.cmdsize < sizeof(LoadCommand) || cursor + lc.cmdsize > cmdBuf.size()) {
+            break;
+        }
+
+        if (lc.cmd == kLcSegment64 && lc.cmdsize >= sizeof(SegmentCommand64)) {
+            SegmentCommand64 sc{};
+            std::memcpy(&sc, cmdBuf.data() + cursor, sizeof(sc));
+            MachOSegment seg;
+            seg.name = std::string(sc.segname, strnlen(sc.segname, 16));
+            seg.vmAddr = sc.vmaddr;
+            seg.vmSize = sc.vmsize;
+            seg.fileOffset = sc.fileoff;
+            seg.fileSize = sc.filesize;
+            seg.maxProt = sc.maxprot;
+            seg.initProt = sc.initprot;
+            img.segments.push_back(seg);
+        } else if ((lc.cmd == kLcLoadDylib || lc.cmd == kLcLoadWeakDylib) && lc.cmdsize >= 24) {
+            uint32_t strOff = 0;
+            std::memcpy(&strOff, cmdBuf.data() + cursor + 8, sizeof(strOff));
+            if (strOff < lc.cmdsize) {
+                const char* cstr = reinterpret_cast<const char*>(cmdBuf.data() + cursor + strOff);
+                img.linkedDylibs.emplace_back(cstr, strnlen(cstr, lc.cmdsize - strOff));
+            }
+        } else if (lc.cmd == kLcRpath && lc.cmdsize >= 12) {
+            uint32_t strOff = 0;
+            std::memcpy(&strOff, cmdBuf.data() + cursor + 8, sizeof(strOff));
+            if (strOff < lc.cmdsize) {
+                const char* cstr = reinterpret_cast<const char*>(cmdBuf.data() + cursor + strOff);
+                img.rpaths.emplace_back(cstr, strnlen(cstr, lc.cmdsize - strOff));
+            }
+        } else if (lc.cmd == kLcEncryptionInfo64 && lc.cmdsize >= sizeof(EncryptionInfo64)) {
+            EncryptionInfo64 enc{};
+            std::memcpy(&enc, cmdBuf.data() + cursor, sizeof(enc));
+            img.cryptId = enc.cryptid;
+            img.isEncrypted = (enc.cryptid != 0);
+        } else if (lc.cmd == kLcMain && lc.cmdsize >= 16) {
+            std::memcpy(&img.entryPointOffset, cmdBuf.data() + cursor + 8, sizeof(uint64_t));
+        }
+
+        cursor += lc.cmdsize;
+    }
+
+    return img;
+}
+
+EngineStatus MachOLoader::mapSegments(const MachOImage& image, uint8_t* guestMemoryBase, size_t guestMemorySize) {
+    if (!image.valid || !image.hasArm64) return EngineStatus::InvalidMachO;
+    if (image.isEncrypted) return EngineStatus::FairPlayEncrypted;
+    if (!guestMemoryBase || guestMemorySize == 0) return EngineStatus::MemoryAllocationFailed;
+    // Full dyld relocation, rebase/bind opcodes, and __PAGEZERO/__TEXT/__DATA mapping
+    // must be completed before real game boot.
+    return EngineStatus::MissingRuntimeApi;
+}
+
+} // namespace loko2k

@@ -1,0 +1,404 @@
+package com.example.core.installer
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.core.model.CheckStatus
+import com.example.core.model.InstallStepResult
+import com.example.core.model.MachOLoadInfo
+import com.example.core.model.PlistMetadata
+import com.example.core.parser.MachOParser
+import com.example.core.parser.PlistParser
+import com.example.core.storage.StorageLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.zip.ZipInputStream
+
+data class IpaInstallReport(
+    val success: Boolean,
+    val gameId: String?,
+    val displayTitle: String,
+    val bundleId: String,
+    val version: String,
+    val executableName: String,
+    val rootPath: String?,
+    val appBundlePath: String?,
+    val iconPath: String?,
+    val installedSizeBytes: Long,
+    val plistMetadata: PlistMetadata?,
+    val machOInfo: MachOLoadInfo?,
+    val installStatusLabel: String,
+    val runtimeCompatibilityStatus: String,
+    val graphicsCompatibilityStatus: String,
+    val steps: List<InstallStepResult>,
+    val errorMessage: String? = null
+)
+
+/**
+ * Genuine IPA archive importer, validator, extractor, Info.plist reader,
+ * and Mach-O compatibility auditor.
+ * Never confuses archive extraction with playable execution.
+ */
+class IpaInstaller(
+    private val context: Context,
+    private val storageLayout: StorageLayout
+) {
+    suspend fun installFromUri(
+        uri: Uri,
+        onProgress: (String) -> Unit = {}
+    ): IpaInstallReport = withContext(Dispatchers.IO) {
+        val steps = mutableListOf<InstallStepResult>()
+        val fileName = resolveDisplayName(uri) ?: "imported.ipa"
+        val tempRoot = File(context.cacheDir, "ipa_staging_${System.currentTimeMillis()}").apply { mkdirs() }
+
+        try {
+            onProgress("Validating archive header...")
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: return@withContext failReport(
+                    fileName,
+                    steps,
+                    "Unable to open selected file stream from Android storage provider."
+                )
+
+            // Step 1: Validate ZIP magic bytes & extract safely
+            var extractedEntries = 0
+            var totalBytes = 0L
+            var foundAppFolderName: String? = null
+            var isZipValid = false
+
+            BufferedInputStream(inputStream).use { bis ->
+                bis.mark(8)
+                val header = ByteArray(4)
+                val read = bis.read(header)
+                bis.reset()
+                isZipValid = read == 4 &&
+                    header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                    (header[2] == 0x03.toByte() || header[2] == 0x05.toByte())
+
+                if (!isZipValid) {
+                    steps.add(
+                        InstallStepResult(
+                            1,
+                            "Validate IPA Archive",
+                            CheckStatus.FAIL,
+                            "File '$fileName' does not start with a valid ZIP/IPA signature (PK)."
+                        )
+                    )
+                    return@withContext failReport(
+                        fileName,
+                        steps,
+                        "Selected file is not a valid ZIP-based IPA archive."
+                    )
+                }
+
+                steps.add(
+                    InstallStepResult(
+                        1,
+                        "Validate IPA Archive",
+                        CheckStatus.PASS,
+                        "Valid ZIP/IPA archive header detected for '$fileName'."
+                    )
+                )
+
+                onProgress("Extracting Payload/*.app contents...")
+                ZipInputStream(bis).use { zis ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        val normalized = entry.name.replace('\\', '/')
+                        if (normalized.startsWith("Payload/")) {
+                            val parts = normalized.split("/")
+                            if (parts.size >= 2 && parts[1].endsWith(".app") && foundAppFolderName == null) {
+                                foundAppFolderName = parts[1]
+                            }
+                        }
+                        val outFile = storageLayout.resolveSafeZipEntry(tempRoot, normalized)
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                while (true) {
+                                    val len = zis.read(buffer)
+                                    if (len <= 0) break
+                                    fos.write(buffer, 0, len)
+                                    totalBytes += len
+                                }
+                            }
+                            extractedEntries++
+                            if (extractedEntries % 25 == 0) {
+                                onProgress("Extracted $extractedEntries files (${StorageLayout.formatBytes(totalBytes)})...")
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+            }
+
+            // Step 2: Check Payload directory
+            val payloadDir = File(tempRoot, "Payload")
+            if (!payloadDir.exists() || !payloadDir.isDirectory) {
+                steps.add(
+                    InstallStepResult(
+                        2,
+                        "Locate Payload Directory",
+                        CheckStatus.FAIL,
+                        "No Payload/ directory found inside '$fileName' (extracted $extractedEntries entries)."
+                    )
+                )
+                return@withContext failReport(
+                    fileName,
+                    steps,
+                    "Archive extracted but is missing the required iOS Payload/ folder."
+                )
+            }
+            steps.add(
+                InstallStepResult(
+                    2,
+                    "Locate Payload Directory",
+                    CheckStatus.PASS,
+                    "Extracted $extractedEntries files (${StorageLayout.formatBytes(totalBytes)})."
+                )
+            )
+
+            // Step 3: Detect .app bundle
+            val appBundleDir = payloadDir.listFiles()
+                ?.firstOrNull { it.isDirectory && it.name.endsWith(".app") }
+            if (appBundleDir == null) {
+                steps.add(
+                    InstallStepResult(
+                        3,
+                        "Detect .app Bundle",
+                        CheckStatus.FAIL,
+                        "No .app bundle directory found inside Payload/."
+                    )
+                )
+                return@withContext failReport(
+                    fileName,
+                    steps,
+                    "Payload/ directory does not contain an iOS .app bundle."
+                )
+            }
+            steps.add(
+                InstallStepResult(
+                    3,
+                    "Detect .app Bundle",
+                    CheckStatus.PASS,
+                    "Found bundle: ${appBundleDir.name}"
+                )
+            )
+
+            // Step 4: Parse Info.plist
+            onProgress("Parsing Info.plist metadata...")
+            val infoPlistFile = File(appBundleDir, "Info.plist")
+            if (!infoPlistFile.exists()) {
+                steps.add(
+                    InstallStepResult(
+                        4,
+                        "Parse Info.plist",
+                        CheckStatus.FAIL,
+                        "Info.plist is missing from ${appBundleDir.name}."
+                    )
+                )
+                return@withContext failReport(
+                    appBundleDir.nameWithoutExtension,
+                    steps,
+                    "Missing required Info.plist inside ${appBundleDir.name}."
+                )
+            }
+
+            val plist = PlistParser.parse(infoPlistFile.readBytes())
+            val bundleId = plist.bundleId ?: "unknown.${StorageLayout.sanitizeSlug(appBundleDir.nameWithoutExtension)}"
+            val executableName = plist.executableName ?: appBundleDir.nameWithoutExtension
+            val title = plist.displayName?.takeIf { it.isNotBlank() }
+                ?: plist.bundleName?.takeIf { it.isNotBlank() }
+                ?: appBundleDir.nameWithoutExtension
+            val version = buildString {
+                append(plist.shortVersion ?: "0.0")
+                if (!plist.buildVersion.isNullOrBlank() && plist.buildVersion != plist.shortVersion) {
+                    append(" (${plist.buildVersion})")
+                }
+            }
+
+            steps.add(
+                InstallStepResult(
+                    4,
+                    "Parse Info.plist",
+                    if (plist.bundleId != null && plist.executableName != null) CheckStatus.PASS else CheckStatus.WARN,
+                    "${plist.formatDetected}: id=$bundleId, exec=$executableName, ver=$version, minOS=${plist.minimumOsVersion ?: "unknown"}"
+                )
+            )
+
+            // Step 5: Move bundle into managed LOKO2K directory hierarchy
+            onProgress("Registering managed game directories...")
+            val folderSlug = StorageLayout.sanitizeSlug(
+                if (bundleId.contains("nba2k", ignoreCase = true)) "NBA2K26" else title
+            )
+            val gameRoot = storageLayout.ensureGameDirectories(folderSlug)
+            val targetAppDir = File(gameRoot, "app/${appBundleDir.name}")
+            if (targetAppDir.exists()) targetAppDir.deleteRecursively()
+            appBundleDir.copyRecursively(targetAppDir, overwrite = true)
+
+            steps.add(
+                InstallStepResult(
+                    5,
+                    "Create Directory Layout",
+                    CheckStatus.PASS,
+                    "Installed into LOKO2K/games/${gameRoot.name}/{app,data,documents,library,cache,saves,resources,config,logs}/"
+                )
+            )
+
+            // Step 6: Inspect actual Mach-O executable
+            onProgress("Inspecting Mach-O executable & DRM...")
+            val execFile = File(targetAppDir, executableName)
+            val machO = MachOParser.inspectExecutable(execFile)
+            val execStepStatus = when {
+                !machO.isValidMachO -> CheckStatus.FAIL
+                !machO.hasArm64 -> CheckStatus.FAIL
+                machO.isFairPlayEncrypted -> CheckStatus.BLOCKED
+                else -> CheckStatus.PASS
+            }
+            val execSummary = when {
+                !machO.isValidMachO -> machO.parseError ?: "Executable invalid or missing."
+                !machO.hasArm64 -> "Architectures: ${machO.architectures.joinToString()} (ARM64 missing)"
+                machO.isFairPlayEncrypted -> "ARM64 valid, but FairPlay encrypted (LC_ENCRYPTION_INFO_64 cryptid=${machO.cryptId}). Cannot execute without decrypted binary."
+                else -> "${machO.fileFormatLabel} · ${machO.cpuSubtypeLabel} · ${machO.linkedDylibs.size} dylibs · ${StorageLayout.formatBytes(machO.fileSizeBytes)}"
+            }
+            steps.add(InstallStepResult(6, "Mach-O Executable Audit", execStepStatus, execSummary))
+
+            // Step 7: Runtime & Graphics Framework Dependency Check
+            val usesMetal = machO.linkedDylibs.any { it.contains("Metal", ignoreCase = true) }
+            val usesUiKit = machO.linkedDylibs.any { it.contains("UIKit", ignoreCase = true) }
+            val usesGameKit = machO.linkedDylibs.any { it.contains("GameKit", ignoreCase = true) || it.contains("GameController", ignoreCase = true) }
+            val runtimeStatus = when {
+                !machO.isValidMachO || !machO.hasArm64 -> "Incompatible Binary"
+                machO.isFairPlayEncrypted -> "Blocked (FairPlay DRM)"
+                usesUiKit || usesGameKit -> "Missing iOS Frameworks"
+                else -> "Partial Audit"
+            }
+            val gfxStatus = when {
+                usesMetal -> "Metal -> Vulkan Required"
+                machO.isValidMachO -> "No Direct Metal Dylib"
+                else -> "Unknown"
+            }
+            steps.add(
+                InstallStepResult(
+                    7,
+                    "iOS Framework Dependencies",
+                    if (machO.linkedDylibs.isEmpty()) CheckStatus.WARN else CheckStatus.BLOCKED,
+                    buildString {
+                        append("Detected ${machO.linkedDylibs.size} linked libraries.")
+                        if (usesMetal) append(" Metal API translation required.")
+                        if (usesUiKit) append(" UIKit lifecycle bridge missing.")
+                        if (usesGameKit) append(" GameKit/Arcade entitlements unimplemented.")
+                    }
+                )
+            )
+
+            // Locate optional icon PNG inside .app bundle (if uncrushed/readable)
+            val iconFile = targetAppDir.listFiles()?.firstOrNull {
+                it.isFile && it.extension.equals("png", ignoreCase = true) &&
+                    it.name.contains("AppIcon", ignoreCase = true)
+            }
+
+            // Write real install manifest & log file into managed game directory
+            val manifestFile = File(gameRoot, "config/install_manifest.txt")
+            manifestFile.writeText(
+                buildString {
+                    appendLine("LOKO2K Install Manifest")
+                    appendLine("Title: $title")
+                    appendLine("BundleID: $bundleId")
+                    appendLine("Version: $version")
+                    appendLine("Executable: $executableName")
+                    appendLine("MachOFormat: ${machO.fileFormatLabel}")
+                    appendLine("Architectures: ${machO.architectures.joinToString()}")
+                    appendLine("CryptID: ${machO.cryptId}")
+                    appendLine("SHA256: ${machO.sha256}")
+                    appendLine("MinOS: ${machO.minOsVersion ?: plist.minimumOsVersion ?: "unknown"}")
+                    appendLine("LinkedDylibs:")
+                    machO.linkedDylibs.forEach { appendLine("  - $it") }
+                }
+            )
+            File(gameRoot, "logs/install.log").writeText(
+                steps.joinToString("\n") { "[${it.status}] Step ${it.index}: ${it.title} — ${it.detail}" }
+            )
+
+            val installStatus = when {
+                !machO.isValidMachO -> "Extracted (Invalid Exec)"
+                !machO.hasArm64 -> "Extracted (Non-ARM64)"
+                machO.isFairPlayEncrypted -> "Installed (DRM Locked)"
+                else -> "Installed (Not Playable)"
+            }
+
+            IpaInstallReport(
+                success = true,
+                gameId = UUID.randomUUID().toString(),
+                displayTitle = title,
+                bundleId = bundleId,
+                version = version,
+                executableName = executableName,
+                rootPath = gameRoot.absolutePath,
+                appBundlePath = targetAppDir.absolutePath,
+                iconPath = iconFile?.absolutePath,
+                installedSizeBytes = storageLayout.dirSize(gameRoot),
+                plistMetadata = plist,
+                machOInfo = machO,
+                installStatusLabel = installStatus,
+                runtimeCompatibilityStatus = runtimeStatus,
+                graphicsCompatibilityStatus = gfxStatus,
+                steps = steps
+            )
+        } catch (e: Exception) {
+            steps.add(
+                InstallStepResult(
+                    steps.size + 1,
+                    "Extraction Error",
+                    CheckStatus.FAIL,
+                    e.message ?: e.javaClass.simpleName
+                )
+            )
+            failReport(fileName, steps, e.message ?: "Unexpected installation failure.")
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    private fun failReport(
+        name: String,
+        steps: List<InstallStepResult>,
+        error: String
+    ) = IpaInstallReport(
+        success = false,
+        gameId = null,
+        displayTitle = name,
+        bundleId = "",
+        version = "",
+        executableName = "",
+        rootPath = null,
+        appBundlePath = null,
+        iconPath = null,
+        installedSizeBytes = 0L,
+        plistMetadata = null,
+        machOInfo = null,
+        installStatusLabel = "Install Failed",
+        runtimeCompatibilityStatus = "Failed",
+        graphicsCompatibilityStatus = "Unknown",
+        steps = steps,
+        errorMessage = error
+    )
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        } catch (_: Exception) {
+            uri.lastPathSegment
+        }
+    }
+}

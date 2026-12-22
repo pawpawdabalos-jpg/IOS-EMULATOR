@@ -1,0 +1,6 @@
+{
+  "name": "LOKO2K",
+  "description": "Android ARM64 iOS game emulator management shell, IPA/Mach-O inspector, data manager, diagnostics suite, and native NDK engine architecture targeting NBA 2K26 Arcade Edition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

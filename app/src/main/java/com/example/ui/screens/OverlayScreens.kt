@@ -1,0 +1,607 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.core.model.CheckStatus
+import com.example.core.model.DeviceTelemetry
+import com.example.core.model.PreflightCheckItem
+import com.example.core.model.StorageBreakdown
+import com.example.core.storage.StorageLayout
+import com.example.data.local.InstalledGameEntity
+import com.example.nativebridge.EmulatorBridge
+import com.example.ui.InstallUiState
+import com.example.ui.LaunchSessionUiState
+import com.example.ui.components.GradientPrimaryButton
+import com.example.ui.components.SecondaryActionButton
+import com.example.ui.components.StatusBadge
+import com.example.ui.components.TelemetryCard
+import com.example.ui.components.TextPill
+import com.example.ui.theme.CyanTelemetry
+import com.example.ui.theme.ElectricBlueBright
+import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.RoyalVioletBright
+import com.example.ui.theme.StatusBlocked
+import com.example.ui.theme.StatusFail
+import com.example.ui.theme.StatusPass
+import com.example.ui.theme.StatusWarn
+import com.example.ui.theme.SurfaceLevel2
+import com.example.ui.theme.SurfaceLevel3
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun OverlayTopBar(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Surface(
+        color = SurfaceLevel2,
+        border = BorderStroke(1.dp, OutlineSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("overlay_back_button")) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = TextPrimary
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+            trailing?.invoke()
+        }
+    }
+}
+
+@Composable
+fun InstallIpaOverlayScreen(
+    state: InstallUiState,
+    onPickIpa: (android.net.Uri) -> Unit,
+    onReset: () -> Unit,
+    onOpenGameDetail: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onPickIpa(uri)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OverlayTopBar(
+            title = "Install IPA",
+            subtitle = "Real ZIP validation, Payload/*.app extraction & Mach-O audit",
+            onBack = onBack
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                TelemetryCard(borderColor = ElectricBlueBright.copy(alpha = 0.4f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Select an iOS .ipa Archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Uses Android Storage Access Framework (zero broad storage permissions). Extracts Payload/*.app into LOKO2K/games/<id>/app/, parses XML or binary Info.plist, and inspects the Mach-O 64-bit executable for ARM64 slice, linked frameworks, and FairPlay encryption.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        if (state.isInstalling) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    color = ElectricBlueBright,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(state.progressMessage, style = MaterialTheme.typography.bodyMedium, color = ElectricBlueBright)
+                            }
+                        } else {
+                            GradientPrimaryButton(
+                                text = if (state.lastReport == null) "Browse for .ipa File" else "Install Another .ipa",
+                                icon = Icons.Filled.InstallMobile,
+                                onClick = {
+                                    onReset()
+                                    picker.launch(arrayOf("application/octet-stream", "application/zip", "application/x-ios-app", "*/*"))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "browse_ipa_button"
+                            )
+                        }
+                    }
+                }
+            }
+
+            state.lastReport?.let { report ->
+                item {
+                    TelemetryCard(
+                        borderColor = (if (report.success) StatusWarn else StatusFail).copy(alpha = 0.5f)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(report.displayTitle, style = MaterialTheme.typography.titleLarge, color = TextPrimary, modifier = Modifier.weight(1f))
+                                StatusBadge(
+                                    status = if (!report.success) CheckStatus.FAIL else if (report.machOInfo?.isFairPlayEncrypted == true) CheckStatus.BLOCKED else CheckStatus.WARN,
+                                    label = report.installStatusLabel
+                                )
+                            }
+                            if (report.bundleId.isNotBlank()) {
+                                Text("Bundle: ${report.bundleId} • v${report.version}", style = MaterialTheme.typography.labelSmall, color = ElectricBlueBright)
+                                Text("Executable: ${report.executableName}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                            report.errorMessage?.let { err ->
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = StatusFail)
+                            }
+                            if (report.success && report.gameId != null) {
+                                Spacer(Modifier.height(4.dp))
+                                SecondaryActionButton(
+                                    text = "Inspect Game & 12-Step Audit",
+                                    icon = Icons.Filled.Build,
+                                    onClick = { onOpenGameDetail(report.gameId) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(report.steps, key = { it.index }) { step ->
+                    Surface(
+                        color = SurfaceLevel2,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, OutlineSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Step ${step.index}: ${step.title}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StatusBadge(step.status)
+                            }
+                            Text(step.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GameDetailOverlayScreen(
+    game: InstalledGameEntity,
+    storage: StorageBreakdown,
+    preflightSteps: List<PreflightCheckItem>,
+    onManageData: () -> Unit,
+    onPlay: () -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val dylibs = game.linkedDylibsJoined.split("\n").filter { it.isNotBlank() }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OverlayTopBar(
+            title = game.title,
+            subtitle = game.bundleId,
+            onBack = onBack
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryActionButton(
+                        text = "Manage Data",
+                        icon = Icons.Filled.FolderZip,
+                        onClick = onManageData,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GradientPrimaryButton(
+                        text = "Attempt PLAY",
+                        icon = Icons.Filled.PlayArrow,
+                        onClick = onPlay,
+                        modifier = Modifier.weight(1f),
+                        testTag = "detail_play_button"
+                    )
+                }
+            }
+
+            item {
+                TelemetryCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Mach-O Binary Inspection", style = MaterialTheme.typography.titleMedium, color = ElectricBlueBright)
+                        KvRow("Format", game.machOFormat)
+                        KvRow("Executable", game.executableName)
+                        KvRow("Architectures", game.architectures)
+                        KvRow("Min iOS", game.minOsVersion)
+                        KvRow("FairPlay DRM", if (game.isFairPlayEncrypted) "ENCRYPTED (cryptid=${game.cryptId})" else "Unencrypted (cryptid=0)")
+                        KvRow("Segments", game.segmentsJoined.ifBlank { "None parsed" })
+                        KvRow("SHA-256", game.executableSha256.take(28) + if (game.executableSha256.length > 28) "…" else "")
+                    }
+                }
+            }
+
+            item {
+                TelemetryCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Directory Storage Breakdown", style = MaterialTheme.typography.titleMedium, color = CyanTelemetry)
+                        KvRow("app/ (Bundle)", StorageLayout.formatBytes(storage.appBytes))
+                        KvRow("data/", StorageLayout.formatBytes(storage.dataBytes))
+                        KvRow("documents/", StorageLayout.formatBytes(storage.documentsBytes))
+                        KvRow("library/", StorageLayout.formatBytes(storage.libraryBytes))
+                        KvRow("cache/", StorageLayout.formatBytes(storage.cacheBytes))
+                        KvRow("saves/", StorageLayout.formatBytes(storage.savesBytes))
+                        KvRow("resources/", StorageLayout.formatBytes(storage.resourcesBytes))
+                        KvRow("config/ & logs/", StorageLayout.formatBytes(storage.configBytes + storage.logsBytes))
+                        KvRow("Total", StorageLayout.formatBytes(storage.totalBytes))
+                    }
+                }
+            }
+
+            item {
+                Text("12-Step Compatibility & Launch Audit", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            }
+
+            items(preflightSteps, key = { it.id }) { item ->
+                Surface(
+                    color = SurfaceLevel2,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, OutlineSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${item.stepNumber}. ${item.title}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                            StatusBadge(item.status)
+                        }
+                        Text(item.summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(item.detail, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                    }
+                }
+            }
+
+            if (dylibs.isNotEmpty()) {
+                item {
+                    TelemetryCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Linked Dynamic Libraries (${dylibs.size})", style = MaterialTheme.typography.titleMedium, color = RoyalVioletBright)
+                            dylibs.take(30).forEach { lib ->
+                                Text(lib, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                            if (dylibs.size > 30) {
+                                Text("… and ${dylibs.size - 30} more", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LaunchDiagnosticsOverlayScreen(
+    state: LaunchSessionUiState,
+    onOpenNativeDocs: () -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OverlayTopBar(
+            title = "Execution Diagnostics",
+            subtitle = state.game?.title ?: "Native Launch Session",
+            onBack = onBack
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (state.isLaunching) {
+                item {
+                    TelemetryCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = ElectricBlueBright, strokeWidth = 2.dp)
+                            Text("Running preflight audit and invoking EmulatorBridge JNI...", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                        }
+                    }
+                }
+            }
+
+            state.outcome?.let { outcome ->
+                item {
+                    TelemetryCard(
+                        borderColor = (if (outcome.executed) StatusPass else StatusFail).copy(alpha = 0.6f)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(outcome.statusLabel, style = MaterialTheme.typography.titleLarge, color = if (outcome.executed) StatusPass else StatusFail, modifier = Modifier.weight(1f))
+                                TextPill("exit=${outcome.exitCode}", accent = if (outcome.executed) StatusPass else StatusFail)
+                            }
+                            Text(outcome.report, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            if (!outcome.executed) {
+                                SecondaryActionButton(
+                                    text = "View Native Engine Build Guide",
+                                    icon = Icons.Filled.Build,
+                                    onClick = onOpenNativeDocs,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(state.preflightSteps, key = { it.id }) { step ->
+                Surface(
+                    color = SurfaceLevel2,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, OutlineSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("${step.stepNumber}. ${step.title}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                            StatusBadge(step.status)
+                        }
+                        Text(step.summary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SystemInfoOverlayScreen(
+    telemetry: DeviceTelemetry?,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OverlayTopBar(
+            title = "System Information",
+            subtitle = "Live Android hardware & Vulkan probe",
+            onBack = onBack,
+            trailing = {
+                IconButton(onClick = onRefresh) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh telemetry", tint = ElectricBlueBright)
+                }
+            }
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (telemetry != null) {
+                item {
+                    TelemetryCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Host Device", style = MaterialTheme.typography.titleMedium, color = ElectricBlueBright)
+                            KvRow("Device", "${telemetry.manufacturer} ${telemetry.model}")
+                            KvRow("Android", "${telemetry.androidVersion} (API ${telemetry.sdkInt})")
+                            KvRow("Android 14+ Target", if (telemetry.isAndroid14Plus) "YES" else "NO (API < 34)")
+                            KvRow("ABIs", telemetry.supportedAbis.joinToString())
+                            KvRow("CPU Cores", "${telemetry.cpuCoreCount}")
+                            KvRow("RAM", "${StorageLayout.formatBytes(telemetry.availableRamBytes)} free / ${StorageLayout.formatBytes(telemetry.totalRamBytes)}")
+                            KvRow("Storage", "${StorageLayout.formatBytes(telemetry.availableStorageBytes)} free / ${StorageLayout.formatBytes(telemetry.totalStorageBytes)}")
+                        }
+                    }
+                }
+                item {
+                    TelemetryCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Graphics & Audio", style = MaterialTheme.typography.titleMedium, color = RoyalVioletBright)
+                            KvRow("Vulkan Supported", if (telemetry.vulkanSupported) "YES" else "NO")
+                            KvRow("Vulkan Version", telemetry.vulkanVersionString)
+                            KvRow("Vulkan Level", "${telemetry.vulkanHardwareLevel}")
+                            KvRow("Audio Sample Rate", "${telemetry.audioSampleRateHz} Hz")
+                            KvRow("Audio Buffer", "${telemetry.audioFramesPerBuffer} frames")
+                            KvRow("Controllers", if (telemetry.connectedControllers.isEmpty()) "None detected" else telemetry.connectedControllers.joinToString())
+                        }
+                    }
+                }
+                item {
+                    TelemetryCard(borderColor = (if (telemetry.nativeLibraryLoaded) StatusPass else StatusWarn).copy(alpha = 0.5f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("JNI Native Bridge", style = MaterialTheme.typography.titleMedium, color = if (telemetry.nativeLibraryLoaded) StatusPass else StatusWarn)
+                            KvRow("Library", "lib${EmulatorBridge.LIBRARY_NAME}.so")
+                            KvRow("Loaded", if (telemetry.nativeLibraryLoaded) "YES" else "NO")
+                            KvRow("Version", EmulatorBridge.getEngineVersionSafe())
+                            KvRow("Native Vulkan Probe", EmulatorBridge.probeVulkanSafe())
+                            telemetry.nativeLibraryError?.let { err ->
+                                Text(err, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NativeArchitectureOverlayScreen(
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    val modules = listOf(
+        Triple("CMakeLists.txt", "PASS", "C++17 build script targeting arm64-v8a with Vulkan & AAudio linking."),
+        Triple("macho_loader.cpp", "WARN", "Real Mach-O 64-bit / Fat Binary header, LC_SEGMENT_64, dylib, and FairPlay cryptid parser. Dyld relocation pending."),
+        Triple("arm64_engine.cpp", "WARN", "Guest virtual memory arena via mmap(), X0-X30 register state, NOP/RET/B decoder with explicit trap-on-unimplemented opcode."),
+        Triple("ios_runtime.cpp", "BLOCKED", "Audits /System/Library & /usr/lib dependencies; Objective-C, Foundation, UIKit, and GameKit shims unimplemented."),
+        Triple("metal_vulkan_backend.cpp", "BLOCKED", "Vulkan loader version probe; Metal AIR→SPIR-V translator and MTLCommandQueue/pipeline layer missing."),
+        Triple("audio_engine.cpp", "PASS", "Real AAudio low-latency stereo PCM float stream open/close lifecycle."),
+        Triple("emulator_bridge_jni.cpp", "PASS", "Real JNI exports mapped to com.example.nativebridge.EmulatorBridge.")
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OverlayTopBar(
+            title = "Native Engine Architecture",
+            subtitle = "app/src/main/cpp/ C++17 NDK modules & gaps",
+            onBack = onBack
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                TelemetryCard(borderColor = StatusBlocked.copy(alpha = 0.45f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Why Isn't libloko2k_engine.so Precompiled Here?", style = MaterialTheme.typography.titleMedium, color = StatusBlocked)
+                        Text(
+                            "This build environment does not have Android NDK or CMake installed. Rather than faking emulation in Kotlin or JS, LOKO2K ships the complete modular C++17 source under app/src/main/cpp/ and exact local integration steps in BUILD_NATIVE_ENGINE.md.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
+            items(modules) { (file, st, desc) ->
+                val status = when (st) {
+                    "PASS" -> CheckStatus.PASS
+                    "WARN" -> CheckStatus.WARN
+                    else -> CheckStatus.BLOCKED
+                }
+                Surface(
+                    color = SurfaceLevel2,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, OutlineSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(file, style = MaterialTheme.typography.labelMedium, color = ElectricBlueBright)
+                            StatusBadge(status, if (st == "PASS") "READY" else if (st == "WARN") "PARTIAL" else "GAP")
+                        }
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+
+            item {
+                TelemetryCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Required for Commercial NBA 2K26 Arcade", style = MaterialTheme.typography.titleMedium, color = StatusWarn)
+                        Text("1. Decrypted ARM64 Mach-O (FairPlay cryptid=0)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("2. Full A64 / NEON / FP16 JIT engine (e.g., Dynarmic)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("3. Complete dyld rebase/bind linker + objc_msgSend runtime", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("4. Clean-room Foundation, UIKit, AVFoundation & GameKit shims", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("5. Metal AIR → SPIR-V shader translator & CAMetalLayer swapchain", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KvRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Spacer(Modifier.size(12.dp))
+        Text(value, style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+    }
+}

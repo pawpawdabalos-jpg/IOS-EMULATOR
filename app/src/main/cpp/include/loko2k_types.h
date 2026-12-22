@@ -1,0 +1,69 @@
+#ifndef LOKO2K_TYPES_H
+#define LOKO2K_TYPES_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace loko2k {
+
+enum class EngineStatus : int32_t {
+    Ok = 0,
+    InvalidArgument = -1,
+    NotInitialized = -2,
+    FileOpenFailed = -10,
+    InvalidMachO = -11,
+    UnsupportedArchitecture = -12,
+    FairPlayEncrypted = -13,
+    MissingDynamicLibrary = -20,
+    MissingRuntimeApi = -21,
+    MemoryAllocationFailed = -30,
+    UnimplementedInstruction = -31,
+    VulkanUnavailable = -40,
+    MetalTranslationMissing = -41,
+    AudioInitFailed = -50,
+    LifecycleFault = -60
+};
+
+struct EngineConfig {
+    int32_t cpuThreads = 4;
+    int32_t memoryMb = 2048;
+    std::string resolutionScale = "720p";
+    bool audioEnabled = true;
+};
+
+struct InputState {
+    uint32_t buttonMask = 0;
+    float leftX = 0.0f;
+    float leftY = 0.0f;
+    float rightX = 0.0f;
+    float rightY = 0.0f;
+};
+
+struct MachOSegment {
+    std::string name;
+    uint64_t vmAddr = 0;
+    uint64_t vmSize = 0;
+    uint64_t fileOffset = 0;
+    uint64_t fileSize = 0;
+    uint32_t maxProt = 0;
+    uint32_t initProt = 0;
+};
+
+struct MachOImage {
+    bool valid = false;
+    bool isFat = false;
+    bool hasArm64 = false;
+    bool isEncrypted = false;
+    uint32_t cryptId = 0;
+    uint64_t entryPointOffset = 0;
+    uint64_t sliceFileOffset = 0;
+    std::vector<MachOSegment> segments;
+    std::vector<std::string> linkedDylibs;
+    std::vector<std::string> rpaths;
+    std::string error;
+};
+
+} // namespace loko2k
+
+#endif // LOKO2K_TYPES_H

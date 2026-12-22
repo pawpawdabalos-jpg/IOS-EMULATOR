@@ -1,0 +1,310 @@
+package com.example.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsBasketball
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SportsBasketball
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.model.NavigationTab
+import com.example.core.model.OverlayScreen
+import com.example.ui.screens.ControllerLabScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DataManagerScreen
+import com.example.ui.screens.GameDetailOverlayScreen
+import com.example.ui.screens.InstallIpaOverlayScreen
+import com.example.ui.screens.LaunchDiagnosticsOverlayScreen
+import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.LogsScreen
+import com.example.ui.screens.NativeArchitectureOverlayScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SystemInfoOverlayScreen
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.ElectricBlueBright
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SurfaceLevel1
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.TextPrimary
+
+@Composable
+fun Loko2kRootApp(viewModel: EmulatorViewModel) {
+    val games by viewModel.installedGames.collectAsStateWithLifecycle()
+    val packages by viewModel.dataPackages.collectAsStateWithLifecycle()
+    val logs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
+    val config by viewModel.config.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val overlayStack by viewModel.overlayStack.collectAsStateWithLifecycle()
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
+    val installState by viewModel.installState.collectAsStateWithLifecycle()
+    val dataState by viewModel.dataState.collectAsStateWithLifecycle()
+    val launchState by viewModel.launchState.collectAsStateWithLifecycle()
+    val gameStorage by viewModel.selectedGameStorage.collectAsStateWithLifecycle()
+    val banner by viewModel.statusBanner.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(banner) {
+        banner?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearBanner()
+        }
+    }
+
+    val currentOverlay = overlayStack.lastOrNull()
+    val nbaSteps = remember(telemetry) { viewModel.getNbaTargetSteps() }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            containerColor = ObsidianBg,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail && currentOverlay == null) {
+                    NavigationBar(
+                        containerColor = SurfaceLevel1,
+                        windowInsets = WindowInsets.navigationBars
+                    ) {
+                        NavigationTab.entries.forEach { tab ->
+                            val selected = tab == selectedTab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = ElectricBlueBright,
+                                    selectedTextColor = ElectricBlueBright,
+                                    indicatorColor = ElectricBlue.copy(alpha = 0.2f),
+                                    unselectedIconColor = TextMuted,
+                                    unselectedTextColor = TextMuted
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail && currentOverlay == null) {
+                    NavigationRail(containerColor = SurfaceLevel1) {
+                        NavigationTab.entries.forEach { tab ->
+                            val selected = tab == selectedTab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.label
+                                    )
+                                },
+                                label = { Text(tab.label, maxLines = 1) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = ElectricBlueBright,
+                                    selectedTextColor = TextPrimary,
+                                    indicatorColor = ElectricBlue.copy(alpha = 0.2f),
+                                    unselectedIconColor = TextMuted,
+                                    unselectedTextColor = TextMuted
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    val contentModifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 840.dp)
+
+                    AnimatedContent(
+                        targetState = currentOverlay,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        label = "overlay_transition"
+                    ) { overlay ->
+                        when (overlay) {
+                            null -> {
+                                when (selectedTab) {
+                                    NavigationTab.DASHBOARD -> DashboardScreen(
+                                        games = games,
+                                        telemetry = telemetry,
+                                        nbaSteps = nbaSteps,
+                                        logCount = logs.size,
+                                        onNavigateTab = viewModel::selectTab,
+                                        onOpenOverlay = viewModel::pushOverlay,
+                                        onLaunchGame = viewModel::launchGame,
+                                        modifier = contentModifier
+                                    )
+                                    NavigationTab.LIBRARY -> LibraryScreen(
+                                        games = games,
+                                        onInstallClick = { viewModel.pushOverlay(OverlayScreen.InstallIpa) },
+                                        onManageData = { game -> viewModel.openDataManagerForGame(game.id) },
+                                        onOpenSettings = { game ->
+                                            viewModel.loadGameStorageBreakdown(game)
+                                            viewModel.pushOverlay(OverlayScreen.GameDetail(game.id))
+                                        },
+                                        onPlayGame = viewModel::launchGame,
+                                        onUninstallGame = viewModel::uninstallGame,
+                                        modifier = contentModifier
+                                    )
+                                    NavigationTab.DATA -> DataManagerScreen(
+                                        games = games,
+                                        packages = packages,
+                                        state = dataState,
+                                        onSelectGame = viewModel::selectDataGame,
+                                        onSelectDestination = viewModel::selectDataDestination,
+                                        onToggleExtractZip = viewModel::setExtractIfZip,
+                                        onToggleSkipDuplicates = viewModel::setSkipDuplicates,
+                                        onPreviewUri = viewModel::previewDataUri,
+                                        onCommitImport = viewModel::commitDataImport,
+                                        onCancelPreview = viewModel::cancelDataPreview,
+                                        onVerifyPackage = viewModel::verifyPackage,
+                                        onInstallIpaClick = { viewModel.pushOverlay(OverlayScreen.InstallIpa) },
+                                        modifier = contentModifier
+                                    )
+                                    NavigationTab.LOGS -> LogsScreen(
+                                        logs = logs,
+                                        onClearLogs = viewModel::clearLogs,
+                                        modifier = contentModifier
+                                    )
+                                    NavigationTab.SETTINGS -> SettingsScreen(
+                                        config = config,
+                                        cacheBytes = cacheBytes,
+                                        storageRootPath = viewModel.repository.storageLayout.rootDir.absolutePath,
+                                        onUpdateConfig = viewModel::updateConfig,
+                                        onClearCaches = viewModel::clearAllCaches,
+                                        onOpenOverlay = viewModel::pushOverlay,
+                                        modifier = contentModifier
+                                    )
+                                }
+                            }
+                            OverlayScreen.InstallIpa -> Box(contentModifier) {
+                                InstallIpaOverlayScreen(
+                                    state = installState,
+                                    onPickIpa = viewModel::startIpaInstall,
+                                    onReset = viewModel::resetInstallReport,
+                                    onOpenGameDetail = { id ->
+                                        games.firstOrNull { it.id == id }?.let(viewModel::loadGameStorageBreakdown)
+                                        viewModel.popOverlay()
+                                        viewModel.pushOverlay(OverlayScreen.GameDetail(id))
+                                    },
+                                    onBack = viewModel::popOverlay
+                                )
+                            }
+                            is OverlayScreen.GameDetail -> {
+                                val target = games.firstOrNull { it.id == overlay.gameId }
+                                if (target != null) {
+                                    LaunchedEffect(target.id) {
+                                        viewModel.loadGameStorageBreakdown(target)
+                                    }
+                                    val preflight = remember(target, telemetry, packages.size, config) {
+                                        viewModel.getGamePreflightSteps(target)
+                                    }
+                                    Box(contentModifier) {
+                                        GameDetailOverlayScreen(
+                                            game = target,
+                                            storage = gameStorage,
+                                            preflightSteps = preflight,
+                                            onManageData = { viewModel.openDataManagerForGame(target.id) },
+                                            onPlay = { viewModel.launchGame(target) },
+                                            onBack = viewModel::popOverlay
+                                        )
+                                    }
+                                } else {
+                                    LaunchedEffect(Unit) { viewModel.popOverlay() }
+                                }
+                            }
+                            is OverlayScreen.LaunchDiagnostics -> Box(contentModifier) {
+                                LaunchDiagnosticsOverlayScreen(
+                                    state = launchState,
+                                    onOpenNativeDocs = { viewModel.pushOverlay(OverlayScreen.NativeArchitectureDocs) },
+                                    onBack = viewModel::popOverlay
+                                )
+                            }
+                            OverlayScreen.ControllerLab -> Box(contentModifier) {
+                                ControllerLabScreen(
+                                    config = config,
+                                    telemetry = telemetry,
+                                    onUpdateConfig = viewModel::updateConfig,
+                                    onBack = viewModel::popOverlay
+                                )
+                            }
+                            OverlayScreen.SystemInfo -> Box(contentModifier) {
+                                SystemInfoOverlayScreen(
+                                    telemetry = telemetry,
+                                    onRefresh = viewModel::refreshTelemetry,
+                                    onBack = viewModel::popOverlay
+                                )
+                            }
+                            OverlayScreen.NativeArchitectureDocs -> Box(contentModifier) {
+                                NativeArchitectureOverlayScreen(onBack = viewModel::popOverlay)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tabIcon(tab: NavigationTab, selected: Boolean): ImageVector = when (tab) {
+    NavigationTab.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
+    NavigationTab.LIBRARY -> if (selected) Icons.Filled.SportsBasketball else Icons.Outlined.SportsBasketball
+    NavigationTab.DATA -> if (selected) Icons.Filled.FolderZip else Icons.Outlined.FolderZip
+    NavigationTab.LOGS -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
+    NavigationTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
+}

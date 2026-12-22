@@ -1,0 +1,80 @@
+#ifndef LOKO2K_SUBSYSTEMS_H
+#define LOKO2K_SUBSYSTEMS_H
+
+#include "loko2k_types.h"
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace loko2k {
+
+// A. Mach-O 64-bit & Fat Binary Loader
+class MachOLoader {
+public:
+    MachOImage parseFile(const std::string& path);
+    EngineStatus mapSegments(const MachOImage& image, uint8_t* guestMemoryBase, size_t guestMemorySize);
+};
+
+// B. ARM64 CPU Engine (Interpreter Architecture)
+struct Arm64CpuState {
+    std::array<uint64_t, 31> x{}; // X0 - X30
+    uint64_t sp = 0;
+    uint64_t pc = 0;
+    uint64_t pstate = 0;
+    uint64_t instructionsExecuted = 0;
+    bool halted = false;
+};
+
+class Arm64Engine {
+public:
+    Arm64Engine() = default;
+    ~Arm64Engine();
+
+    EngineStatus initialize(size_t guestMemoryBytes, int32_t threadCount);
+    void shutdown();
+    EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
+    EngineStatus stepInstruction(std::string& outError);
+    uint8_t* memoryBase() const { return memoryBase_; }
+    size_t memorySize() const { return memorySize_; }
+    const Arm64CpuState& state() const { return state_; }
+
+private:
+    uint8_t* memoryBase_ = nullptr;
+    size_t memorySize_ = 0;
+    int32_t threadCount_ = 1;
+    Arm64CpuState state_{};
+};
+
+// C. iOS Runtime Compatibility Layer
+class IosRuntime {
+public:
+    EngineStatus auditDylibs(const std::vector<std::string>& dylibs, std::vector<std::string>& missingOut);
+    std::string buildMissingApiReport(const std::vector<std::string>& missingOut) const;
+};
+
+// D. Metal to Vulkan Graphics Backend
+class MetalVulkanBackend {
+public:
+    std::string probeVulkan();
+    EngineStatus initialize(const std::string& resolutionScale, std::string& outReport);
+    void shutdown();
+
+private:
+    bool initialized_ = false;
+};
+
+// E. AAudio Game Audio Engine
+class AudioEngine {
+public:
+    EngineStatus initialize(int32_t sampleRateHz, std::string& outReport);
+    void shutdown();
+
+private:
+    void* streamHandle_ = nullptr;
+    bool initialized_ = false;
+};
+
+} // namespace loko2k
+
+#endif // LOKO2K_SUBSYSTEMS_H
