@@ -1,16 +1,16 @@
 package com.example.core.parser
 
 import com.example.core.model.PlistMetadata
-import org.w3c.dom.Element
-import org.w3c.dom.Node
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
-import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Pure Kotlin Apple Info.plist parser supporting both XML property lists
+ * (via Android-safe XmlPullParser — no DocumentBuilderFactory setFeature crashes)
  * and compiled binary property lists (bplist00).
  */
 object PlistParser {
@@ -29,77 +29,159 @@ object PlistParser {
                 parseXmlPlist(bytes)
             }
         } catch (e: Exception) {
-            emptyError("Unknown", "Failed to parse Info.plist: ${e.message ?: e.javaClass.simpleName}")
+            emptyError("Parse Error", "Failed to parse Info.plist: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    fun parseRawDict(bytes: ByteArray): Pair<String, Map<String, Any?>> {
+        if (bytes.isEmpty()) return "Empty" to emptyMap()
+        val isBinary = bytes.size >= 8 &&
+            String(bytes, 0, 6, StandardCharsets.US_ASCII) == "bplist"
+        return if (isBinary) {
+            val version = String(bytes, 6, 2, StandardCharsets.US_ASCII)
+            "Binary Property List (bplist$version)" to parseBinaryDictOnly(bytes)
+        } else {
+            "XML Property List" to parseXmlDictOnly(bytes)
         }
     }
 
     private fun parseXmlPlist(bytes: ByteArray): PlistMetadata {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            // Harden XML parser against XXE
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            isExpandEntityReferences = false
-        }
-        val builder = factory.newDocumentBuilder()
-        // Ignore DTD lookup to stay completely offline
-        builder.setEntityResolver { _, _ ->
-            org.xml.sax.InputSource(java.io.StringReader(""))
-        }
-        val doc = builder.parse(ByteArrayInputStream(bytes))
-        val root = doc.documentElement
-        var dictNode: Element? = null
-        val children = root.childNodes
-        for (i in 0 until children.length) {
-            val n = children.item(i)
-            if (n.nodeType == Node.ELEMENT_NODE && n.nodeName == "dict") {
-                dictNode = n as Element
-                break
-            }
-        }
-        val map = if (dictNode != null) readXmlDict(dictNode) else emptyMap()
-        return buildMetadata(map, "XML Property List")
+        return buildMetadata(parseXmlDictOnly(bytes), "XML Property List")
     }
 
-    private fun readXmlDict(dictElement: Element): Map<String, Any?> {
-        val result = linkedMapOf<String, Any?>()
-        val nodes = dictElement.childNodes
-        var currentKey: String? = null
-        for (i in 0 until nodes.length) {
-            val n = nodes.item(i)
-            if (n.nodeType != Node.ELEMENT_NODE) continue
-            val el = n as Element
-            if (el.tagName == "key") {
-                currentKey = el.textContent.trim()
-            } else if (currentKey != null) {
-                result[currentKey] = readXmlValue(el)
-                currentKey = null
+    private fun parseXmlDictOnly(bytes: ByteArray): Map<String, Any?> {
+        // Strip UTF-8 BOM if present and neutralize external DTD lines for offline safety
+        val startOffset = if (
+            bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+
+        val rawXml = String(bytes, startOffset, bytes.size - startOffset, StandardCharsets.UTF_8)
+        val sanitizedXml = rawXml
+            .replace(Regex("<!DOCTYPE[^>]*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+
+        val factory = XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = false
+            isValidating = false
+        }
+        val parser = factory.newPullParser()
+        parser.setInput(ByteArrayInputStream(sanitizedXml.toByteArray(StandardCharsets.UTF_8)), "UTF-8")
+
+        var rootDict: Map<String, Any?> = emptyMap()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.name == "dict") {
+                rootDict = readXmlDict(parser)
+                break
             }
+            event = parser.next()
+        }
+        return rootDict
+    }
+
+    private fun readXmlDict(parser: XmlPullParser): Map<String, Any?> {
+        val result = linkedMapOf<String, Any?>()
+        var currentKey: String? = null
+        var event = parser.next()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name
+                    if (tag == "key") {
+                        currentKey = readTextContent(parser).trim()
+                    } else {
+                        val value = readXmlValue(parser, tag)
+                        if (currentKey != null) {
+                            result[currentKey] = value
+                            currentKey = null
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "dict") {
+                        return result
+                    }
+                }
+            }
+            event = parser.next()
         }
         return result
     }
 
-    private fun readXmlValue(el: Element): Any? {
-        return when (el.tagName) {
-            "string" -> el.textContent
-            "integer" -> el.textContent.trim().toLongOrNull()
-            "real" -> el.textContent.trim().toDoubleOrNull()
-            "true" -> true
-            "false" -> false
-            "dict" -> readXmlDict(el)
-            "array" -> {
-                val list = mutableListOf<Any?>()
-                val kids = el.childNodes
-                for (i in 0 until kids.length) {
-                    val c = kids.item(i)
-                    if (c.nodeType == Node.ELEMENT_NODE) {
-                        list.add(readXmlValue(c as Element))
+    private fun readXmlArray(parser: XmlPullParser): List<Any?> {
+        val list = mutableListOf<Any?>()
+        var event = parser.next()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    list.add(readXmlValue(parser, parser.name))
+                }
+                XmlPullParser.END_TAG -> {
+                    if (parser.name == "array") {
+                        return list
                     }
                 }
-                list
             }
-            "data" -> el.textContent.trim()
-            else -> el.textContent
+            event = parser.next()
+        }
+        return list
+    }
+
+    private fun readXmlValue(parser: XmlPullParser, tag: String): Any? {
+        return when (tag) {
+            "string" -> readTextContent(parser)
+            "integer" -> readTextContent(parser).trim().toLongOrNull()
+            "real" -> readTextContent(parser).trim().toDoubleOrNull()
+            "true" -> {
+                skipToEndTag(parser, "true")
+                true
+            }
+            "false" -> {
+                skipToEndTag(parser, "false")
+                false
+            }
+            "dict" -> readXmlDict(parser)
+            "array" -> readXmlArray(parser)
+            "data" -> readTextContent(parser).trim()
+            "date" -> readTextContent(parser).trim()
+            else -> readTextContent(parser)
+        }
+    }
+
+    private fun readTextContent(parser: XmlPullParser): String {
+        val sb = StringBuilder()
+        var event = parser.next()
+        while (event != XmlPullParser.END_DOCUMENT && event != XmlPullParser.END_TAG) {
+            if (event == XmlPullParser.TEXT || event == XmlPullParser.CDSECT) {
+                sb.append(parser.text.orEmpty())
+            } else if (event == XmlPullParser.START_TAG) {
+                // Skip unexpected nested elements cleanly
+                skipSubtree(parser)
+            }
+            event = parser.next()
+        }
+        return sb.toString()
+    }
+
+    private fun skipToEndTag(parser: XmlPullParser, tagName: String) {
+        var event = parser.next()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.END_TAG && parser.name == tagName) return
+            if (event == XmlPullParser.START_TAG) skipSubtree(parser)
+            event = parser.next()
+        }
+    }
+
+    private fun skipSubtree(parser: XmlPullParser) {
+        var depth = 1
+        while (depth > 0) {
+            when (parser.next()) {
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> return
+            }
         }
     }
 
@@ -108,9 +190,14 @@ object PlistParser {
             return emptyError("bplist00", "Binary plist truncated (${bytes.size} bytes)")
         }
         val version = String(bytes, 6, 2, StandardCharsets.US_ASCII)
+        val dict = parseBinaryDictOnly(bytes)
+        return buildMetadata(dict, "Binary Property List (bplist$version)")
+    }
+
+    private fun parseBinaryDictOnly(bytes: ByteArray): Map<String, Any?> {
+        if (bytes.size < 40) return emptyMap()
         val trailerStart = bytes.size - 32
         val trailer = ByteBuffer.wrap(bytes, trailerStart, 32).order(ByteOrder.BIG_ENDIAN)
-        // First 6 bytes unused (5 pad + sortVersion)
         trailer.position(6)
         val offsetIntSize = trailer.get().toInt() and 0xFF
         val objectRefSize = trailer.get().toInt() and 0xFF
@@ -119,11 +206,11 @@ object PlistParser {
         val offsetTableOffset = trailer.long
 
         if (offsetIntSize !in 1..8 || objectRefSize !in 1..8 || numObjects <= 0 || numObjects > 200_000) {
-            return emptyError("bplist$version", "Unsupported or corrupt bplist trailer")
+            return emptyMap()
         }
         val offsetTableEnd = offsetTableOffset + numObjects * offsetIntSize
         if (offsetTableOffset < 8 || offsetTableEnd > trailerStart) {
-            return emptyError("bplist$version", "bplist offset table out of bounds")
+            return emptyMap()
         }
 
         val offsets = LongArray(numObjects.toInt()) { idx ->
@@ -140,8 +227,7 @@ object PlistParser {
         )
 
         @Suppress("UNCHECKED_CAST")
-        val dict = rootObj as? Map<String, Any?> ?: emptyMap()
-        return buildMetadata(dict, "Binary Property List (bplist$version)")
+        return rootObj as? Map<String, Any?> ?: emptyMap()
     }
 
     private fun readBinaryObject(
@@ -152,7 +238,7 @@ object PlistParser {
         visited: MutableSet<Int>
     ): Any? {
         if (index < 0 || index >= offsets.size) return null
-        if (!visited.add(index)) return null // Prevent cyclic graphs
+        if (!visited.add(index)) return null
         try {
             val pos = offsets[index].toInt()
             if (pos < 8 || pos >= bytes.size - 32) return null
@@ -167,12 +253,12 @@ object PlistParser {
                     0x9 -> true
                     else -> null
                 }
-                0x1 -> { // Integer
+                0x1 -> {
                     val byteCount = 1 shl infoNibble
                     if (byteCount > 8 || pos + 1 + byteCount > bytes.size) return null
                     readUnsignedInt(bytes, pos + 1, byteCount)
                 }
-                0x2 -> { // Real
+                0x2 -> {
                     val byteCount = 1 shl infoNibble
                     if (byteCount == 4 && pos + 5 <= bytes.size) {
                         ByteBuffer.wrap(bytes, pos + 1, 4).order(ByteOrder.BIG_ENDIAN).float.toDouble()
@@ -180,22 +266,27 @@ object PlistParser {
                         ByteBuffer.wrap(bytes, pos + 1, 8).order(ByteOrder.BIG_ENDIAN).double
                     } else null
                 }
-                0x4 -> { // Data (keep lightweight marker)
-                    val (len, start) = readSizeAndStart(bytes, pos, infoNibble)
+                0x4 -> {
+                    val (len, _) = readSizeAndStart(bytes, pos, infoNibble)
                     "data[$len bytes]"
                 }
-                0x5 -> { // ASCII String
+                0x5 -> {
                     val (len, start) = readSizeAndStart(bytes, pos, infoNibble)
                     if (len < 0 || start + len > bytes.size) return null
                     String(bytes, start, len, StandardCharsets.US_ASCII)
                 }
-                0x6 -> { // UTF-16BE String
+                0x6 -> {
                     val (charCount, start) = readSizeAndStart(bytes, pos, infoNibble)
                     val byteLen = charCount * 2
                     if (byteLen < 0 || start + byteLen > bytes.size) return null
                     String(bytes, start, byteLen, StandardCharsets.UTF_16BE)
                 }
-                0xA -> { // Array
+                0x7 -> { // UTF-8 string (bplist extended)
+                    val (len, start) = readSizeAndStart(bytes, pos, infoNibble)
+                    if (len < 0 || start + len > bytes.size) return null
+                    String(bytes, start, len, StandardCharsets.UTF_8)
+                }
+                0xA -> {
                     val (count, start) = readSizeAndStart(bytes, pos, infoNibble)
                     val list = mutableListOf<Any?>()
                     for (i in 0 until count) {
@@ -206,7 +297,7 @@ object PlistParser {
                     }
                     list
                 }
-                0xD -> { // Dict
+                0xD -> {
                     val (count, start) = readSizeAndStart(bytes, pos, infoNibble)
                     val map = linkedMapOf<String, Any?>()
                     val valStart = start + count * objectRefSize

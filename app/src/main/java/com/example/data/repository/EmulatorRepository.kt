@@ -6,6 +6,8 @@ import com.example.core.installer.DataImportResult
 import com.example.core.installer.GameDataManager
 import com.example.core.installer.IpaInstallReport
 import com.example.core.installer.IpaInstaller
+import com.example.core.installer.IpswInspectionReport
+import com.example.core.installer.IpswInspector
 import com.example.core.model.ArchiveEntryPreview
 import com.example.core.model.CheckStatus
 import com.example.core.model.DeviceTelemetry
@@ -18,6 +20,7 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.EmulatorConfigEntity
 import com.example.data.local.GameDataPackageEntity
 import com.example.data.local.InstalledGameEntity
+import com.example.data.local.IpswFirmwareEntity
 import com.example.data.local.Loko2kDatabase
 import com.example.nativebridge.EmulatorBridge
 import com.example.nativebridge.NativeLaunchOutcome
@@ -34,12 +37,14 @@ class EmulatorRepository(
     private val db: Loko2kDatabase,
     val storageLayout: StorageLayout,
     private val ipaInstaller: IpaInstaller,
+    private val ipswInspector: IpswInspector,
     private val dataManager: GameDataManager,
     private val diagnostics: SystemDiagnostics
 ) {
     val installedGames: Flow<List<InstalledGameEntity>> = db.installedGameDao().observeAll()
     val dataPackages: Flow<List<GameDataPackageEntity>> = db.gameDataPackageDao().observeAll()
     val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = db.diagnosticLogDao().observeRecent()
+    val ipswFirmwares: Flow<List<IpswFirmwareEntity>> = db.ipswFirmwareDao().observeAll()
     val config: Flow<EmulatorConfigEntity> = db.emulatorConfigDao().observeConfig()
         .map { it ?: EmulatorConfigEntity() }
 
@@ -168,6 +173,54 @@ class EmulatorRepository(
             log(LogLevel.ERROR, "IPA Installer", "IPA install failed for ${report.displayTitle}", report.errorMessage ?: "Unknown error")
         }
         return report
+    }
+
+    suspend fun importIpsw(uri: Uri, onProgress: (String) -> Unit): IpswInspectionReport {
+        val report = ipswInspector.inspectAndRegister(uri, onProgress)
+        if (report.success && report.firmwareId != null) {
+            db.ipswFirmwareDao().upsert(
+                IpswFirmwareEntity(
+                    id = report.firmwareId,
+                    fileName = report.fileName,
+                    iosVersion = report.iosVersion,
+                    buildVersion = report.buildVersion,
+                    supportedDevicesJoined = report.supportedDevices.joinToString(", "),
+                    manifestFormat = report.manifestFormat,
+                    archiveSizeBytes = report.archiveSizeBytes,
+                    entryCount = report.entryCount,
+                    kernelCacheName = report.kernelCacheName.orEmpty(),
+                    dmgImagesJoined = report.dmgImages.joinToString("\n"),
+                    hasAeaEncryptedDmg = report.hasAeaEncryptedDmg,
+                    hasBuildManifest = report.hasBuildManifest,
+                    hasRestorePlist = report.hasRestorePlist,
+                    hasDeviceTree = report.hasDeviceTree,
+                    metadataDirPath = report.metadataDirPath.orEmpty(),
+                    compatibilityStatus = report.compatibilityStatus,
+                    importedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            log(
+                if (report.hasAeaEncryptedDmg) LogLevel.WARN else LogLevel.INFO,
+                "IPSW Inspector",
+                "Registered iOS ${report.iosVersion} (${report.buildVersion}) — ${report.fileName}",
+                report.compatibilityStatus
+            )
+        } else {
+            log(LogLevel.ERROR, "IPSW Inspector", "IPSW scan failed for ${report.fileName}", report.errorMessage ?: "Unknown error")
+        }
+        return report
+    }
+
+    suspend fun deleteIpswFirmware(fw: IpswFirmwareEntity) = withContext(Dispatchers.IO) {
+        if (fw.metadataDirPath.isNotBlank()) {
+            val dir = java.io.File(fw.metadataDirPath)
+            val fwRoot = java.io.File(storageLayout.rootDir, "firmware")
+            if (dir.exists() && dir.canonicalPath.startsWith(fwRoot.canonicalPath)) {
+                dir.deleteRecursively()
+            }
+        }
+        db.ipswFirmwareDao().deleteById(fw.id)
+        log(LogLevel.INFO, "IPSW Inspector", "Removed firmware record iOS ${fw.iosVersion} (${fw.buildVersion})", fw.fileName)
     }
 
     suspend fun previewDataPackage(

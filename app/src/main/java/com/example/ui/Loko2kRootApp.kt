@@ -53,6 +53,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DataManagerScreen
 import com.example.ui.screens.GameDetailOverlayScreen
 import com.example.ui.screens.InstallIpaOverlayScreen
+import com.example.ui.screens.IpswImportScreen
 import com.example.ui.screens.LaunchDiagnosticsOverlayScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LogsScreen
@@ -77,6 +78,8 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
     val installState by viewModel.installState.collectAsStateWithLifecycle()
+    val ipswState by viewModel.ipswState.collectAsStateWithLifecycle()
+    val ipswFirmwares by viewModel.ipswFirmwares.collectAsStateWithLifecycle()
     val dataState by viewModel.dataState.collectAsStateWithLifecycle()
     val launchState by viewModel.launchState.collectAsStateWithLifecycle()
     val gameStorage by viewModel.selectedGameStorage.collectAsStateWithLifecycle()
@@ -242,6 +245,16 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                         viewModel.popOverlay()
                                         viewModel.pushOverlay(OverlayScreen.GameDetail(id))
                                     },
+                                    onBack = viewModel::popOverlay
+                                )
+                            }
+                            OverlayScreen.ImportIpsw -> Box(contentModifier) {
+                                IpswImportScreen(
+                                    state = ipswState,
+                                    firmwares = ipswFirmwares,
+                                    onPickIpsw = viewModel::startIpswImport,
+                                    onReset = viewModel::resetIpswReport,
+                                    onDeleteFirmware = viewModel::deleteIpswFirmware,
                                     onBack = viewModel::popOverlay
                                 )
                             }

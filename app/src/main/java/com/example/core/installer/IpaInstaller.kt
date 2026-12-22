@@ -229,7 +229,10 @@ class IpaInstaller(
                     4,
                     "Parse Info.plist",
                     if (plist.bundleId != null && plist.executableName != null) CheckStatus.PASS else CheckStatus.WARN,
-                    "${plist.formatDetected}: id=$bundleId, exec=$executableName, ver=$version, minOS=${plist.minimumOsVersion ?: "unknown"}"
+                    buildString {
+                        append("${plist.formatDetected}: id=$bundleId, exec=$executableName, ver=$version, minOS=${plist.minimumOsVersion ?: "unknown"}")
+                        if (!plist.parseError.isNullOrBlank()) append(" (${plist.parseError})")
+                    }
                 )
             )
 

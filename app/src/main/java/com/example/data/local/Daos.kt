@@ -72,3 +72,15 @@ interface EmulatorConfigDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(config: EmulatorConfigEntity)
 }
+
+@Dao
+interface IpswFirmwareDao {
+    @Query("SELECT * FROM ipsw_firmware ORDER BY importedAtEpochMs DESC")
+    fun observeAll(): Flow<List<IpswFirmwareEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(firmware: IpswFirmwareEntity)
+
+    @Query("DELETE FROM ipsw_firmware WHERE id = :id")
+    suspend fun deleteById(id: String)
+}

@@ -4,15 +4,18 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
         InstalledGameEntity::class,
         GameDataPackageEntity::class,
         DiagnosticLogEntity::class,
-        EmulatorConfigEntity::class
+        EmulatorConfigEntity::class,
+        IpswFirmwareEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class Loko2kDatabase : RoomDatabase() {
@@ -20,10 +23,40 @@ abstract class Loko2kDatabase : RoomDatabase() {
     abstract fun gameDataPackageDao(): GameDataPackageDao
     abstract fun diagnosticLogDao(): DiagnosticLogDao
     abstract fun emulatorConfigDao(): EmulatorConfigDao
+    abstract fun ipswFirmwareDao(): IpswFirmwareDao
 
     companion object {
         @Volatile
         private var instance: Loko2kDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ipsw_firmware` (
+                        `id` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `iosVersion` TEXT NOT NULL,
+                        `buildVersion` TEXT NOT NULL,
+                        `supportedDevicesJoined` TEXT NOT NULL,
+                        `manifestFormat` TEXT NOT NULL,
+                        `archiveSizeBytes` INTEGER NOT NULL,
+                        `entryCount` INTEGER NOT NULL,
+                        `kernelCacheName` TEXT NOT NULL,
+                        `dmgImagesJoined` TEXT NOT NULL,
+                        `hasAeaEncryptedDmg` INTEGER NOT NULL,
+                        `hasBuildManifest` INTEGER NOT NULL,
+                        `hasRestorePlist` INTEGER NOT NULL,
+                        `hasDeviceTree` INTEGER NOT NULL,
+                        `metadataDirPath` TEXT NOT NULL,
+                        `compatibilityStatus` TEXT NOT NULL,
+                        `importedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): Loko2kDatabase {
             return instance ?: synchronized(this) {
@@ -31,7 +64,10 @@ abstract class Loko2kDatabase : RoomDatabase() {
                     context.applicationContext,
                     Loko2kDatabase::class.java,
                     "loko2k_emulator.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

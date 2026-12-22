@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.installer.DataImportResult
 import com.example.core.installer.IntegrityCheckResult
 import com.example.core.installer.IpaInstallReport
+import com.example.core.installer.IpswInspectionReport
 import com.example.core.model.ArchiveEntryPreview
 import com.example.core.model.DeviceTelemetry
 import com.example.core.model.GameDataDestination
@@ -19,6 +20,7 @@ import com.example.data.local.DiagnosticLogEntity
 import com.example.data.local.EmulatorConfigEntity
 import com.example.data.local.GameDataPackageEntity
 import com.example.data.local.InstalledGameEntity
+import com.example.data.local.IpswFirmwareEntity
 import com.example.data.repository.EmulatorRepository
 import com.example.nativebridge.NativeLaunchOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,12 @@ data class InstallUiState(
     val isInstalling: Boolean = false,
     val progressMessage: String = "",
     val lastReport: IpaInstallReport? = null
+)
+
+data class IpswUiState(
+    val isScanning: Boolean = false,
+    val progressMessage: String = "",
+    val lastReport: IpswInspectionReport? = null
 )
 
 data class DataManagerUiState(
@@ -68,6 +76,9 @@ class EmulatorViewModel(
     val diagnosticLogs: StateFlow<List<DiagnosticLogEntity>> = repository.diagnosticLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val ipswFirmwares: StateFlow<List<IpswFirmwareEntity>> = repository.ipswFirmwares
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val config: StateFlow<EmulatorConfigEntity> = repository.config
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), EmulatorConfigEntity())
 
@@ -85,6 +96,9 @@ class EmulatorViewModel(
 
     private val _installState = MutableStateFlow(InstallUiState())
     val installState: StateFlow<InstallUiState> = _installState.asStateFlow()
+
+    private val _ipswState = MutableStateFlow(IpswUiState())
+    val ipswState: StateFlow<IpswUiState> = _ipswState.asStateFlow()
 
     private val _dataState = MutableStateFlow(DataManagerUiState())
     val dataState: StateFlow<DataManagerUiState> = _dataState.asStateFlow()
@@ -175,6 +189,32 @@ class EmulatorViewModel(
 
     fun resetInstallReport() {
         _installState.value = InstallUiState()
+    }
+
+    fun startIpswImport(uri: Uri) {
+        if (_ipswState.value.isScanning) return
+        viewModelScope.launch {
+            _ipswState.value = IpswUiState(isScanning = true, progressMessage = "Opening IPSW archive stream...")
+            val report = repository.importIpsw(uri) { progress ->
+                _ipswState.update { it.copy(progressMessage = progress) }
+            }
+            _ipswState.value = IpswUiState(
+                isScanning = false,
+                progressMessage = if (report.success) "Firmware scan complete" else "Scan failed",
+                lastReport = report
+            )
+        }
+    }
+
+    fun resetIpswReport() {
+        _ipswState.value = IpswUiState()
+    }
+
+    fun deleteIpswFirmware(fw: IpswFirmwareEntity) {
+        viewModelScope.launch {
+            repository.deleteIpswFirmware(fw)
+            _statusBanner.value = "Removed iOS ${fw.iosVersion} firmware record"
+        }
     }
 
     fun loadGameStorageBreakdown(game: InstalledGameEntity) {

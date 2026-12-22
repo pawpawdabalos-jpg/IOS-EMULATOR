@@ -11,7 +11,7 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -23,7 +23,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configure pre-installed Android SDK & accept licenses
+      - name: Configure pre-installed Android SDK & install NDK/CMake
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -46,12 +46,20 @@ jobs:
             fi
           fi
 
+          NATIVE_FLAG=""
           if [ -n "$SDKMANAGER" ]; then
             echo "Found sdkmanager: $SDKMANAGER"
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            echo "Installing CMake 3.22.1 and NDK 27.2.12479018 for libloko2k_engine.so..."
+            if "$SDKMANAGER" "cmake;3.22.1" "ndk;27.2.12479018"; then
+              NATIVE_FLAG="-Ploko2k.buildNative=true"
+            else
+              echo "WARNING: NDK/CMake install failed; building APK without libloko2k_engine.so"
+            fi
           else
             echo "sdkmanager not found; relying on pre-populated license hashes"
           fi
+          echo "NATIVE_FLAG=$NATIVE_FLAG" >> "$GITHUB_ENV"
 
       - name: Restore debug keystore
         run: |
@@ -78,14 +86,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Build Debug APK (with native engine if NDK installed)
         run: |
           if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew :app:assembleDebug $NATIVE_FLAG --no-daemon --stacktrace
           else
             echo "Wrapper jar missing; building with setup-gradle binary"
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            gradle :app:assembleDebug $NATIVE_FLAG --no-daemon --stacktrace
           fi
 
       - name: Verify APK output

@@ -495,6 +495,17 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickActionTile(
+                        title = "Import IPSW",
+                        subtitle = "iOS firmware scan",
+                        icon = Icons.Filled.Layers,
+                        accent = CyanTelemetry,
+                        testTag = "tile_import_ipsw",
+                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 

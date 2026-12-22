@@ -12,6 +12,9 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val enableNativeBuild =
+    (project.findProperty("loko2k.buildNative")?.toString()?.toBoolean()) == true
+
   defaultConfig {
     applicationId = "com.aistudio.loko2k.emuqxz"
     minSdk = 24
@@ -20,6 +23,26 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    if (enableNativeBuild) {
+      ndk {
+        abiFilters += listOf("arm64-v8a")
+      }
+      externalNativeBuild {
+        cmake {
+          cppFlags += "-std=c++17"
+        }
+      }
+    }
+  }
+
+  if (enableNativeBuild) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

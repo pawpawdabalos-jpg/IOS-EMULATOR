@@ -39,6 +39,7 @@ enum class NavigationTab(val label: String) {
 
 sealed interface OverlayScreen {
     data object InstallIpa : OverlayScreen
+    data object ImportIpsw : OverlayScreen
     data class GameDetail(val gameId: String) : OverlayScreen
     data class LaunchDiagnostics(val gameId: String) : OverlayScreen
     data object ControllerLab : OverlayScreen

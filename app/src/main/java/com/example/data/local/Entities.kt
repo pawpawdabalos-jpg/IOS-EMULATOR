@@ -78,3 +78,24 @@ data class EmulatorConfigEntity(
     val virtualOverlayOpacity: Float = 0.78f,
     val customButtonScale: Float = 1.0f
 )
+
+@Entity(tableName = "ipsw_firmware")
+data class IpswFirmwareEntity(
+    @PrimaryKey val id: String,
+    val fileName: String,
+    val iosVersion: String,
+    val buildVersion: String,
+    val supportedDevicesJoined: String,
+    val manifestFormat: String,
+    val archiveSizeBytes: Long,
+    val entryCount: Int,
+    val kernelCacheName: String,
+    val dmgImagesJoined: String,
+    val hasAeaEncryptedDmg: Boolean,
+    val hasBuildManifest: Boolean,
+    val hasRestorePlist: Boolean,
+    val hasDeviceTree: Boolean,
+    val metadataDirPath: String,
+    val compatibilityStatus: String,
+    val importedAtEpochMs: Long
+)

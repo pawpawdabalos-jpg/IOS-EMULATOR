@@ -231,6 +231,12 @@ fun SettingsScreen(
                     onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
                     modifier = Modifier.fillMaxWidth()
                 )
+                SecondaryActionButton(
+                    text = "Import iOS IPSW Firmware (Manifest Inspector)",
+                    icon = Icons.Filled.Info,
+                    onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
