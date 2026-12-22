@@ -1,6 +1,8 @@
 #include "loko2k_subsystems.h"
+#include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <vector>
 
 namespace loko2k {
@@ -12,11 +14,14 @@ constexpr uint32_t kFatMagic = 0xCAFEBABE;
 constexpr uint32_t kCpuTypeArm64 = 0x0100000C;
 
 constexpr uint32_t kLcSegment64 = 0x19;
+constexpr uint32_t kLcSymtab = 0x02;
 constexpr uint32_t kLcLoadDylib = 0x0C;
 constexpr uint32_t kLcLoadWeakDylib = 0x80000018;
+constexpr uint32_t kLcReexportDylib = 0x8000001F;
 constexpr uint32_t kLcRpath = 0x8000001C;
 constexpr uint32_t kLcEncryptionInfo64 = 0x2C;
 constexpr uint32_t kLcMain = 0x80000028;
+constexpr uint32_t kLcDyldChainedFixups = 0x80000034;
 
 uint32_t bswap32(uint32_t v) {
     return ((v & 0x000000FFu) << 24) |
@@ -55,6 +60,15 @@ struct SegmentCommand64 {
     uint32_t flags;
 };
 
+struct SymtabCommand {
+    uint32_t cmd;
+    uint32_t cmdsize;
+    uint32_t symoff;
+    uint32_t nsyms;
+    uint32_t stroff;
+    uint32_t strsize;
+};
+
 struct EncryptionInfo64 {
     uint32_t cmd;
     uint32_t cmdsize;
@@ -67,6 +81,7 @@ struct EncryptionInfo64 {
 
 MachOImage MachOLoader::parseFile(const std::string& path) {
     MachOImage img;
+    img.sourcePath = path;
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
         img.error = "Unable to open executable: " + path;
@@ -147,8 +162,17 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
             seg.fileSize = sc.filesize;
             seg.maxProt = sc.maxprot;
             seg.initProt = sc.initprot;
+            if (seg.name == "__TEXT") {
+                img.textVmAddr = seg.vmAddr;
+            }
             img.segments.push_back(seg);
-        } else if ((lc.cmd == kLcLoadDylib || lc.cmd == kLcLoadWeakDylib) && lc.cmdsize >= 24) {
+        } else if (lc.cmd == kLcSymtab && lc.cmdsize >= sizeof(SymtabCommand)) {
+            SymtabCommand st{};
+            std::memcpy(&st, cmdBuf.data() + cursor, sizeof(st));
+            img.symtabCount = st.nsyms;
+        } else if (lc.cmd == kLcDyldChainedFixups) {
+            img.hasChainedFixups = true;
+        } else if ((lc.cmd == kLcLoadDylib || lc.cmd == kLcLoadWeakDylib || lc.cmd == kLcReexportDylib) && lc.cmdsize >= 24) {
             uint32_t strOff = 0;
             std::memcpy(&strOff, cmdBuf.data() + cursor + 8, sizeof(strOff));
             if (strOff < lc.cmdsize) {
@@ -177,13 +201,79 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
     return img;
 }
 
-EngineStatus MachOLoader::mapSegments(const MachOImage& image, uint8_t* guestMemoryBase, size_t guestMemorySize) {
-    if (!image.valid || !image.hasArm64) return EngineStatus::InvalidMachO;
-    if (image.isEncrypted) return EngineStatus::FairPlayEncrypted;
-    if (!guestMemoryBase || guestMemorySize == 0) return EngineStatus::MemoryAllocationFailed;
-    // Full dyld relocation, rebase/bind opcodes, and __PAGEZERO/__TEXT/__DATA mapping
-    // must be completed before real game boot.
-    return EngineStatus::MissingRuntimeApi;
+MapReport MachOLoader::mapSegments(
+    const MachOImage& image,
+    uint8_t* guestMemoryBase,
+    size_t guestMemorySize
+) {
+    MapReport report;
+    if (!image.valid || !image.hasArm64) {
+        report.status = EngineStatus::InvalidMachO;
+        report.summary = "Invalid or non-ARM64 Mach-O image.";
+        return report;
+    }
+    if (image.isEncrypted) {
+        report.status = EngineStatus::FairPlayEncrypted;
+        report.summary = "Binary is FairPlay encrypted (cryptid != 0).";
+        return report;
+    }
+    if (!guestMemoryBase || guestMemorySize == 0) {
+        report.status = EngineStatus::MemoryAllocationFailed;
+        report.summary = "Guest memory arena not allocated.";
+        return report;
+    }
+
+    std::ifstream file(image.sourcePath, std::ios::binary);
+    if (!file.is_open()) {
+        report.status = EngineStatus::FileOpenFailed;
+        report.summary = "Failed to reopen Mach-O file for segment mapping.";
+        return report;
+    }
+
+    // Find lowest non-__PAGEZERO vmaddr as relative guest base
+    uint64_t baseVm = UINT64_MAX;
+    for (const auto& seg : image.segments) {
+        if (seg.name != "__PAGEZERO" && seg.vmSize > 0 && seg.vmAddr < baseVm) {
+            baseVm = seg.vmAddr;
+        }
+    }
+    if (baseVm == UINT64_MAX) {
+        report.status = EngineStatus::InvalidMachO;
+        report.summary = "No loadable LC_SEGMENT_64 segments found.";
+        return report;
+    }
+    report.mappedBaseVm = baseVm;
+
+    std::ostringstream oss;
+    oss << "BaseVM=0x" << std::hex << baseVm << std::dec << " | ";
+
+    for (const auto& seg : image.segments) {
+        if (seg.name == "__PAGEZERO" || seg.vmSize == 0) continue;
+        if (seg.vmAddr < baseVm) continue;
+
+        const uint64_t relOffset = seg.vmAddr - baseVm;
+        if (relOffset >= guestMemorySize) {
+            oss << seg.name << "(OOB) ";
+            continue;
+        }
+        const size_t copyLimit = std::min<size_t>(
+            static_cast<size_t>(seg.fileSize),
+            guestMemorySize - static_cast<size_t>(relOffset)
+        );
+        if (copyLimit > 0) {
+            file.seekg(static_cast<std::streamoff>(image.sliceFileOffset + seg.fileOffset), std::ios::beg);
+            file.read(reinterpret_cast<char*>(guestMemoryBase + relOffset), static_cast<std::streamsize>(copyLimit));
+            const size_t actuallyRead = static_cast<size_t>(file.gcount());
+            report.totalMappedBytes += actuallyRead;
+            report.segmentsMapped++;
+            oss << seg.name << "(" << actuallyRead << "B) ";
+        }
+    }
+
+    report.entryGuestOffset = image.entryPointOffset;
+    report.status = report.segmentsMapped > 0 ? EngineStatus::Ok : EngineStatus::MemoryAllocationFailed;
+    report.summary = oss.str();
+    return report;
 }
 
 } // namespace loko2k

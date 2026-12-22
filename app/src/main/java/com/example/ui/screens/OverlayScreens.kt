@@ -31,7 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -244,7 +247,19 @@ fun GameDetailOverlayScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    val dylibs = game.linkedDylibsJoined.split("\n").filter { it.isNotBlank() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val dylibs = androidx.compose.runtime.remember(game.linkedDylibsJoined) {
+        game.linkedDylibsJoined.split("\n").filter { it.isNotBlank() }
+    }
+    val classified = androidx.compose.runtime.remember(dylibs) {
+        com.example.core.diagnostics.DylibClassifier.classifyAll(dylibs)
+    }
+    val groupedByCategory = androidx.compose.runtime.remember(classified) {
+        classified.groupBy { it.category }
+    }
+    var traceResult by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    var isTracing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OverlayTopBar(
@@ -273,6 +288,74 @@ fun GameDetailOverlayScreen(
                         modifier = Modifier.weight(1f),
                         testTag = "detail_play_button"
                     )
+                }
+            }
+
+            // Real Native Segment Map & ARM64 Entry Trace + Export Report
+            item {
+                TelemetryCard(borderColor = CyanTelemetry.copy(alpha = 0.45f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Step-by-Step Reverse Engineering Lab", style = MaterialTheme.typography.titleMedium, color = CyanTelemetry)
+                        Text(
+                            "Maps real Mach-O LC_SEGMENT_64 sections into guest mmap() memory and steps genuine A64 instructions starting at LC_MAIN (stops honestly on the first missing syscall or unimplemented opcode).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GradientPrimaryButton(
+                                text = if (isTracing) "Tracing…" else "Trace Entry",
+                                icon = Icons.Filled.Build,
+                                enabled = !isTracing,
+                                onClick = {
+                                    isTracing = true
+                                    scope.launch {
+                                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            EmulatorBridge.traceEntrySafe(
+                                                "${game.appBundlePath}/${game.executableName}",
+                                                16
+                                            )
+                                        }
+                                        traceResult = res
+                                        isTracing = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "trace_entry_button"
+                            )
+                            SecondaryActionButton(
+                                text = "Export Log",
+                                icon = Icons.Filled.Refresh,
+                                onClick = {
+                                    val reportText = com.example.core.diagnostics.DylibClassifier
+                                        .buildExportReport(game, classified, traceResult)
+                                    val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "LOKO2K Audit: ${game.title}")
+                                        putExtra(android.content.Intent.EXTRA_TEXT, reportText)
+                                    }
+                                    context.startActivity(
+                                        android.content.Intent.createChooser(sendIntent, "Share Technical Report")
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                testTag = "export_report_button"
+                            )
+                        }
+                        traceResult?.let { trace ->
+                            Surface(
+                                color = SurfaceLevel3,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = trace,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -334,16 +417,41 @@ fun GameDetailOverlayScreen(
                 }
             }
 
-            if (dylibs.isNotEmpty()) {
+            if (classified.isNotEmpty()) {
                 item {
                     TelemetryCard {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Linked Dynamic Libraries (${dylibs.size})", style = MaterialTheme.typography.titleMedium, color = RoyalVioletBright)
-                            dylibs.take(30).forEach { lib ->
-                                Text(lib, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            Text("Framework Gap Breakdown (${classified.size} dylibs)", style = MaterialTheme.typography.titleMedium, color = RoyalVioletBright)
+                            groupedByCategory.forEach { (cat, list) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(cat, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                    TextPill("${list.size} lib(s)", accent = if (list.first().status == CheckStatus.BLOCKED) StatusBlocked else StatusWarn)
+                                }
                             }
-                            if (dylibs.size > 30) {
-                                Text("… and ${dylibs.size - 30} more", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                    }
+                }
+
+                item {
+                    TelemetryCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Linked Dynamic Libraries (${classified.size})", style = MaterialTheme.typography.titleMedium, color = RoyalVioletBright)
+                            classified.forEach { lib ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(lib.shortName, style = MaterialTheme.typography.labelMedium, color = ElectricBlueBright, modifier = Modifier.weight(1f))
+                                        StatusBadge(lib.status, lib.category.substringBefore(" /"))
+                                    }
+                                    Text(lib.note, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                }
                             }
                         }
                     }

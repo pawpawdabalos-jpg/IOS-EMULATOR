@@ -123,6 +123,19 @@ object EmulatorBridge {
         }
     }
 
+    fun traceEntrySafe(executableFullPath: String, maxSteps: Int = 16): String {
+        if (!isNativeLoaded) {
+            return "Native lib$LIBRARY_NAME.so is not loaded in this APK build.\n" +
+                "Rebuild via GitHub Actions (with NDK 27 + CMake 3.22.1) to run the real C++ segment mapper & ARM64 entry-point trace.\n" +
+                "Linker detail: $loadError"
+        }
+        return try {
+            nativeTraceEntry(executableFullPath, maxSteps)
+        } catch (e: Throwable) {
+            "JNI trace error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     fun shutdownSafe() {
         if (isNativeLoaded) {
             try {
@@ -153,6 +166,7 @@ object EmulatorBridge {
         rightY: Float
     )
     external fun nativeGetLastError(): String
+    external fun nativeTraceEntry(executablePath: String, maxSteps: Int): String
 }
 
 data class NativeLaunchOutcome(

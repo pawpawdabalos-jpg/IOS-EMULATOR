@@ -173,4 +173,64 @@ Java_com_example_nativebridge_EmulatorBridge_nativeGetLastError(JNIEnv* env, job
     return env->NewStringUTF(gLastError.c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
+    JNIEnv* env,
+    jobject,
+    jstring executablePath,
+    jint maxSteps
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    std::string out;
+    const std::string path = jstringToStd(env, executablePath);
+    loko2k::MachOImage img = gLoader.parseFile(path);
+    if (!img.valid || !img.hasArm64) {
+        out = "Mach-O load failed: " + img.error;
+        return env->NewStringUTF(out.c_str());
+    }
+    if (img.isEncrypted) {
+        out = "Blocked: FairPlay encrypted binary (cryptid=" + std::to_string(img.cryptId) + ").";
+        return env->NewStringUTF(out.c_str());
+    }
+
+    const size_t arenaBytes = 512ULL * 1024ULL * 1024ULL; // 512 MB trace arena
+    if (gCpu.initialize(arenaBytes, 1) != loko2k::EngineStatus::Ok) {
+        out = "Failed to allocate 512 MB ARM64 trace arena via mmap().";
+        return env->NewStringUTF(out.c_str());
+    }
+
+    const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
+    out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
+    out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
+    out += mapRep.summary + "\n";
+    out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) + " | ChainedFixups: " + (img.hasChainedFixups ? "YES" : "NO") + "\n";
+
+    std::vector<std::string> missing;
+    gRuntime.auditDylibs(img.linkedDylibs, missing);
+    out += "Missing iOS system dylibs: " + std::to_string(missing.size()) + "\n";
+
+    if (mapRep.status != loko2k::EngineStatus::Ok || mapRep.entryGuestOffset == 0) {
+        out += "Entry point offset unavailable or mapping failed; cannot step instructions.\n";
+        gCpu.shutdown();
+        return env->NewStringUTF(out.c_str());
+    }
+
+    gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
+    const int limit = maxSteps > 0 && maxSteps <= 64 ? maxSteps : 16;
+    out += "--- Executing real A64 instructions at LC_MAIN ---\n";
+    std::string traceLine;
+    std::string stepErr;
+    for (int i = 0; i < limit; ++i) {
+        auto rc = gCpu.stepInstruction(traceLine, stepErr);
+        out += "  " + traceLine + "\n";
+        if (rc != loko2k::EngineStatus::Ok) {
+            out += "TRAP: " + stepErr + "\n";
+            break;
+        }
+    }
+    out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
+    gCpu.shutdown();
+    return env->NewStringUTF(out.c_str());
+}
+
 } // extern "C"

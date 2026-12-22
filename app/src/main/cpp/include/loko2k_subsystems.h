@@ -13,10 +13,10 @@ namespace loko2k {
 class MachOLoader {
 public:
     MachOImage parseFile(const std::string& path);
-    EngineStatus mapSegments(const MachOImage& image, uint8_t* guestMemoryBase, size_t guestMemorySize);
+    MapReport mapSegments(const MachOImage& image, uint8_t* guestMemoryBase, size_t guestMemorySize);
 };
 
-// B. ARM64 CPU Engine (Interpreter Architecture)
+// B. ARM64 CPU Engine (Real A64 Interpreter Stepper)
 struct Arm64CpuState {
     std::array<uint64_t, 31> x{}; // X0 - X30
     uint64_t sp = 0;
@@ -34,7 +34,8 @@ public:
     EngineStatus initialize(size_t guestMemoryBytes, int32_t threadCount);
     void shutdown();
     EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
-    EngineStatus stepInstruction(std::string& outError);
+    EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
+    std::string formatRegisterDump() const;
     uint8_t* memoryBase() const { return memoryBase_; }
     size_t memorySize() const { return memorySize_; }
     const Arm64CpuState& state() const { return state_; }

@@ -19,6 +19,7 @@ enum class EngineStatus : int32_t {
     MissingRuntimeApi = -21,
     MemoryAllocationFailed = -30,
     UnimplementedInstruction = -31,
+    SyscallTrap = -32,
     VulkanUnavailable = -40,
     MetalTranslationMissing = -41,
     AudioInitFailed = -50,
@@ -55,13 +56,26 @@ struct MachOImage {
     bool isFat = false;
     bool hasArm64 = false;
     bool isEncrypted = false;
+    bool hasChainedFixups = false;
     uint32_t cryptId = 0;
+    uint32_t symtabCount = 0;
     uint64_t entryPointOffset = 0;
+    uint64_t textVmAddr = 0;
     uint64_t sliceFileOffset = 0;
+    std::string sourcePath;
     std::vector<MachOSegment> segments;
     std::vector<std::string> linkedDylibs;
     std::vector<std::string> rpaths;
     std::string error;
+};
+
+struct MapReport {
+    EngineStatus status = EngineStatus::Ok;
+    uint64_t mappedBaseVm = 0;
+    uint64_t totalMappedBytes = 0;
+    uint32_t segmentsMapped = 0;
+    uint64_t entryGuestOffset = 0;
+    std::string summary;
 };
 
 } // namespace loko2k
