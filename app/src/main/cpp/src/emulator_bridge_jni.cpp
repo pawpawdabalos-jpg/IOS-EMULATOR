@@ -587,12 +587,68 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (sym.name == "_objc_storeStrong") {
                             const uint64_t loc = gCpu.state().x[0];
                             const uint64_t val = gCpu.state().x[1];
-                            if (loc != 0 && loc + 8 <= gCpu.memorySize()) {
+                            if (loc != 0 && loc <= gCpu.memorySize() && gCpu.memorySize() - loc >= 8) {
                                 std::memcpy(gCpu.memoryBase() + loc, &val, 8);
                                 std::ostringstream sn;
                                 sn << "HLE _objc_storeStrong(*0x" << std::hex << loc << " = 0x" << val
                                    << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), val) << "])";
                                 out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_setProperty" ||
+                            sym.name == "_objc_setProperty_atomic" ||
+                            sym.name == "_objc_setProperty_nonatomic" ||
+                            sym.name == "_objc_setProperty_nonatomic_copy" ||
+                            sym.name == "_objc_setProperty_atomic_copy") {
+                            const uint64_t selfPtr = gCpu.state().x[0];
+                            const uint64_t newVal = gCpu.state().x[2];
+                            const int64_t off = static_cast<int64_t>(gCpu.state().x[3]);
+                            if (selfPtr != 0 && off >= 0 && off < 0x100000 &&
+                                selfPtr <= gCpu.memorySize() &&
+                                gCpu.memorySize() - selfPtr >= static_cast<uint64_t>(off) + 8ULL) {
+                                const uint64_t addr = selfPtr + static_cast<uint64_t>(off);
+                                std::memcpy(gCpu.memoryBase() + addr, &newVal, 8);
+                                std::ostringstream pn;
+                                pn << "HLE " << sym.name << "(*(0x" << std::hex << selfPtr
+                                   << " + 0x" << off << ") = 0x" << newVal
+                                   << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), newVal) << "])";
+                                out += "  -> " + pn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_getProperty") {
+                            const uint64_t selfPtr = gCpu.state().x[0];
+                            const int64_t off = static_cast<int64_t>(gCpu.state().x[2]);
+                            if (selfPtr != 0 && off >= 0 && off < 0x100000 &&
+                                selfPtr <= gCpu.memorySize() &&
+                                gCpu.memorySize() - selfPtr >= static_cast<uint64_t>(off) + 8ULL) {
+                                const uint64_t addr = selfPtr + static_cast<uint64_t>(off);
+                                uint64_t val = 0;
+                                std::memcpy(&val, gCpu.memoryBase() + addr, 8);
+                                std::ostringstream pn;
+                                pn << "HLE _objc_getProperty(*(0x" << std::hex << selfPtr
+                                   << " + 0x" << off << ")) -> 0x" << val
+                                   << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), val) << "]";
+                                out += "  -> " + pn.str() + "\n";
+                                gCpu.resumeFromShim(val);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_copyStruct") {
+                            const uint64_t dst = gCpu.state().x[0];
+                            const uint64_t src = gCpu.state().x[1];
+                            const uint64_t sz = gCpu.state().x[2];
+                            if (dst != 0 && src != 0 && sz > 0 && sz <= 1024 &&
+                                dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= sz &&
+                                src <= gCpu.memorySize() && gCpu.memorySize() - src >= sz) {
+                                std::memmove(gCpu.memoryBase() + dst, gCpu.memoryBase() + src, static_cast<size_t>(sz));
+                                std::ostringstream pn;
+                                pn << "HLE _objc_copyStruct(dst=0x" << std::hex << dst
+                                   << ", src=0x" << src << ", size=" << std::dec << sz << ")";
+                                out += "  -> " + pn.str() + "\n";
                                 gCpu.resumeFromShim(0);
                                 continue;
                             }
