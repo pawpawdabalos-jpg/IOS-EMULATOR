@@ -45,18 +45,23 @@ public:
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
     void resumeFromShim(uint64_t returnValueX0);
     void resumeAt(uint64_t nextPc);
+    void completeDataBindLoad(uint32_t destReg, uint64_t value);
     void setDoubleReg(uint32_t idx, double value);
     double getDoubleReg(uint32_t idx) const;
     std::string formatRegisterDump() const;
     uint8_t* memoryBase() const { return memoryBase_; }
     size_t memorySize() const { return memorySize_; }
     uint64_t lastTrapTarget() const { return lastTrapTarget_; }
+    bool lastTrapIsDataBind() const { return lastTrapIsDataBind_; }
+    uint32_t lastTrapDestReg() const { return lastTrapDestReg_; }
     const Arm64CpuState& state() const { return state_; }
 
 private:
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
+    bool lastTrapIsDataBind_ = false;
+    uint32_t lastTrapDestReg_ = 0;
     int32_t threadCount_ = 1;
     Arm64CpuState state_{};
 };

@@ -1,6 +1,7 @@
 #include "loko2k_subsystems.h"
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -507,7 +508,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     bool enteredAppDelegate = false;
     std::vector<uint64_t> callReturnStack;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 512 ? maxSteps : 256;
+    const int limit = maxSteps > 0 && maxSteps <= 1024 ? maxSteps : 512;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -553,6 +554,103 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     const uint32_t nextStride = static_cast<uint32_t>((tgt >> 51) & 0xFFFu);
                     if (ordinal < img.chainedImports.size()) {
                         const auto& sym = img.chainedImports[ordinal];
+                        if (gCpu.lastTrapIsDataBind()) {
+                            if (sym.name == "___stack_chk_guard") {
+                                constexpr uint64_t kStackCanary = 0x00004C4F4B4F3200ULL;
+                                std::ostringstream sn;
+                                sn << "HLE GOT data bind ___stack_chk_guard -> X"
+                                   << gCpu.lastTrapDestReg() << "=0x" << std::hex << kStackCanary;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.completeDataBindLoad(gCpu.lastTrapDestReg(), kStackCanary);
+                                continue;
+                            }
+                            if (sym.name == "_kCFAllocatorDefault") {
+                                std::ostringstream sn;
+                                sn << "HLE GOT data bind _kCFAllocatorDefault -> X"
+                                   << gCpu.lastTrapDestReg() << "=0x0 (NULL)";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.completeDataBindLoad(gCpu.lastTrapDestReg(), 0);
+                                continue;
+                            }
+                        }
+                        // Clean-room C runtime memory & string primitives operating on real guest RAM
+                        if (sym.name == "_bzero") {
+                            const uint64_t dst = gCpu.state().x[0];
+                            const uint64_t len = gCpu.state().x[1];
+                            if (dst != 0 && len <= 0x100000ULL &&
+                                dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
+                                std::memset(gCpu.memoryBase() + dst, 0, static_cast<size_t>(len));
+                                std::ostringstream sn;
+                                sn << "HLE _bzero(0x" << std::hex << dst << ", " << std::dec << len << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_memset") {
+                            const uint64_t dst = gCpu.state().x[0];
+                            const int val = static_cast<int>(gCpu.state().x[1] & 0xFFu);
+                            const uint64_t len = gCpu.state().x[2];
+                            if (dst != 0 && len <= 0x100000ULL &&
+                                dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
+                                std::memset(gCpu.memoryBase() + dst, val, static_cast<size_t>(len));
+                                std::ostringstream sn;
+                                sn << "HLE _memset(0x" << std::hex << dst << ", 0x" << val
+                                   << ", " << std::dec << len << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(dst);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_memcpy" || sym.name == "_memmove") {
+                            const uint64_t dst = gCpu.state().x[0];
+                            const uint64_t src = gCpu.state().x[1];
+                            const uint64_t len = gCpu.state().x[2];
+                            if (dst != 0 && src != 0 && len <= 0x100000ULL &&
+                                dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len &&
+                                src <= gCpu.memorySize() && gCpu.memorySize() - src >= len) {
+                                std::memmove(gCpu.memoryBase() + dst, gCpu.memoryBase() + src, static_cast<size_t>(len));
+                                std::ostringstream sn;
+                                sn << "HLE " << sym.name << "(0x" << std::hex << dst
+                                   << ", 0x" << src << ", " << std::dec << len << ")";
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(dst);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_strlen") {
+                            const uint64_t s = gCpu.state().x[0];
+                            if (s != 0 && s < gCpu.memorySize()) {
+                                const size_t avail = gCpu.memorySize() - static_cast<size_t>(s);
+                                const size_t maxCap = avail < 65536u ? avail : 65536u;
+                                const size_t len = strnlen(reinterpret_cast<const char*>(gCpu.memoryBase() + s), maxCap);
+                                std::ostringstream sn;
+                                sn << "HLE _strlen(0x" << std::hex << s << ") -> " << std::dec << len;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(len);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_strcmp" || sym.name == "_strncmp") {
+                            const uint64_t s1 = gCpu.state().x[0];
+                            const uint64_t s2 = gCpu.state().x[1];
+                            const size_t n = (sym.name == "_strncmp") ? static_cast<size_t>(gCpu.state().x[2]) : 65536u;
+                            if (s1 != 0 && s2 != 0 && s1 < gCpu.memorySize() && s2 < gCpu.memorySize()) {
+                                const size_t avail1 = gCpu.memorySize() - static_cast<size_t>(s1);
+                                const size_t avail2 = gCpu.memorySize() - static_cast<size_t>(s2);
+                                const size_t cap = std::min(n, std::min(avail1, avail2));
+                                const int cmp = strncmp(
+                                    reinterpret_cast<const char*>(gCpu.memoryBase() + s1),
+                                    reinterpret_cast<const char*>(gCpu.memoryBase() + s2),
+                                    cap
+                                );
+                                std::ostringstream sn;
+                                sn << "HLE " << sym.name << "() -> " << cmp;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
+                                continue;
+                            }
+                        }
                         uint64_t shimRet = 0;
                         std::string shimNote;
                         if (gRuntime.handleMinimalObjcShim(sym.name, gCpu.state().x[0], shimRet, shimNote)) {
@@ -914,6 +1012,40 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             continue;
                                         }
                                     }
+                                    if ((instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") &&
+                                        (selStr == "setContentScaleFactor:" ||
+                                         selStr == "setMultipleTouchEnabled:" ||
+                                         selStr == "setUserInteractionEnabled:" ||
+                                         selStr == "setOpaque:" ||
+                                         selStr == "setAutoresizingMask:")) {
+                                        const bool isGuest = (instClsPtr != 0) &&
+                                            (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, selStr) != 0);
+                                        if (!isGuest) {
+                                            out += "  -> HLE objc_msgSend([" + rxDesc + " " + selStr + "]) (UIView property tracked)\n";
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
+                                    }
+                                    if (instCls != "UIWindow" && (selStr == "bounds" || selStr == "frame")) {
+                                        const bool isGuest = (instClsPtr != 0) &&
+                                            (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, selStr) != 0);
+                                        double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+                                        if (!isGuest && gRuntime.getWindowFrame(rx, x, y, w, h)) {
+                                            const double outX = (selStr == "bounds") ? 0.0 : x;
+                                            const double outY = (selStr == "bounds") ? 0.0 : y;
+                                            gCpu.resumeFromShim(0);
+                                            gCpu.setDoubleReg(0, outX);
+                                            gCpu.setDoubleReg(1, outY);
+                                            gCpu.setDoubleReg(2, w);
+                                            gCpu.setDoubleReg(3, h);
+                                            std::ostringstream bn;
+                                            bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                               << "]) -> CGRect{{" << outX << ", " << outY
+                                               << "}, {" << w << ", " << h << "}} (D0..D3)";
+                                            out += "  -> " + bn.str() + "\n";
+                                            continue;
+                                        }
+                                    }
                                 }
                             }
                             // Dispatch directly into real compiled ARM64 method on guest Obj-C instances/classes
@@ -933,6 +1065,31 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         out += "  " + dn.str() + "\n";
                                         gCpu.enterMethod(
                                             methodImp,
+                                            rx,
+                                            sel,
+                                            gCpu.state().x[2],
+                                            gCpu.state().x[3]
+                                        );
+                                        continue;
+                                    }
+                                }
+                                // Dispatch real compiled guest class method (+[Class selector]) via metaclass isa
+                                const std::string directClsName = readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx);
+                                if (!directClsName.empty() && rx + 8 <= gCpu.memorySize()) {
+                                    uint64_t metaCls = 0;
+                                    std::memcpy(&metaCls, gCpu.memoryBase() + rx, 8);
+                                    const uint64_t clsMethodImp = findObjcClassMethodImp(
+                                        gCpu.memoryBase(), gCpu.memorySize(), metaCls, selStr
+                                    );
+                                    if (clsMethodImp != 0 && clsMethodImp + 4 <= gCpu.memorySize()) {
+                                        callReturnStack.push_back(gCpu.state().x[30]);
+                                        std::ostringstream dn;
+                                        dn << "-> dispatching +[" << directClsName << " " << selStr
+                                           << "] @ IMP=0x" << std::hex << clsMethodImp
+                                           << std::dec << " (depth=" << callReturnStack.size() << ")";
+                                        out += "  " + dn.str() + "\n";
+                                        gCpu.enterMethod(
+                                            clsMethodImp,
                                             rx,
                                             sel,
                                             gCpu.state().x[2],
