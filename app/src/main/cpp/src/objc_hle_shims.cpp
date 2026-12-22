@@ -1,0 +1,1523 @@
+#include "loko2k_subsystems.h"
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+namespace loko2k {
+
+namespace {
+
+std::string readGuestCStr(const uint8_t* mem, size_t memSize, uint64_t addr, size_t maxLen = 256) {
+    if (!mem || addr == 0 || addr >= memSize) return "";
+    const size_t avail = memSize - static_cast<size_t>(addr);
+    const size_t cap = avail < maxLen ? avail : maxLen;
+    const char* p = reinterpret_cast<const char*>(mem + addr);
+    const size_t len = strnlen(p, cap);
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(p[i]);
+        if (c < 0x20 || c > 0x7E) return "";
+    }
+    return std::string(p, len);
+}
+
+uint64_t allocGuestCStr(HleDispatchContext& ctx, const std::string& val) {
+    const size_t need = val.size() + 1u;
+    if (ctx.nextCStringAddr + need > ctx.cStringArenaEnd ||
+        ctx.nextCStringAddr + need > ctx.cpu.memorySize()) {
+        return 0;
+    }
+    const uint64_t outPtr = ctx.nextCStringAddr;
+    std::memcpy(ctx.cpu.memoryBase() + outPtr, val.c_str(), need);
+    ctx.nextCStringAddr += (need + 15ULL) & ~15ULL;
+    return outPtr;
+}
+
+uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit) {
+    const uint64_t aligned = (size == 0) ? 16ULL : ((size + 15ULL) & ~15ULL);
+    if (aligned > 0x00800000ULL) return 0; // cap single alloc at 8 MB in trace arena
+    if (ctx.nextHeapAddr + aligned > ctx.heapArenaEnd ||
+        ctx.nextHeapAddr + aligned > ctx.cpu.memorySize()) {
+        return 0;
+    }
+    const uint64_t outPtr = ctx.nextHeapAddr;
+    ctx.nextHeapAddr += aligned;
+    if (zeroInit) {
+        std::memset(ctx.cpu.memoryBase() + outPtr, 0, static_cast<size_t>(aligned));
+    }
+    return outPtr;
+}
+
+bool readObjcStrOrCFStr(HleDispatchContext& ctx, uint64_t handle, std::string& outVal) {
+    if (handle == 0) return false;
+    if (ctx.runtime.lookupStringObject(handle, outVal)) return true;
+    const uint8_t* mem = ctx.cpu.memoryBase();
+    const size_t memSize = ctx.cpu.memorySize();
+    if (!mem || (handle & (1ULL << 63)) != 0 || handle + 32 > memSize) return false;
+    // Detect CFConstantString layout: { isa, flags, cStrPtr, length }
+    uint64_t isa = 0;
+    std::memcpy(&isa, mem + handle, 8);
+    if ((isa & (1ULL << 63)) == 0) return false;
+    uint64_t cStrPtr = 0;
+    uint64_t len = 0;
+    std::memcpy(&cStrPtr, mem + handle + 16, 8);
+    std::memcpy(&len, mem + handle + 24, 8);
+    if (len > 4096 || cStrPtr == 0 || cStrPtr >= memSize) return false;
+    const std::string s = readGuestCStr(mem, memSize, cStrPtr, static_cast<size_t>(len) + 1u);
+    if (!s.empty() || len == 0) {
+        outVal = s;
+        return true;
+    }
+    return false;
+}
+
+std::string formatHostUnameNode() {
+    struct utsname host{};
+    if (::uname(&host) == 0 && host.nodename[0] != '\0') {
+        return std::string(host.nodename);
+    }
+    return "loko2k-android";
+}
+
+std::string formatHostUnameRelease() {
+    struct utsname host{};
+    if (::uname(&host) == 0 && host.release[0] != '\0') {
+        return std::string(host.release);
+    }
+    return "0.0.0";
+}
+
+int64_t getRealCpuCount() {
+    const long n = ::sysconf(_SC_NPROCESSORS_ONLN);
+    return (n > 0) ? static_cast<int64_t>(n) : 4;
+}
+
+uint64_t getRealPhysMemory() {
+    const long pages = ::sysconf(_SC_PHYS_PAGES);
+    const long pgSize = ::sysconf(_SC_PAGESIZE);
+    if (pages > 0 && pgSize > 0) {
+        return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pgSize);
+    }
+    return 4ULL * 1024ULL * 1024ULL * 1024ULL;
+}
+
+double getRealUptimeSeconds() {
+    struct timespec ts{};
+    if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+    }
+    return 0.0;
+}
+
+bool isSafeBundlePath(const HleDispatchContext& ctx, const std::string& p) {
+    if (p.empty() || p.find("..") != std::string::npos) return false;
+    const std::string& root = ctx.runtime.appBundlePath();
+    if (root.empty()) return false;
+    return p.rfind(root, 0) == 0;
+}
+
+void logHle(HleDispatchContext& ctx, const std::string& msg) {
+    ctx.traceOut += "  -> " + msg + "\n";
+}
+
+void setDoubleRet(HleDispatchContext& ctx, double val) {
+    ctx.cpu.resumeFromShim(0);
+    ctx.cpu.setDoubleReg(0, val);
+}
+
+void setRectRet(HleDispatchContext& ctx, double x, double y, double w, double h) {
+    ctx.cpu.resumeFromShim(0);
+    ctx.cpu.setDoubleReg(0, x);
+    ctx.cpu.setDoubleReg(1, y);
+    ctx.cpu.setDoubleReg(2, w);
+    ctx.cpu.setDoubleReg(3, h);
+}
+
+void setFloatRet(HleDispatchContext& ctx, float val) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &val, sizeof(bits));
+    ctx.cpu.resumeFromShim(0);
+    double d = 0.0;
+    uint64_t raw = static_cast<uint64_t>(bits);
+    std::memcpy(&d, &raw, sizeof(d));
+    ctx.cpu.setDoubleReg(0, d);
+}
+
+std::string formatObjcStringWithStackArgs(HleDispatchContext& ctx, const std::string& fmt) {
+    const uint8_t* mem = ctx.cpu.memoryBase();
+    const size_t memSize = ctx.cpu.memorySize();
+    const uint64_t sp = ctx.cpu.state().sp;
+    size_t argIdx = 0;
+    auto nextArg64 = [&]() -> uint64_t {
+        const uint64_t addr = sp + static_cast<uint64_t>(argIdx) * 8ULL;
+        argIdx++;
+        if (addr + 8 <= memSize) {
+            uint64_t v = 0;
+            std::memcpy(&v, mem + addr, 8);
+            return v;
+        }
+        return 0;
+    };
+
+    std::string result;
+    result.reserve(fmt.size() + 32);
+    for (size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != '%' || i + 1 >= fmt.size()) {
+            result.push_back(fmt[i]);
+            continue;
+        }
+        ++i;
+        // Skip basic width/precision/length modifiers
+        while (i < fmt.size() && (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == '0' ||
+               fmt[i] == ' ' || std::isdigit(static_cast<unsigned char>(fmt[i])) || fmt[i] == '.')) {
+            ++i;
+        }
+        bool isLong = false;
+        while (i < fmt.size() && (fmt[i] == 'l' || fmt[i] == 'h' || fmt[i] == 'z' || fmt[i] == 'q')) {
+            isLong = true;
+            ++i;
+        }
+        if (i >= fmt.size()) break;
+        const char spec = fmt[i];
+        if (spec == '%') {
+            result.push_back('%');
+        } else if (spec == '@') {
+            const uint64_t obj = nextArg64();
+            std::string s;
+            if (readObjcStrOrCFStr(ctx, obj, s)) {
+                result += s;
+            } else if (obj == 0) {
+                result += "(null)";
+            } else {
+                std::string cls;
+                uint64_t clsPtr = 0;
+                if (ctx.runtime.lookupObjectInstance(obj, cls, clsPtr)) {
+                    result += "<" + cls + ">";
+                } else {
+                    std::ostringstream oss;
+                    oss << "<0x" << std::hex << obj << ">";
+                    result += oss.str();
+                }
+            }
+        } else if (spec == 's') {
+            const uint64_t p = nextArg64();
+            result += (p == 0) ? "(null)" : readGuestCStr(mem, memSize, p, 512);
+        } else if (spec == 'd' || spec == 'i') {
+            const uint64_t v = nextArg64();
+            result += std::to_string(isLong ? static_cast<int64_t>(v) : static_cast<int64_t>(static_cast<int32_t>(v)));
+        } else if (spec == 'u') {
+            const uint64_t v = nextArg64();
+            result += std::to_string(isLong ? v : static_cast<uint64_t>(static_cast<uint32_t>(v)));
+        } else if (spec == 'x' || spec == 'X' || spec == 'p') {
+            const uint64_t v = nextArg64();
+            std::ostringstream oss;
+            if (spec == 'p') oss << "0x";
+            oss << std::hex << (spec == 'X' ? std::uppercase : std::nouppercase) << v;
+            result += oss.str();
+        } else if (spec == 'c') {
+            const uint64_t v = nextArg64();
+            result.push_back(static_cast<char>(v & 0x7Fu));
+        } else {
+            result.push_back('%');
+            result.push_back(spec);
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symName, uint32_t destReg) {
+    if (symName == "_kCFCoreFoundationVersionNumber") {
+        constexpr double kCfVer = 2048.121;
+        uint64_t bits = 0;
+        std::memcpy(&bits, &kCfVer, 8);
+        logHle(ctx, "HLE GOT data bind _kCFCoreFoundationVersionNumber -> 2048.121");
+        ctx.cpu.completeDataBindLoad(destReg, bits);
+        return true;
+    }
+    const char* strConst = nullptr;
+    if (symName == "_NSRunLoopCommonModes") strConst = "kCFRunLoopCommonModes";
+    else if (symName == "_NSDefaultRunLoopMode") strConst = "kCFRunLoopDefaultMode";
+    else if (symName == "_kCAGravityResizeAspect") strConst = "resizeAspect";
+    else if (symName == "_kCAGravityResize") strConst = "resize";
+    else if (symName == "_kEAGLColorFormatRGBA8") strConst = "EAGLColorFormatRGBA8";
+    else if (symName == "_kEAGLDrawablePropertyColorFormat") strConst = "EAGLDrawablePropertyColorFormat";
+    else if (symName == "_kEAGLDrawablePropertyRetainedBacking") strConst = "EAGLDrawablePropertyRetainedBacking";
+    else if (symName == "_UIApplicationDidBecomeActiveNotification") strConst = "UIApplicationDidBecomeActiveNotification";
+    else if (symName == "_UIApplicationWillResignActiveNotification") strConst = "UIApplicationWillResignActiveNotification";
+    else if (symName == "_UIApplicationDidEnterBackgroundNotification") strConst = "UIApplicationDidEnterBackgroundNotification";
+    else if (symName == "_UIApplicationWillEnterForegroundNotification") strConst = "UIApplicationWillEnterForegroundNotification";
+    else if (symName == "_UIApplicationDidReceiveMemoryWarningNotification") strConst = "UIApplicationDidReceiveMemoryWarningNotification";
+    else if (symName == "_UIApplicationWillTerminateNotification") strConst = "UIApplicationWillTerminateNotification";
+    else if (symName == "_UIDeviceOrientationDidChangeNotification") strConst = "UIDeviceOrientationDidChangeNotification";
+    else if (symName == "_AVAudioSessionCategoryAmbient") strConst = "AVAudioSessionCategoryAmbient";
+    else if (symName == "_AVAudioSessionCategorySoloAmbient") strConst = "AVAudioSessionCategorySoloAmbient";
+    else if (symName == "_AVAudioSessionCategoryPlayback") strConst = "AVAudioSessionCategoryPlayback";
+    else if (symName == "_AVAudioSessionCategoryPlayAndRecord") strConst = "AVAudioSessionCategoryPlayAndRecord";
+    else if (symName == "_AVAudioSessionInterruptionNotification") strConst = "AVAudioSessionInterruptionNotification";
+    else if (symName == "_AVAudioSessionInterruptionTypeKey") strConst = "AVAudioSessionInterruptionTypeKey";
+    else if (symName == "_AVLayerVideoGravityResize") strConst = "AVLayerVideoGravityResize";
+    else if (symName == "_AVPlayerItemDidPlayToEndTimeNotification") strConst = "AVPlayerItemDidPlayToEndTimeNotification";
+    if (strConst != nullptr) {
+        const uint64_t h = ctx.runtime.createStringObject(strConst);
+        logHle(ctx, "HLE GOT data bind " + symName + " -> NSString(\"" + std::string(strConst) + "\")");
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    return false;
+}
+
+bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symName, bool& outHalted) {
+    outHalted = false;
+    auto& st = ctx.cpu.state();
+    uint8_t* mem = ctx.cpu.memoryBase();
+    const size_t memSize = ctx.cpu.memorySize();
+
+    if (symName == "_malloc" || symName == "_valloc") {
+        const uint64_t sz = st.x[0];
+        const uint64_t ptr = allocGuestHeap(ctx, sz, false);
+        if (ptr != 0) {
+            std::ostringstream sn;
+            sn << "HLE " << symName << "(" << std::dec << sz << ") -> 0x" << std::hex << ptr;
+            logHle(ctx, sn.str());
+            ctx.cpu.resumeFromShim(ptr);
+            return true;
+        }
+    }
+    if (symName == "_calloc") {
+        const uint64_t cnt = st.x[0];
+        const uint64_t sz = st.x[1];
+        const uint64_t total = (cnt > 0 && sz > 0 && cnt > (0x00800000ULL / sz)) ? 0xFFFFFFFFULL : (cnt * sz);
+        const uint64_t ptr = allocGuestHeap(ctx, total, true);
+        if (ptr != 0) {
+            std::ostringstream sn;
+            sn << "HLE _calloc(" << std::dec << cnt << ", " << sz << ") -> 0x" << std::hex << ptr;
+            logHle(ctx, sn.str());
+            ctx.cpu.resumeFromShim(ptr);
+            return true;
+        }
+    }
+    if (symName == "_free") {
+        std::ostringstream sn;
+        sn << "HLE _free(0x" << std::hex << st.x[0] << ")";
+        logHle(ctx, sn.str());
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_realloc") {
+        const uint64_t oldPtr = st.x[0];
+        const uint64_t newSz = st.x[1];
+        const uint64_t newPtr = allocGuestHeap(ctx, newSz, true);
+        if (newPtr != 0) {
+            if (oldPtr >= 0x1E000000ULL && oldPtr < ctx.heapArenaEnd && oldPtr < memSize) {
+                const size_t copyCap = std::min(static_cast<size_t>(newSz), static_cast<size_t>(ctx.heapArenaEnd - oldPtr));
+                std::memcpy(mem + newPtr, mem + oldPtr, copyCap);
+            }
+            std::ostringstream sn;
+            sn << "HLE _realloc(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> 0x" << std::hex << newPtr;
+            logHle(ctx, sn.str());
+            ctx.cpu.resumeFromShim(newPtr);
+            return true;
+        }
+    }
+    if (symName == "_strcpy" || symName == "_strncpy") {
+        const uint64_t dst = st.x[0];
+        const uint64_t src = st.x[1];
+        const size_t maxN = (symName == "_strncpy") ? static_cast<size_t>(st.x[2]) : 65536u;
+        if (dst != 0 && src != 0 && dst < memSize && src < memSize && maxN <= 65536u) {
+            const size_t cap = std::min(maxN, memSize - static_cast<size_t>(dst));
+            if (symName == "_strncpy") {
+                std::strncpy(reinterpret_cast<char*>(mem + dst), reinterpret_cast<const char*>(mem + src), cap);
+            } else {
+                const size_t len = strnlen(reinterpret_cast<const char*>(mem + src), std::min(cap - 1u, memSize - static_cast<size_t>(src)));
+                std::memcpy(mem + dst, mem + src, len);
+                mem[dst + len] = '\0';
+            }
+            logHle(ctx, "HLE " + symName + "()");
+            ctx.cpu.resumeFromShim(dst);
+            return true;
+        }
+    }
+    if (symName == "_strrchr") {
+        const uint64_t s = st.x[0];
+        const int ch = static_cast<int>(st.x[1] & 0xFFu);
+        if (s != 0 && s < memSize) {
+            const char* p = reinterpret_cast<const char*>(mem + s);
+            const size_t avail = std::min(memSize - static_cast<size_t>(s), static_cast<size_t>(65536u));
+            const size_t len = strnlen(p, avail);
+            uint64_t ret = 0;
+            for (size_t i = len + 1; i > 0; --i) {
+                if (static_cast<unsigned char>(p[i - 1]) == static_cast<unsigned char>(ch)) {
+                    ret = s + static_cast<uint64_t>(i - 1);
+                    break;
+                }
+            }
+            logHle(ctx, "HLE _strrchr()");
+            ctx.cpu.resumeFromShim(ret);
+            return true;
+        }
+    }
+    if (symName == "_strcasecmp" || symName == "_strncasecmp") {
+        const uint64_t s1 = st.x[0];
+        const uint64_t s2 = st.x[1];
+        const size_t n = (symName == "_strncasecmp") ? static_cast<size_t>(st.x[2]) : 65536u;
+        if (s1 != 0 && s2 != 0 && s1 < memSize && s2 < memSize) {
+            const size_t cap = std::min(n, std::min(memSize - static_cast<size_t>(s1), memSize - static_cast<size_t>(s2)));
+            const int cmp = ::strncasecmp(reinterpret_cast<const char*>(mem + s1), reinterpret_cast<const char*>(mem + s2), cap);
+            logHle(ctx, "HLE " + symName + "() -> " + std::to_string(cmp));
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
+            return true;
+        }
+    }
+    if (symName == "_memcmp") {
+        const uint64_t p1 = st.x[0];
+        const uint64_t p2 = st.x[1];
+        const size_t n = static_cast<size_t>(st.x[2]);
+        if (p1 != 0 && p2 != 0 && n <= 0x100000u &&
+            p1 <= memSize && memSize - static_cast<size_t>(p1) >= n &&
+            p2 <= memSize && memSize - static_cast<size_t>(p2) >= n) {
+            const int cmp = std::memcmp(mem + p1, mem + p2, n);
+            logHle(ctx, "HLE _memcmp() -> " + std::to_string(cmp));
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
+            return true;
+        }
+    }
+    if (symName == "_memchr") {
+        const uint64_t p = st.x[0];
+        const int ch = static_cast<int>(st.x[1] & 0xFFu);
+        const size_t n = static_cast<size_t>(st.x[2]);
+        if (p != 0 && n <= 0x100000u && p <= memSize && memSize - static_cast<size_t>(p) >= n) {
+            const void* found = std::memchr(mem + p, ch, n);
+            const uint64_t ret = found ? (p + static_cast<uint64_t>(static_cast<const uint8_t*>(found) - (mem + p))) : 0ULL;
+            ctx.cpu.resumeFromShim(ret);
+            return true;
+        }
+    }
+    if (symName == "_atoi" || symName == "_atol" || symName == "_strtol" || symName == "_strtoul") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
+        const int base = (symName == "_strtol" || symName == "_strtoul") ? static_cast<int>(st.x[2]) : 10;
+        const uint64_t ret = (symName == "_strtoul")
+            ? static_cast<uint64_t>(std::strtoull(s.c_str(), nullptr, base))
+            : static_cast<uint64_t>(std::strtoll(s.c_str(), nullptr, base));
+        logHle(ctx, "HLE " + symName + "(\"" + s + "\") -> " + std::to_string(static_cast<int64_t>(ret)));
+        ctx.cpu.resumeFromShim(ret);
+        return true;
+    }
+    if (symName == "_sysconf") {
+        const int name = static_cast<int>(st.x[0]);
+        int64_t val = -1;
+        // Map common Darwin _SC_* constants honestly to host Android values
+        if (name == 29 || name == 58 || name == 57) { // _SC_PAGESIZE / _SC_NPROCESSORS_ONLN / _SC_NPROCESSORS_CONF
+            val = (name == 29) ? static_cast<int64_t>(::sysconf(_SC_PAGESIZE)) : getRealCpuCount();
+        }
+        logHle(ctx, "HLE _sysconf(" + std::to_string(name) + ") -> " + std::to_string(val));
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(val));
+        return true;
+    }
+    if (symName == "_getpagesize") {
+        const long pg = ::sysconf(_SC_PAGESIZE);
+        logHle(ctx, "HLE _getpagesize() -> " + std::to_string(pg));
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(pg > 0 ? pg : 4096));
+        return true;
+    }
+    if (symName == "_time") {
+        const time_t now = ::time(nullptr);
+        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+            const int64_t t = static_cast<int64_t>(now);
+            std::memcpy(mem + st.x[0], &t, 8);
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(now));
+        return true;
+    }
+    if (symName == "_gettimeofday") {
+        struct timeval tv{};
+        ::gettimeofday(&tv, nullptr);
+        if (st.x[0] != 0 && st.x[0] + 16 <= memSize) {
+            const int64_t sec = static_cast<int64_t>(tv.tv_sec);
+            const int32_t usec = static_cast<int32_t>(tv.tv_usec);
+            const int32_t pad = 0;
+            std::memcpy(mem + st.x[0], &sec, 8);
+            std::memcpy(mem + st.x[0] + 8, &usec, 4);
+            std::memcpy(mem + st.x[0] + 12, &pad, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_clock_gettime") {
+        struct timespec ts{};
+        const clockid_t clk = (st.x[0] == 0) ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+        const int rc = ::clock_gettime(clk, &ts);
+        if (rc == 0 && st.x[1] != 0 && st.x[1] + 16 <= memSize) {
+            const int64_t sec = static_cast<int64_t>(ts.tv_sec);
+            const int64_t nsec = static_cast<int64_t>(ts.tv_nsec);
+            std::memcpy(mem + st.x[1], &sec, 8);
+            std::memcpy(mem + st.x[1] + 8, &nsec, 8);
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_mach_absolute_time") {
+        struct timespec ts{};
+        ::clock_gettime(CLOCK_MONOTONIC, &ts);
+        const uint64_t ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+        ctx.cpu.resumeFromShim(ns);
+        return true;
+    }
+    if (symName == "_mach_timebase_info") {
+        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+            const uint32_t one = 1u;
+            std::memcpy(mem + st.x[0], &one, 4);
+            std::memcpy(mem + st.x[0] + 4, &one, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_usleep" || symName == "_sched_yield" || symName == "_pthread_mutex_lock" ||
+        symName == "_pthread_mutex_unlock" || symName == "_pthread_mutex_init" ||
+        symName == "_pthread_mutex_destroy" || symName == "_pthread_mutexattr_init" ||
+        symName == "_pthread_mutexattr_destroy" || symName == "_pthread_mutexattr_settype") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_sysctlbyname") {
+        const std::string key = readGuestCStr(mem, memSize, st.x[0], 128);
+        const uint64_t oldp = st.x[1];
+        const uint64_t oldlenp = st.x[2];
+        auto writeBytes = [&](const void* data, size_t len) -> int {
+            if (oldlenp != 0 && oldlenp + 8 <= memSize) {
+                uint64_t cap = 0;
+                std::memcpy(&cap, mem + oldlenp, 8);
+                const uint64_t outLen = static_cast<uint64_t>(len);
+                std::memcpy(mem + oldlenp, &outLen, 8);
+                if (oldp != 0) {
+                    if (cap < len || oldp + len > memSize) return -1;
+                    std::memcpy(mem + oldp, data, len);
+                }
+                return 0;
+            }
+            if (oldp != 0 && oldp + len <= memSize) {
+                std::memcpy(mem + oldp, data, len);
+                return 0;
+            }
+            return 0;
+        };
+        int rc = -1;
+        std::string sval;
+        if (key == "hw.machine") {
+            sval = "arm64";
+            rc = writeBytes(sval.c_str(), sval.size() + 1u);
+        } else if (key == "hw.model") {
+            sval = "LOKO2K-arm64";
+            rc = writeBytes(sval.c_str(), sval.size() + 1u);
+        } else if (key == "kern.ostype") {
+            sval = "Darwin";
+            rc = writeBytes(sval.c_str(), sval.size() + 1u);
+        } else if (key == "kern.osrelease") {
+            sval = formatHostUnameRelease();
+            rc = writeBytes(sval.c_str(), sval.size() + 1u);
+        } else if (key == "kern.hostname") {
+            sval = formatHostUnameNode();
+            rc = writeBytes(sval.c_str(), sval.size() + 1u);
+        } else if (key == "hw.ncpu" || key == "hw.physicalcpu" || key == "hw.logicalcpu" || key == "hw.activecpu") {
+            const int32_t cpus = static_cast<int32_t>(getRealCpuCount());
+            rc = writeBytes(&cpus, sizeof(cpus));
+        } else if (key == "hw.memsize") {
+            const uint64_t ram = getRealPhysMemory();
+            rc = writeBytes(&ram, sizeof(ram));
+        } else if (key == "hw.pagesize") {
+            const int32_t pg = static_cast<int32_t>(::sysconf(_SC_PAGESIZE));
+            rc = writeBytes(&pg, sizeof(pg));
+        }
+        logHle(ctx, "HLE _sysctlbyname(\"" + key + "\") -> " + std::to_string(rc));
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_getenv") {
+        const std::string key = readGuestCStr(mem, memSize, st.x[0], 128);
+        uint64_t ret = 0;
+        if (key == "HOME" || key == "CFFIXED_USER_HOME" || key == "TMPDIR") {
+            const std::string& p = ctx.runtime.appBundlePath();
+            if (!p.empty()) ret = allocGuestCStr(ctx, p);
+        }
+        logHle(ctx, "HLE _getenv(\"" + key + "\") -> " + (ret ? "sandbox_path" : "NULL"));
+        ctx.cpu.resumeFromShim(ret);
+        return true;
+    }
+    if (symName == "_access") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        int rc = -1;
+        if (isSafeBundlePath(ctx, p)) {
+            rc = ::access(p.c_str(), F_OK);
+        }
+        logHle(ctx, "HLE _access(\"" + p + "\") -> " + std::to_string(rc));
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_dispatch_once") {
+        const uint64_t predPtr = st.x[0];
+        const uint64_t blockPtr = st.x[1];
+        if (predPtr != 0 && predPtr + 8 <= memSize) {
+            int64_t predVal = 0;
+            std::memcpy(&predVal, mem + predPtr, 8);
+            if (predVal == -1) {
+                logHle(ctx, "HLE _dispatch_once() (already initialized)");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            const int64_t done = -1;
+            std::memcpy(mem + predPtr, &done, 8);
+            if (blockPtr != 0 && blockPtr + 24 <= memSize && ctx.callReturnStack.size() < 24) {
+                uint64_t invokeFn = 0;
+                std::memcpy(&invokeFn, mem + blockPtr + 16, 8);
+                if (invokeFn != 0 && (invokeFn & (1ULL << 63)) == 0 && invokeFn + 4 <= memSize) {
+                    ctx.callReturnStack.push_back(st.x[30]);
+                    std::ostringstream dn;
+                    dn << "HLE _dispatch_once() -> invoking real block @ 0x" << std::hex << invokeFn
+                       << std::dec << " (depth=" << ctx.callReturnStack.size() << ")";
+                    logHle(ctx, dn.str());
+                    ctx.cpu.enterMethod(invokeFn, blockPtr, 0, 0, 0);
+                    return true;
+                }
+            }
+            logHle(ctx, "HLE _dispatch_once() -> marked done (block non-guest/null)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+    if (symName == "_NSSelectorFromString") {
+        std::string s;
+        readObjcStrOrCFStr(ctx, st.x[0], s);
+        const uint64_t selPtr = allocGuestCStr(ctx, s);
+        logHle(ctx, "HLE _NSSelectorFromString(\"" + s + "\")");
+        ctx.cpu.resumeFromShim(selPtr);
+        return true;
+    }
+    if (symName == "_NSStringFromSelector") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
+        const uint64_t strH = ctx.runtime.createStringObject(s);
+        logHle(ctx, "HLE _NSStringFromSelector(\"" + s + "\")");
+        ctx.cpu.resumeFromShim(strH);
+        return true;
+    }
+    if (symName == "_NSLog") {
+        std::string fmt;
+        readObjcStrOrCFStr(ctx, st.x[0], fmt);
+        const std::string msg = formatObjcStringWithStackArgs(ctx, fmt);
+        logHle(ctx, "HLE _NSLog: \"" + msg + "\"");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_NSClassFromString") {
+        std::string name;
+        readObjcStrOrCFStr(ctx, st.x[0], name);
+        logHle(ctx, "HLE _NSClassFromString(\"" + name + "\") -> nil (not registered)");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_MTLCreateSystemDefaultDevice") {
+        logHle(ctx, "HLE _MTLCreateSystemDefaultDevice() -> nil (Metal AIR->SPIR-V backend not implemented yet)");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_CFRetain") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_CFRelease" || symName == "_CGColorSpaceRelease") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_CGColorSpaceCreateDeviceRGB") {
+        const uint64_t cs = ctx.runtime.createObjectInstance("CGColorSpace", 0);
+        logHle(ctx, "HLE _CGColorSpaceCreateDeviceRGB() -> handle");
+        ctx.cpu.resumeFromShim(cs);
+        return true;
+    }
+    if (symName == "_CFStringGetLength") {
+        std::string s;
+        readObjcStrOrCFStr(ctx, st.x[0], s);
+        ctx.cpu.resumeFromShim(s.size());
+        return true;
+    }
+    if (symName == "_CFStringGetCString") {
+        std::string s;
+        const bool ok = readObjcStrOrCFStr(ctx, st.x[0], s);
+        const uint64_t buf = st.x[1];
+        const uint64_t bufSz = st.x[2];
+        if (ok && buf != 0 && bufSz > s.size() && buf + bufSz <= memSize) {
+            std::memcpy(mem + buf, s.c_str(), s.size() + 1u);
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_exit" || symName == "_abort" || symName == "___stack_chk_fail") {
+        logHle(ctx, "HLE " + symName + "(code=" + std::to_string(static_cast<int64_t>(st.x[0])) + ") -> halted honestly");
+        outHalted = true;
+        return true;
+    }
+    return false;
+}
+
+bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string& sel) {
+    if (sel == "hash" || sel == "debugDescription" || sel == "isKindOfClass:" ||
+        sel == "isMemberOfClass:" || sel == "conformsToProtocol:") {
+        return true;
+    }
+    if (clsName == "NSProcessInfo") {
+        return sel == "operatingSystemVersion" || sel == "isOperatingSystemAtLeastVersion:" ||
+            sel == "operatingSystemVersionString" || sel == "processorCount" ||
+            sel == "activeProcessorCount" || sel == "physicalMemory" ||
+            sel == "systemUptime" || sel == "thermalState" ||
+            sel == "isLowPowerModeEnabled" || sel == "isiOSAppOnMac" ||
+            sel == "isMacCatalystApp" || sel == "hostName" ||
+            sel == "processName" || sel == "processIdentifier" ||
+            sel == "arguments" || sel == "environment";
+    }
+    if (clsName == "UIDevice") {
+        return sel == "systemName" || sel == "systemVersion" || sel == "model" ||
+            sel == "localizedModel" || sel == "name" || sel == "userInterfaceIdiom" ||
+            sel == "orientation" || sel == "isMultitaskingSupported" ||
+            sel == "isBatteryMonitoringEnabled" || sel == "setBatteryMonitoringEnabled:" ||
+            sel == "batteryLevel" || sel == "identifierForVendor" ||
+            sel == "beginGeneratingDeviceOrientationNotifications" ||
+            sel == "endGeneratingDeviceOrientationNotifications";
+    }
+    if (clsName == "NSBundle") {
+        return sel == "bundlePath" || sel == "resourcePath" || sel == "executablePath" ||
+            sel == "bundleIdentifier" || sel == "bundleURL" || sel == "resourceURL" ||
+            sel == "infoDictionary" || sel == "localizedInfoDictionary" ||
+            sel == "objectForInfoDictionaryKey:" || sel == "pathForResource:ofType:" ||
+            sel == "pathForResource:ofType:inDirectory:" || sel == "URLForResource:withExtension:";
+    }
+    if (clsName == "NSURL") {
+        return sel == "path" || sel == "absoluteString" || sel == "relativePath" ||
+            sel == "lastPathComponent" || sel == "fileSystemRepresentation" || sel == "isFileURL";
+    }
+    if (clsName == "NSFileManager") {
+        return sel == "fileExistsAtPath:" || sel == "fileExistsAtPath:isDirectory:";
+    }
+    if (clsName == "NSUserDefaults") {
+        return sel == "objectForKey:" || sel == "stringForKey:" || sel == "integerForKey:" ||
+            sel == "boolForKey:" || sel == "floatForKey:" || sel == "doubleForKey:" ||
+            sel == "setObject:forKey:" || sel == "setInteger:forKey:" || sel == "setBool:forKey:" ||
+            sel == "setFloat:forKey:" || sel == "setDouble:forKey:" || sel == "removeObjectForKey:" ||
+            sel == "synchronize";
+    }
+    if (clsName == "NSNotificationCenter") {
+        return sel == "addObserver:selector:name:object:" ||
+            sel == "addObserverForName:object:queue:usingBlock:" ||
+            sel == "removeObserver:" || sel == "removeObserver:name:object:" ||
+            sel == "postNotificationName:object:" || sel == "postNotificationName:object:userInfo:" ||
+            sel == "postNotification:";
+    }
+    if (clsName == "NSArray" || clsName == "NSMutableArray") {
+        return sel == "count" || sel == "objectAtIndex:" || sel == "objectAtIndexedSubscript:" ||
+            sel == "firstObject" || sel == "lastObject" || sel == "containsObject:" ||
+            sel == "addObject:" || sel == "removeAllObjects";
+    }
+    if (clsName == "NSDictionary" || clsName == "NSMutableDictionary") {
+        return sel == "count" || sel == "objectForKey:" || sel == "objectForKeyedSubscript:" ||
+            sel == "setObject:forKey:" || sel == "removeObjectForKey:" ||
+            sel == "allKeys" || sel == "allValues";
+    }
+    if (clsName == "NSNumber") {
+        return sel == "boolValue" || sel == "intValue" || sel == "integerValue" ||
+            sel == "unsignedIntegerValue" || sel == "longLongValue" || sel == "floatValue" ||
+            sel == "doubleValue";
+    }
+    if (clsName == "NSLocale") {
+        return sel == "localeIdentifier" || sel == "languageCode" || sel == "countryCode" ||
+            sel == "objectForKey:";
+    }
+    if (clsName == "UIScreen") {
+        return sel == "applicationFrame" || sel == "preferredMode" || sel == "currentMode" ||
+            sel == "maximumFramesPerSecond" || sel == "brightness" || sel == "overscanCompensation" ||
+            sel == "coordinateSpace" || sel == "fixedCoordinateSpace";
+    }
+    if (clsName == "UIScreenMode") {
+        return sel == "size" || sel == "pixelAspectRatio";
+    }
+    if (clsName == "UIApplication") {
+        return sel == "keyWindow" || sel == "windows" || sel == "delegate" ||
+            sel == "applicationState" || sel == "statusBarOrientation" ||
+            sel == "isStatusBarHidden" || sel == "isIdleTimerDisabled" ||
+            sel == "setIdleTimerDisabled:" || sel == "userInterfaceLayoutDirection" ||
+            sel == "canOpenURL:";
+    }
+    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
+        return sel == "layer" || sel == "window" || sel == "superview" || sel == "subviews" ||
+            sel == "center" || sel == "safeAreaInsets" || sel == "layoutMargins" ||
+            sel == "alpha" || sel == "isHidden" || sel == "tag" || sel == "contentMode" ||
+            sel == "setContentMode:" || sel == "isMultipleTouchEnabled" ||
+            sel == "isUserInteractionEnabled" || sel == "layoutIfNeeded" ||
+            sel == "layoutSubviews" || sel == "setNeedsUpdateConstraints" ||
+            sel == "bringSubviewToFront:" || sel == "sendSubviewToBack:" ||
+            sel == "removeFromSuperview";
+    }
+    if (clsName == "CALayer" || clsName == "CAEAGLLayer" || clsName == "CAMetalLayer") {
+        return sel == "setContentsScale:" || sel == "contentsScale" ||
+            sel == "setOpaque:" || sel == "isOpaque" ||
+            sel == "setFrame:" || sel == "frame" || sel == "setBounds:" || sel == "bounds" ||
+            sel == "setDrawableProperties:" || sel == "drawableProperties" ||
+            sel == "setPixelFormat:" || sel == "pixelFormat" ||
+            sel == "setFramebufferOnly:" || sel == "framebufferOnly" ||
+            sel == "setDrawableSize:" || sel == "drawableSize" ||
+            sel == "setDevice:" || sel == "device" ||
+            sel == "setColorspace:" || sel == "setPresentsWithTransaction:" ||
+            sel == "setAllowsNextDrawableTimeout:";
+    }
+    return false;
+}
+
+bool isExtendedHleClassSelector(const std::string& clsName, const std::string& sel) {
+    if (clsName == "NSProcessInfo") return sel == "processInfo";
+    if (clsName == "UIDevice") return sel == "currentDevice";
+    if (clsName == "NSBundle") return sel == "mainBundle";
+    if (clsName == "NSFileManager") return sel == "defaultManager";
+    if (clsName == "NSUserDefaults") return sel == "standardUserDefaults";
+    if (clsName == "NSNotificationCenter") return sel == "defaultCenter";
+    if (clsName == "UIApplication") return sel == "sharedApplication";
+    if (clsName == "NSLocale") {
+        return sel == "currentLocale" || sel == "autoupdatingCurrentLocale" || sel == "preferredLanguages";
+    }
+    if (clsName == "NSURL") {
+        return sel == "fileURLWithPath:" || sel == "fileURLWithPath:isDirectory:" || sel == "URLWithString:";
+    }
+    if (clsName == "NSArray" || clsName == "NSMutableArray") {
+        return sel == "array" || sel == "arrayWithObject:" || sel == "arrayWithObjects:count:";
+    }
+    if (clsName == "NSDictionary" || clsName == "NSMutableDictionary") {
+        return sel == "dictionary" || sel == "dictionaryWithObject:forKey:" || sel == "dictionaryWithObjects:forKeys:count:";
+    }
+    if (clsName == "NSNumber") {
+        return sel == "numberWithBool:" || sel == "numberWithInt:" || sel == "numberWithInteger:" ||
+            sel == "numberWithUnsignedInteger:" || sel == "numberWithLongLong:" ||
+            sel == "numberWithUnsignedLongLong:" || sel == "numberWithFloat:" || sel == "numberWithDouble:";
+    }
+    if (clsName == "NSString") return sel == "stringWithFormat:";
+    if (clsName == "UIView" || clsName == "VCBoot_GlView") return sel == "layerClass";
+    return false;
+}
+
+bool tryHandleExtendedObjcMsgSend(
+    HleDispatchContext& ctx,
+    uint64_t rx,
+    const std::string& rxDesc,
+    const std::string& rxBindCls,
+    const std::string& instCls,
+    const std::string& selStr
+) {
+    auto& st = ctx.cpu.state();
+    uint8_t* mem = ctx.cpu.memoryBase();
+    const size_t memSize = ctx.cpu.memorySize();
+
+    // 1. Class methods
+    if (!rxBindCls.empty()) {
+        if (rxBindCls == "NSProcessInfo" && selStr == "processInfo") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSProcessInfo");
+            logHle(ctx, "HLE [NSProcessInfo processInfo] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "UIDevice" && selStr == "currentDevice") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("UIDevice");
+            logHle(ctx, "HLE [UIDevice currentDevice] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSBundle" && selStr == "mainBundle") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSBundle");
+            logHle(ctx, "HLE [NSBundle mainBundle] -> singleton (" + ctx.runtime.appBundleDirName() + ")");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSFileManager" && selStr == "defaultManager") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSFileManager");
+            logHle(ctx, "HLE [NSFileManager defaultManager] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSUserDefaults" && selStr == "standardUserDefaults") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSUserDefaults");
+            logHle(ctx, "HLE [NSUserDefaults standardUserDefaults] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSNotificationCenter" && selStr == "defaultCenter") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSNotificationCenter");
+            logHle(ctx, "HLE [NSNotificationCenter defaultCenter] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "UIApplication" && selStr == "sharedApplication") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("UIApplication");
+            logHle(ctx, "HLE [UIApplication sharedApplication] -> singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSLocale") {
+            if (selStr == "currentLocale" || selStr == "autoupdatingCurrentLocale") {
+                const uint64_t h = ctx.runtime.getOrCreateSingleton("NSLocale");
+                logHle(ctx, "HLE [NSLocale " + selStr + "] -> en_US");
+                ctx.cpu.resumeFromShim(h);
+                return true;
+            }
+            if (selStr == "preferredLanguages") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en-US"));
+                logHle(ctx, "HLE [NSLocale preferredLanguages] -> [\"en-US\"]");
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSURL" &&
+            (selStr == "fileURLWithPath:" || selStr == "fileURLWithPath:isDirectory:" || selStr == "URLWithString:")) {
+            std::string path;
+            readObjcStrOrCFStr(ctx, st.x[2], path);
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", path);
+            ctx.runtime.setObjProp(u, "isFileURL", selStr == "URLWithString:" ? 0 : 1);
+            logHle(ctx, "HLE [NSURL " + selStr + " \"" + path + "\"]");
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (rxBindCls == "NSArray" || rxBindCls == "NSMutableArray") {
+            if (selStr == "array") {
+                const uint64_t a = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                ctx.cpu.resumeFromShim(a);
+                return true;
+            }
+            if (selStr == "arrayWithObject:") {
+                const uint64_t a = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                if (st.x[2] != 0) ctx.runtime.arrayAppend(a, st.x[2]);
+                ctx.cpu.resumeFromShim(a);
+                return true;
+            }
+            if (selStr == "arrayWithObjects:count:") {
+                const uint64_t a = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                const uint64_t ptr = st.x[2];
+                const uint64_t cnt = std::min<uint64_t>(st.x[3], 64ULL);
+                if (ptr != 0 && ptr + cnt * 8ULL <= memSize) {
+                    for (uint64_t i = 0; i < cnt; ++i) {
+                        uint64_t item = 0;
+                        std::memcpy(&item, mem + ptr + i * 8ULL, 8);
+                        ctx.runtime.arrayAppend(a, item);
+                    }
+                }
+                ctx.cpu.resumeFromShim(a);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSDictionary" || rxBindCls == "NSMutableDictionary") {
+            if (selStr == "dictionary") {
+                const uint64_t d = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                ctx.cpu.resumeFromShim(d);
+                return true;
+            }
+            if (selStr == "dictionaryWithObject:forKey:") {
+                const uint64_t d = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                std::string k;
+                if (readObjcStrOrCFStr(ctx, st.x[3], k)) {
+                    ctx.runtime.dictSet(d, k, st.x[2]);
+                }
+                ctx.cpu.resumeFromShim(d);
+                return true;
+            }
+            if (selStr == "dictionaryWithObjects:forKeys:count:") {
+                const uint64_t d = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                const uint64_t objs = st.x[2];
+                const uint64_t keys = st.x[3];
+                const uint64_t cnt = std::min<uint64_t>(st.x[4], 64ULL);
+                if (objs != 0 && keys != 0 && objs + cnt * 8ULL <= memSize && keys + cnt * 8ULL <= memSize) {
+                    for (uint64_t i = 0; i < cnt; ++i) {
+                        uint64_t ov = 0, kv = 0;
+                        std::memcpy(&ov, mem + objs + i * 8ULL, 8);
+                        std::memcpy(&kv, mem + keys + i * 8ULL, 8);
+                        std::string k;
+                        if (readObjcStrOrCFStr(ctx, kv, k)) ctx.runtime.dictSet(d, k, ov);
+                    }
+                }
+                ctx.cpu.resumeFromShim(d);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSNumber") {
+            if (selStr == "numberWithBool:" || selStr == "numberWithInt:" || selStr == "numberWithInteger:" ||
+                selStr == "numberWithUnsignedInteger:" || selStr == "numberWithLongLong:" ||
+                selStr == "numberWithUnsignedLongLong:") {
+                const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+                const uint64_t raw = (selStr == "numberWithBool:") ? (st.x[2] & 0xFFULL) : st.x[2];
+                ctx.runtime.setObjProp(n, "ival", raw);
+                ctx.runtime.setObjDoubleProp(n, "dval", static_cast<double>(static_cast<int64_t>(raw)));
+                ctx.cpu.resumeFromShim(n);
+                return true;
+            }
+            if (selStr == "numberWithDouble:" || selStr == "numberWithFloat:") {
+                const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+                double dv = ctx.cpu.getDoubleReg(0);
+                if (selStr == "numberWithFloat:") {
+                    uint32_t fbits = static_cast<uint32_t>(st.v[0].lo & 0xFFFFFFFFULL);
+                    float fv = 0.0f;
+                    std::memcpy(&fv, &fbits, 4);
+                    dv = static_cast<double>(fv);
+                }
+                ctx.runtime.setObjDoubleProp(n, "dval", dv);
+                ctx.runtime.setObjProp(n, "ival", static_cast<uint64_t>(static_cast<int64_t>(dv)));
+                ctx.cpu.resumeFromShim(n);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSString" && selStr == "stringWithFormat:") {
+            std::string fmt;
+            readObjcStrOrCFStr(ctx, st.x[2], fmt);
+            const std::string formatted = formatObjcStringWithStackArgs(ctx, fmt);
+            const uint64_t h = ctx.runtime.createStringObject(formatted);
+            logHle(ctx, "HLE [NSString stringWithFormat:] -> \"" + formatted + "\"");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+    }
+
+    // 2. Instance methods
+    if (instCls.empty()) return false;
+
+    if (selStr == "hash") {
+        ctx.cpu.resumeFromShim(rx);
+        return true;
+    }
+    if (selStr == "debugDescription") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("<" + instCls + ">"));
+        return true;
+    }
+    if (selStr == "conformsToProtocol:") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (instCls == "NSProcessInfo") {
+        constexpr int64_t kMaj = 17, kMin = 0, kPat = 0;
+        if (selStr == "operatingSystemVersion") {
+            // ARM64 AAPCS64 indirect return for 24-byte struct via X8
+            if (st.x[8] != 0 && st.x[8] + 24 <= memSize) {
+                std::memcpy(mem + st.x[8], &kMaj, 8);
+                std::memcpy(mem + st.x[8] + 8, &kMin, 8);
+                std::memcpy(mem + st.x[8] + 16, &kPat, 8);
+            }
+            logHle(ctx, "HLE [NSProcessInfo operatingSystemVersion] -> 17.0.0");
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(kMaj));
+            return true;
+        }
+        if (selStr == "isOperatingSystemAtLeastVersion:") {
+            int64_t reqMaj = 0, reqMin = 0, reqPat = 0;
+            if (st.x[2] >= 0x1000 && st.x[2] + 24 <= memSize) {
+                std::memcpy(&reqMaj, mem + st.x[2], 8);
+                std::memcpy(&reqMin, mem + st.x[2] + 8, 8);
+                std::memcpy(&reqPat, mem + st.x[2] + 16, 8);
+            } else {
+                reqMaj = static_cast<int64_t>(st.x[2]);
+                reqMin = static_cast<int64_t>(st.x[3]);
+                reqPat = static_cast<int64_t>(st.x[4]);
+            }
+            const bool ok = (kMaj > reqMaj) ||
+                (kMaj == reqMaj && kMin > reqMin) ||
+                (kMaj == reqMaj && kMin == reqMin && kPat >= reqPat);
+            std::ostringstream sn;
+            sn << "HLE [NSProcessInfo isOperatingSystemAtLeastVersion:" << reqMaj << "." << reqMin << "." << reqPat
+               << "] -> " << (ok ? "YES" : "NO");
+            logHle(ctx, sn.str());
+            ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "operatingSystemVersionString") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("LOKO2K iOS-ABI 17.0 (Android)"));
+            return true;
+        }
+        if (selStr == "processorCount" || selStr == "activeProcessorCount") {
+            const int64_t cpus = getRealCpuCount();
+            logHle(ctx, "HLE [NSProcessInfo " + selStr + "] -> " + std::to_string(cpus));
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(cpus));
+            return true;
+        }
+        if (selStr == "physicalMemory") {
+            const uint64_t ram = getRealPhysMemory();
+            logHle(ctx, "HLE [NSProcessInfo physicalMemory] -> " + std::to_string(ram / (1024 * 1024)) + " MB");
+            ctx.cpu.resumeFromShim(ram);
+            return true;
+        }
+        if (selStr == "systemUptime") {
+            setDoubleRet(ctx, getRealUptimeSeconds());
+            return true;
+        }
+        if (selStr == "thermalState" || selStr == "isLowPowerModeEnabled" ||
+            selStr == "isiOSAppOnMac" || selStr == "isMacCatalystApp") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "hostName") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(formatHostUnameNode()));
+            return true;
+        }
+        if (selStr == "processName") {
+            const std::string& p = ctx.runtime.appExecutablePath();
+            const size_t sl = p.find_last_of('/');
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sl != std::string::npos ? p.substr(sl + 1) : p));
+            return true;
+        }
+        if (selStr == "processIdentifier") {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(::getpid()));
+            return true;
+        }
+        if (selStr == "arguments") {
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject(ctx.runtime.appExecutablePath()));
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "environment") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSDictionary", 0));
+            return true;
+        }
+    }
+
+    if (instCls == "UIDevice") {
+        if (selStr == "systemName") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("iOS")); return true; }
+        if (selStr == "systemVersion") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("17.0")); return true; }
+        if (selStr == "model" || selStr == "localizedModel") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("iPhone")); return true; }
+        if (selStr == "name") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(formatHostUnameNode())); return true; }
+        if (selStr == "userInterfaceIdiom") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "orientation") { ctx.cpu.resumeFromShim(3); return true; } // LandscapeLeft
+        if (selStr == "isMultitaskingSupported") { ctx.cpu.resumeFromShim(1); return true; }
+        if (selStr == "setBatteryMonitoringEnabled:") {
+            ctx.runtime.setObjProp(rx, "batMon", st.x[2] & 1ULL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "isBatteryMonitoringEnabled") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "batMon", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "batteryLevel") {
+            setFloatRet(ctx, -1.0f); // Unknown (honest)
+            return true;
+        }
+        if (selStr == "identifierForVendor") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSUUID", 0));
+            return true;
+        }
+        if (selStr == "beginGeneratingDeviceOrientationNotifications" ||
+            selStr == "endGeneratingDeviceOrientationNotifications") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "NSBundle") {
+        if (selStr == "bundlePath" || selStr == "resourcePath") {
+            logHle(ctx, "HLE [NSBundle " + selStr + "] -> \"" + ctx.runtime.appBundlePath() + "\"");
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ctx.runtime.appBundlePath()));
+            return true;
+        }
+        if (selStr == "executablePath") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ctx.runtime.appExecutablePath()));
+            return true;
+        }
+        if (selStr == "bundleIdentifier") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ctx.runtime.appBundleDirName()));
+            return true;
+        }
+        if (selStr == "bundleURL" || selStr == "resourceURL") {
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", ctx.runtime.appBundlePath());
+            ctx.runtime.setObjProp(u, "isFileURL", 1);
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (selStr == "infoDictionary" || selStr == "localizedInfoDictionary") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSDictionary_InfoPlist"));
+            return true;
+        }
+        if (selStr == "objectForInfoDictionaryKey:") {
+            std::string k;
+            readObjcStrOrCFStr(ctx, st.x[2], k);
+            logHle(ctx, "HLE [NSBundle objectForInfoDictionaryKey:\"" + k + "\"] -> nil");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "pathForResource:ofType:" || selStr == "pathForResource:ofType:inDirectory:" ||
+            selStr == "URLForResource:withExtension:") {
+            std::string name, ext, sub;
+            readObjcStrOrCFStr(ctx, st.x[2], name);
+            readObjcStrOrCFStr(ctx, st.x[3], ext);
+            if (selStr == "pathForResource:ofType:inDirectory:") {
+                readObjcStrOrCFStr(ctx, st.x[4], sub);
+            }
+            std::string full = ctx.runtime.appBundlePath();
+            if (!sub.empty()) full += "/" + sub;
+            full += "/" + name;
+            if (!ext.empty()) full += "." + ext;
+            const bool exists = isSafeBundlePath(ctx, full) && (::access(full.c_str(), F_OK) == 0);
+            logHle(ctx, "HLE [NSBundle " + selStr + " \"" + name + "." + ext + "\"] -> " + (exists ? "FOUND" : "nil"));
+            if (!exists) {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "URLForResource:withExtension:") {
+                const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+                ctx.runtime.setObjStrProp(u, "path", full);
+                ctx.runtime.setObjProp(u, "isFileURL", 1);
+                ctx.cpu.resumeFromShim(u);
+                return true;
+            }
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(full));
+            return true;
+        }
+    }
+
+    if (instCls == "NSURL") {
+        std::string p;
+        ctx.runtime.getObjStrProp(rx, "path", p);
+        if (selStr == "path" || selStr == "relativePath" || selStr == "absoluteString") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(selStr == "absoluteString" ? ("file://" + p) : p));
+            return true;
+        }
+        if (selStr == "lastPathComponent") {
+            const size_t sl = p.find_last_of('/');
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sl != std::string::npos ? p.substr(sl + 1) : p));
+            return true;
+        }
+        if (selStr == "fileSystemRepresentation") {
+            ctx.cpu.resumeFromShim(allocGuestCStr(ctx, p));
+            return true;
+        }
+        if (selStr == "isFileURL") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "isFileURL", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+    }
+
+    if (instCls == "NSFileManager") {
+        if (selStr == "fileExistsAtPath:" || selStr == "fileExistsAtPath:isDirectory:") {
+            std::string p;
+            readObjcStrOrCFStr(ctx, st.x[2], p);
+            bool exists = false;
+            uint8_t isDir = 0;
+            if (isSafeBundlePath(ctx, p)) {
+                struct stat sb{};
+                if (::stat(p.c_str(), &sb) == 0) {
+                    exists = true;
+                    isDir = S_ISDIR(sb.st_mode) ? 1 : 0;
+                }
+            }
+            if (selStr == "fileExistsAtPath:isDirectory:" && st.x[3] != 0 && st.x[3] + 1 <= memSize) {
+                mem[st.x[3]] = isDir;
+            }
+            logHle(ctx, "HLE [NSFileManager " + selStr + " \"" + p + "\"] -> " + (exists ? "YES" : "NO"));
+            ctx.cpu.resumeFromShim(exists ? 1ULL : 0ULL);
+            return true;
+        }
+    }
+
+    if (instCls == "NSUserDefaults") {
+        std::string key;
+        readObjcStrOrCFStr(ctx, st.x[selStr.rfind("set", 0) == 0 ? 3 : 2], key);
+        if (selStr == "setObject:forKey:" || selStr == "setInteger:forKey:" || selStr == "setBool:forKey:") {
+            ctx.runtime.setObjProp(rx, "k:" + key, selStr == "setBool:forKey:" ? (st.x[2] & 1ULL) : st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFloat:forKey:" || selStr == "setDouble:forKey:") {
+            ctx.runtime.setObjDoubleProp(rx, "d:" + key, ctx.cpu.getDoubleReg(0));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "objectForKey:" || selStr == "stringForKey:" || selStr == "integerForKey:" || selStr == "boolForKey:") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "k:" + key, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "floatForKey:" || selStr == "doubleForKey:") {
+            double dv = 0.0;
+            ctx.runtime.getObjDoubleProp(rx, "d:" + key, dv);
+            setDoubleRet(ctx, dv);
+            return true;
+        }
+        if (selStr == "removeObjectForKey:") {
+            ctx.runtime.setObjProp(rx, "k:" + key, 0);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "synchronize") {
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+    }
+
+    if (instCls == "NSNotificationCenter") {
+        if (selStr == "addObserverForName:object:queue:usingBlock:") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSObject", 0));
+            return true;
+        }
+        logHle(ctx, "HLE [NSNotificationCenter " + selStr + "] (tracked)");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "NSArray" || instCls == "NSMutableArray") {
+        const auto* items = ctx.runtime.arrayItems(rx);
+        if (selStr == "count") { ctx.cpu.resumeFromShim(items ? items->size() : 0); return true; }
+        if (selStr == "objectAtIndex:" || selStr == "objectAtIndexedSubscript:") {
+            const size_t idx = static_cast<size_t>(st.x[2]);
+            ctx.cpu.resumeFromShim((items && idx < items->size()) ? (*items)[idx] : 0);
+            return true;
+        }
+        if (selStr == "firstObject") { ctx.cpu.resumeFromShim((items && !items->empty()) ? items->front() : 0); return true; }
+        if (selStr == "lastObject") { ctx.cpu.resumeFromShim((items && !items->empty()) ? items->back() : 0); return true; }
+        if (selStr == "containsObject:") {
+            const bool found = items && std::find(items->begin(), items->end(), st.x[2]) != items->end();
+            ctx.cpu.resumeFromShim(found ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "addObject:") {
+            if (st.x[2] != 0) ctx.runtime.arrayAppend(rx, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "removeAllObjects") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "NSDictionary" || instCls == "NSMutableDictionary") {
+        const auto* map = ctx.runtime.dictItems(rx);
+        if (selStr == "count") { ctx.cpu.resumeFromShim(map ? map->size() : 0); return true; }
+        if (selStr == "objectForKey:" || selStr == "objectForKeyedSubscript:") {
+            std::string k;
+            uint64_t val = 0;
+            if (readObjcStrOrCFStr(ctx, st.x[2], k)) ctx.runtime.dictGet(rx, k, val);
+            ctx.cpu.resumeFromShim(val);
+            return true;
+        }
+        if (selStr == "setObject:forKey:") {
+            std::string k;
+            if (readObjcStrOrCFStr(ctx, st.x[3], k)) ctx.runtime.dictSet(rx, k, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "removeObjectForKey:") {
+            std::string k;
+            if (readObjcStrOrCFStr(ctx, st.x[2], k)) ctx.runtime.dictRemove(rx, k);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "allKeys" || selStr == "allValues") {
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            if (map) {
+                for (const auto& kv : *map) {
+                    ctx.runtime.arrayAppend(arr, selStr == "allKeys" ? ctx.runtime.createStringObject(kv.first) : kv.second);
+                }
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+    }
+
+    if (instCls == "NSNumber") {
+        uint64_t iv = 0;
+        double dv = 0.0;
+        ctx.runtime.getObjProp(rx, "ival", iv);
+        ctx.runtime.getObjDoubleProp(rx, "dval", dv);
+        if (selStr == "boolValue") { ctx.cpu.resumeFromShim(iv != 0 || dv != 0.0 ? 1ULL : 0ULL); return true; }
+        if (selStr == "intValue" || selStr == "integerValue" || selStr == "unsignedIntegerValue" || selStr == "longLongValue") {
+            ctx.cpu.resumeFromShim(iv);
+            return true;
+        }
+        if (selStr == "doubleValue") { setDoubleRet(ctx, dv); return true; }
+        if (selStr == "floatValue") { setFloatRet(ctx, static_cast<float>(dv)); return true; }
+    }
+
+    if (instCls == "NSLocale") {
+        if (selStr == "localeIdentifier") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en_US")); return true; }
+        if (selStr == "languageCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en")); return true; }
+        if (selStr == "countryCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("US")); return true; }
+        if (selStr == "objectForKey:") { ctx.cpu.resumeFromShim(0); return true; }
+    }
+
+    if (instCls == "UIScreen") {
+        if (selStr == "applicationFrame") {
+            setRectRet(ctx, 0.0, 0.0, ctx.runtime.displayWidthPt(), ctx.runtime.displayHeightPt());
+            return true;
+        }
+        if (selStr == "preferredMode" || selStr == "currentMode") {
+            const uint64_t m = ctx.runtime.getOrCreateSingleton("UIScreenMode");
+            ctx.cpu.resumeFromShim(m);
+            return true;
+        }
+        if (selStr == "maximumFramesPerSecond") { ctx.cpu.resumeFromShim(60); return true; }
+        if (selStr == "brightness") { setDoubleRet(ctx, 1.0); return true; }
+        if (selStr == "overscanCompensation") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "coordinateSpace" || selStr == "fixedCoordinateSpace") { ctx.cpu.resumeFromShim(rx); return true; }
+    }
+
+    if (instCls == "UIScreenMode") {
+        if (selStr == "size") {
+            const double w = ctx.runtime.displayWidthPt() * ctx.runtime.displayScale();
+            const double h = ctx.runtime.displayHeightPt() * ctx.runtime.displayScale();
+            ctx.cpu.resumeFromShim(0);
+            ctx.cpu.setDoubleReg(0, w);
+            ctx.cpu.setDoubleReg(1, h);
+            return true;
+        }
+        if (selStr == "pixelAspectRatio") { setDoubleRet(ctx, 1.0); return true; }
+    }
+
+    if (instCls == "UIApplication") {
+        if (selStr == "windows") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        if (selStr == "applicationState" || selStr == "userInterfaceLayoutDirection" || selStr == "canOpenURL:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "statusBarOrientation") { ctx.cpu.resumeFromShim(3); return true; }
+        if (selStr == "isStatusBarHidden") { ctx.cpu.resumeFromShim(1); return true; }
+        if (selStr == "setIdleTimerDisabled:") {
+            ctx.runtime.setObjProp(rx, "idleDisabled", st.x[2] & 1ULL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "isIdleTimerDisabled") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "idleDisabled", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "keyWindow" || selStr == "delegate") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") {
+        if (selStr == "layer") {
+            const uint64_t lh = ctx.runtime.getOrCreateViewLayer(rx, "CALayer");
+            logHle(ctx, "HLE [" + rxDesc + " layer] -> Instance(CALayer)");
+            ctx.cpu.resumeFromShim(lh);
+            return true;
+        }
+        if (selStr == "subviews") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0)); return true; }
+        if (selStr == "window" || selStr == "superview") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "center") {
+            double x = 0, y = 0, w = 0, h = 0;
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            ctx.cpu.resumeFromShim(0);
+            ctx.cpu.setDoubleReg(0, x + w * 0.5);
+            ctx.cpu.setDoubleReg(1, y + h * 0.5);
+            return true;
+        }
+        if (selStr == "safeAreaInsets" || selStr == "layoutMargins") {
+            setRectRet(ctx, 0.0, 0.0, 0.0, 0.0);
+            return true;
+        }
+        if (selStr == "alpha") { setDoubleRet(ctx, 1.0); return true; }
+        if (selStr == "isHidden") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "isMultipleTouchEnabled" || selStr == "isUserInteractionEnabled") { ctx.cpu.resumeFromShim(1); return true; }
+        if (selStr == "tag" || selStr == "contentMode") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "setContentMode:") {
+            ctx.runtime.setObjProp(rx, "contentMode", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "layoutIfNeeded" || selStr == "layoutSubviews" || selStr == "setNeedsUpdateConstraints" ||
+            selStr == "bringSubviewToFront:" || selStr == "sendSubviewToBack:" || selStr == "removeFromSuperview") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "CALayer" || instCls == "CAEAGLLayer" || instCls == "CAMetalLayer") {
+        if (selStr == "setContentsScale:") {
+            ctx.runtime.setObjDoubleProp(rx, "contentsScale", ctx.cpu.getDoubleReg(0));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "contentsScale") {
+            double sc = ctx.runtime.displayScale();
+            ctx.runtime.getObjDoubleProp(rx, "contentsScale", sc);
+            setDoubleRet(ctx, sc);
+            return true;
+        }
+        if (selStr == "setOpaque:") { ctx.runtime.setViewOpaque(rx, (st.x[2] & 1ULL) != 0); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "isOpaque") { ctx.cpu.resumeFromShim(ctx.runtime.isViewOpaque(rx) ? 1ULL : 0ULL); return true; }
+        if (selStr == "setFrame:") {
+            ctx.runtime.setWindowFrame(rx, ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1), ctx.cpu.getDoubleReg(2), ctx.cpu.getDoubleReg(3));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "frame" || selStr == "bounds") {
+            double x = 0, y = 0, w = ctx.runtime.displayWidthPt(), h = ctx.runtime.displayHeightPt();
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            setRectRet(ctx, selStr == "bounds" ? 0.0 : x, selStr == "bounds" ? 0.0 : y, w, h);
+            return true;
+        }
+        if (selStr == "setDrawableProperties:") { ctx.runtime.setObjProp(rx, "drawProps", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "drawableProperties") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "drawProps", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setPixelFormat:") { ctx.runtime.setObjProp(rx, "pixFmt", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "pixelFormat") { uint64_t v = 80; ctx.runtime.getObjProp(rx, "pixFmt", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setFramebufferOnly:") { ctx.runtime.setObjProp(rx, "fbOnly", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "framebufferOnly") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "fbOnly", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setDrawableSize:") {
+            ctx.runtime.setObjDoubleProp(rx, "dw", ctx.cpu.getDoubleReg(0));
+            ctx.runtime.setObjDoubleProp(rx, "dh", ctx.cpu.getDoubleReg(1));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "drawableSize") {
+            double dw = ctx.runtime.displayWidthPt() * ctx.runtime.displayScale();
+            double dh = ctx.runtime.displayHeightPt() * ctx.runtime.displayScale();
+            ctx.runtime.getObjDoubleProp(rx, "dw", dw);
+            ctx.runtime.getObjDoubleProp(rx, "dh", dh);
+            ctx.cpu.resumeFromShim(0);
+            ctx.cpu.setDoubleReg(0, dw);
+            ctx.cpu.setDoubleReg(1, dh);
+            return true;
+        }
+        if (selStr == "device") {
+            logHle(ctx, "HLE [" + rxDesc + " device] -> nil (Metal device backend not implemented)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setDevice:" || selStr == "setColorspace:" ||
+            selStr == "setPresentsWithTransaction:" || selStr == "setAllowsNextDrawableTimeout:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+} // namespace loko2k

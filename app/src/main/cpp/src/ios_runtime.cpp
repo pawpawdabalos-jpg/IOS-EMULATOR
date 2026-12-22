@@ -45,6 +45,13 @@ void IosRuntime::resetShimState() {
     windows_.clear();
     mainScreenHandle_ = 0;
     nextObjectHandle_ = 0x1F800000ULL;
+    singletons_.clear();
+    viewLayers_.clear();
+    objProps_.clear();
+    objDoubleProps_.clear();
+    objStrProps_.clear();
+    arrayStore_.clear();
+    dictStore_.clear();
 }
 
 uint64_t IosRuntime::createStringObject(const std::string& value) {
@@ -149,6 +156,108 @@ void IosRuntime::setViewOpaque(uint64_t viewHandle, bool opaque) {
 bool IosRuntime::isViewOpaque(uint64_t viewHandle) const {
     auto it = windows_.find(viewHandle);
     return (it == windows_.end()) ? true : it->second.opaque;
+}
+
+void IosRuntime::setAppBundlePaths(const std::string& executablePath) {
+    appExecutablePath_ = executablePath;
+    const size_t slash = executablePath.find_last_of('/');
+    if (slash != std::string::npos && slash > 0) {
+        appBundlePath_ = executablePath.substr(0, slash);
+        const size_t parentSlash = appBundlePath_.find_last_of('/');
+        appBundleDirName_ = (parentSlash != std::string::npos)
+            ? appBundlePath_.substr(parentSlash + 1)
+            : appBundlePath_;
+    } else {
+        appBundlePath_.clear();
+        appBundleDirName_.clear();
+    }
+}
+
+uint64_t IosRuntime::getOrCreateSingleton(const std::string& className) {
+    auto it = singletons_.find(className);
+    if (it != singletons_.end()) return it->second;
+    const uint64_t handle = createObjectInstance(className, 0);
+    singletons_[className] = handle;
+    return handle;
+}
+
+uint64_t IosRuntime::getOrCreateViewLayer(uint64_t viewHandle, const std::string& layerClassName) {
+    auto it = viewLayers_.find(viewHandle);
+    if (it != viewLayers_.end()) return it->second;
+    const uint64_t layerHandle = createObjectInstance(layerClassName, 0);
+    viewLayers_[viewHandle] = layerHandle;
+    return layerHandle;
+}
+
+void IosRuntime::setObjProp(uint64_t handle, const std::string& key, uint64_t value) {
+    objProps_[handle][key] = value;
+}
+
+bool IosRuntime::getObjProp(uint64_t handle, const std::string& key, uint64_t& outValue) const {
+    auto oIt = objProps_.find(handle);
+    if (oIt == objProps_.end()) return false;
+    auto kIt = oIt->second.find(key);
+    if (kIt == oIt->second.end()) return false;
+    outValue = kIt->second;
+    return true;
+}
+
+void IosRuntime::setObjDoubleProp(uint64_t handle, const std::string& key, double value) {
+    objDoubleProps_[handle][key] = value;
+}
+
+bool IosRuntime::getObjDoubleProp(uint64_t handle, const std::string& key, double& outValue) const {
+    auto oIt = objDoubleProps_.find(handle);
+    if (oIt == objDoubleProps_.end()) return false;
+    auto kIt = oIt->second.find(key);
+    if (kIt == oIt->second.end()) return false;
+    outValue = kIt->second;
+    return true;
+}
+
+void IosRuntime::setObjStrProp(uint64_t handle, const std::string& key, const std::string& value) {
+    objStrProps_[handle][key] = value;
+}
+
+bool IosRuntime::getObjStrProp(uint64_t handle, const std::string& key, std::string& outValue) const {
+    auto oIt = objStrProps_.find(handle);
+    if (oIt == objStrProps_.end()) return false;
+    auto kIt = oIt->second.find(key);
+    if (kIt == oIt->second.end()) return false;
+    outValue = kIt->second;
+    return true;
+}
+
+void IosRuntime::arrayAppend(uint64_t arrHandle, uint64_t item) {
+    arrayStore_[arrHandle].push_back(item);
+}
+
+const std::vector<uint64_t>* IosRuntime::arrayItems(uint64_t arrHandle) const {
+    auto it = arrayStore_.find(arrHandle);
+    return (it == arrayStore_.end()) ? nullptr : &it->second;
+}
+
+void IosRuntime::dictSet(uint64_t dictHandle, const std::string& key, uint64_t val) {
+    dictStore_[dictHandle][key] = val;
+}
+
+bool IosRuntime::dictGet(uint64_t dictHandle, const std::string& key, uint64_t& outVal) const {
+    auto dIt = dictStore_.find(dictHandle);
+    if (dIt == dictStore_.end()) return false;
+    auto kIt = dIt->second.find(key);
+    if (kIt == dIt->second.end()) return false;
+    outVal = kIt->second;
+    return true;
+}
+
+void IosRuntime::dictRemove(uint64_t dictHandle, const std::string& key) {
+    auto dIt = dictStore_.find(dictHandle);
+    if (dIt != dictStore_.end()) dIt->second.erase(key);
+}
+
+const std::unordered_map<std::string, uint64_t>* IosRuntime::dictItems(uint64_t dictHandle) const {
+    auto it = dictStore_.find(dictHandle);
+    return (it == dictStore_.end()) ? nullptr : &it->second;
 }
 
 bool IosRuntime::handleMinimalMsgSend(

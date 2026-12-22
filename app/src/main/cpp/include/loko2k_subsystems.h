@@ -107,6 +107,24 @@ public:
     double getViewContentScaleFactor(uint64_t viewHandle) const;
     void setViewOpaque(uint64_t viewHandle, bool opaque);
     bool isViewOpaque(uint64_t viewHandle) const;
+    void setAppBundlePaths(const std::string& executablePath);
+    const std::string& appExecutablePath() const { return appExecutablePath_; }
+    const std::string& appBundlePath() const { return appBundlePath_; }
+    const std::string& appBundleDirName() const { return appBundleDirName_; }
+    uint64_t getOrCreateSingleton(const std::string& className);
+    uint64_t getOrCreateViewLayer(uint64_t viewHandle, const std::string& layerClassName = "CALayer");
+    void setObjProp(uint64_t handle, const std::string& key, uint64_t value);
+    bool getObjProp(uint64_t handle, const std::string& key, uint64_t& outValue) const;
+    void setObjDoubleProp(uint64_t handle, const std::string& key, double value);
+    bool getObjDoubleProp(uint64_t handle, const std::string& key, double& outValue) const;
+    void setObjStrProp(uint64_t handle, const std::string& key, const std::string& value);
+    bool getObjStrProp(uint64_t handle, const std::string& key, std::string& outValue) const;
+    void arrayAppend(uint64_t arrHandle, uint64_t item);
+    const std::vector<uint64_t>* arrayItems(uint64_t arrHandle) const;
+    void dictSet(uint64_t dictHandle, const std::string& key, uint64_t val);
+    bool dictGet(uint64_t dictHandle, const std::string& key, uint64_t& outVal) const;
+    void dictRemove(uint64_t dictHandle, const std::string& key);
+    const std::unordered_map<std::string, uint64_t>* dictItems(uint64_t dictHandle) const;
     void resetShimState();
 
 private:
@@ -136,7 +154,43 @@ private:
     double displayHeightPt_ = 0.0;
     double displayScale_ = 1.0;
     uint64_t nextObjectHandle_ = 0x1F800000ULL;
+    std::string appExecutablePath_;
+    std::string appBundlePath_;
+    std::string appBundleDirName_;
+    std::unordered_map<std::string, uint64_t> singletons_;
+    std::unordered_map<uint64_t, uint64_t> viewLayers_;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, uint64_t>> objProps_;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, double>> objDoubleProps_;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, std::string>> objStrProps_;
+    std::unordered_map<uint64_t, std::vector<uint64_t>> arrayStore_;
+    std::unordered_map<uint64_t, std::unordered_map<std::string, uint64_t>> dictStore_;
 };
+
+struct HleDispatchContext {
+    IosRuntime& runtime;
+    Arm64Engine& cpu;
+    const MachOImage& img;
+    uint64_t& nextHeapAddr;
+    uint64_t heapArenaEnd;
+    uint64_t& nextCStringAddr;
+    uint64_t cStringArenaEnd;
+    std::vector<uint64_t>& callReturnStack;
+    std::string& traceOut;
+};
+
+// Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)
+bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symName, bool& outHalted);
+bool tryHandleExtendedObjcMsgSend(
+    HleDispatchContext& ctx,
+    uint64_t rx,
+    const std::string& rxDesc,
+    const std::string& rxBindCls,
+    const std::string& instCls,
+    const std::string& selStr
+);
+bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string& sel);
+bool isExtendedHleClassSelector(const std::string& clsName, const std::string& sel);
+bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symName, uint32_t destReg);
 
 // D. Metal to Vulkan Graphics Backend
 class MetalVulkanBackend {

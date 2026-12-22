@@ -279,9 +279,10 @@ bool isHleInstanceSelectorImplemented(
             sel == "setClipsToBounds:" || sel == "setHidden:" ||
             sel == "setAlpha:" || sel == "setTag:" ||
             sel == "setAutoresizingMask:" || sel == "setTranslatesAutoresizingMaskIntoConstraints:" ||
-            sel == "setNeedsLayout" || sel == "setNeedsDisplay";
+            sel == "setNeedsLayout" || sel == "setNeedsDisplay" ||
+            loko2k::isExtendedHleInstanceSelector(clsName, sel);
     }
-    return false;
+    return loko2k::isExtendedHleInstanceSelector(clsName, sel);
 }
 
 bool isHleClassSelectorImplemented(const std::string& clsName, const std::string& sel) {
@@ -296,10 +297,12 @@ bool isHleClassSelectorImplemented(const std::string& clsName, const std::string
         return sel == "clearColor" || sel == "blackColor" || sel == "whiteColor";
     }
     if (clsName == "NSString") {
-        return sel == "stringWithCString:encoding:" || sel == "stringWithUTF8String:" ||
-            sel == "stringWithString:" || sel == "string";
+        if (sel == "stringWithCString:encoding:" || sel == "stringWithUTF8String:" ||
+            sel == "stringWithString:" || sel == "string") {
+            return true;
+        }
     }
-    return false;
+    return loko2k::isExtendedHleClassSelector(clsName, sel);
 }
 
 std::string describeObjcReceiver(
@@ -587,13 +590,22 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
 
     gRuntime.resetShimState();
+    gRuntime.setAppBundlePaths(path);
     uint64_t lastInspectedClassPtr = 0;
+    uint64_t nextHeapAddr = 0x1E000000ULL;
+    const uint64_t heapArenaEnd = 0x1F6FFF00ULL;
     uint64_t nextCStringAddr = 0x1F700000ULL;
     const uint64_t cStringArenaEnd = 0x1F7FFF00ULL;
     bool enteredAppDelegate = false;
     std::vector<uint64_t> callReturnStack;
+    loko2k::HleDispatchContext hleCtx{
+        gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
+        nextCStringAddr, cStringArenaEnd, callReturnStack, out
+    };
+    std::vector<std::string> tailPcLines;
+    size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 1024 ? maxSteps : 512;
+    const int limit = maxSteps > 0 && maxSteps <= 4096 ? maxSteps : 2048;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -613,7 +625,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
         }
         auto rc = gCpu.stepInstruction(traceLine, stepErr);
-        out += "  " + traceLine + "\n";
+        if (i < 220) {
+            out += "  " + traceLine + "\n";
+        } else {
+            suppressedPcLines++;
+            tailPcLines.push_back(traceLine);
+            if (tailPcLines.size() > 60) {
+                tailPcLines.erase(tailPcLines.begin());
+            }
+        }
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
             if (!callReturnStack.empty()) {
                 const uint64_t resumePc = callReturnStack.back();
@@ -655,6 +675,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                    << gCpu.lastTrapDestReg() << "=0x0 (NULL)";
                                 out += "  -> " + sn.str() + "\n";
                                 gCpu.completeDataBindLoad(gCpu.lastTrapDestReg(), 0);
+                                continue;
+                            }
+                            if (loko2k::tryHandleExtendedDataBind(hleCtx, sym.name, gCpu.lastTrapDestReg())) {
                                 continue;
                             }
                         }
@@ -832,6 +855,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             sn << "HLE " << sym.name << "() -> " << std::dec << val;
                             out += "  -> " + sn.str() + "\n";
                             gCpu.resumeFromShim(val);
+                            continue;
+                        }
+                        bool extCHalted = false;
+                        if (loko2k::tryHandleExtendedCFunction(hleCtx, sym.name, extCHalted)) {
+                            if (extCHalted) break;
                             continue;
                         }
                         uint64_t shimRet = 0;
@@ -1491,8 +1519,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                 }
                             }
+                            // Clean-room extended Foundation / UIKit / QuartzCore HLE shims
+                            if (!selStr.empty()) {
+                                std::string extInstCls;
+                                uint64_t extGuestClsPtr = 0;
+                                const bool hasInst = gRuntime.lookupObjectInstance(rx, extInstCls, extGuestClsPtr);
+                                const bool guestOverrides = hasInst && extGuestClsPtr != 0 &&
+                                    findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), extGuestClsPtr, selStr) != 0;
+                                if (!guestOverrides &&
+                                    loko2k::tryHandleExtendedObjcMsgSend(hleCtx, rx, rxDesc, rxBindCls, hasInst ? extInstCls : "", selStr)) {
+                                    continue;
+                                }
+                            }
                             // Dispatch directly into real compiled ARM64 method on guest Obj-C instances/classes
-                            if (!selStr.empty() && callReturnStack.size() < 16) {
+                            if (!selStr.empty() && callReturnStack.size() < 24) {
                                 uint64_t guestClsPtr = 0;
                                 std::string instCls;
                                 if (gRuntime.lookupObjectInstance(rx, instCls, guestClsPtr) && guestClsPtr != 0) {
@@ -1623,6 +1663,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             out += "TRAP: " + stepErr + "\n";
             break;
+        }
+    }
+    if (suppressedPcLines > 0 && !tailPcLines.empty()) {
+        out += "--- Recent tail instructions (" + std::to_string(tailPcLines.size()) +
+               " of " + std::to_string(suppressedPcLines) + " post-head steps) ---\n";
+        for (const auto& tl : tailPcLines) {
+            out += "  " + tl + "\n";
         }
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";

@@ -1161,6 +1161,238 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // SDIV / UDIV (32/64-bit)
+    if ((insn & 0x7FE0F800u) == 0x1AC00800u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const bool isSigned = (insn & 0x00000400u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        uint64_t lhs = (rn < 31) ? state_.x[rn] : 0;
+        uint64_t rhs = (rm < 31) ? state_.x[rm] : 0;
+        uint64_t res = 0;
+        if (sf) {
+            if (rhs != 0) {
+                if (isSigned) {
+                    const int64_t sl = static_cast<int64_t>(lhs);
+                    const int64_t sr = static_cast<int64_t>(rhs);
+                    res = (sl == INT64_MIN && sr == -1) ? static_cast<uint64_t>(INT64_MIN) : static_cast<uint64_t>(sl / sr);
+                } else {
+                    res = lhs / rhs;
+                }
+            }
+        } else {
+            const uint32_t wl = static_cast<uint32_t>(lhs);
+            const uint32_t wr = static_cast<uint32_t>(rhs);
+            if (wr != 0) {
+                if (isSigned) {
+                    const int32_t sl = static_cast<int32_t>(wl);
+                    const int32_t sr = static_cast<int32_t>(wr);
+                    res = static_cast<uint32_t>((sl == INT32_MIN && sr == -1) ? INT32_MIN : (sl / sr));
+                } else {
+                    res = wl / wr;
+                }
+            }
+        }
+        if (rd < 31) state_.x[rd] = res;
+        tr << (isSigned ? "SDIV" : "UDIV") << (sf ? " X" : " W") << rd << ", X" << rn << ", X" << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LDRSB / LDRSH (unsigned immediate, sign-extending to 32/64-bit)
+    if ((insn & 0xFF800000u) == 0x39800000u || (insn & 0xFF800000u) == 0x79800000u) {
+        const bool isHalf = (insn & 0x40000000u) != 0;
+        const bool to64 = (insn & 0x00400000u) == 0;
+        const uint64_t off = ((insn >> 10) & 0xFFFu) << (isHalf ? 1 : 0);
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+        const uint64_t addr = base + off;
+        const size_t width = isHalf ? 2u : 1u;
+        if (addr + width > memorySize_) {
+            outError = std::string(isHalf ? "LDRSH" : "LDRSB") + " memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        int64_t sval = 0;
+        if (isHalf) {
+            int16_t hv = 0;
+            std::memcpy(&hv, memoryBase_ + addr, 2);
+            sval = hv;
+        } else {
+            int8_t bv = 0;
+            std::memcpy(&bv, memoryBase_ + addr, 1);
+            sval = bv;
+        }
+        if (rt < 31) {
+            state_.x[rt] = to64 ? static_cast<uint64_t>(sval) : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+        }
+        tr << (isHalf ? "LDRSH" : "LDRSB") << (to64 ? " X" : " W") << rt << ", [" << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // FADD / FSUB / FMUL / FDIV (scalar S/D)
+    if ((insn & 0xFFA00C00u) == 0x1E200800u && ((insn >> 12) & 0xFu) <= 3u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t op = (insn >> 12) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (isD) {
+            double a = 0.0, b = 0.0;
+            std::memcpy(&a, &state_.v[rn].lo, 8);
+            std::memcpy(&b, &state_.v[rm].lo, 8);
+            const double r = (op == 0u) ? (a * b) : (op == 1u ? (a / b) : (op == 2u ? (a + b) : (a - b)));
+            state_.v[rd].hi = 0;
+            std::memcpy(&state_.v[rd].lo, &r, 8);
+        } else {
+            float a = 0.0f, b = 0.0f;
+            const uint32_t al = static_cast<uint32_t>(state_.v[rn].lo);
+            const uint32_t bl = static_cast<uint32_t>(state_.v[rm].lo);
+            std::memcpy(&a, &al, 4);
+            std::memcpy(&b, &bl, 4);
+            const float r = (op == 0u) ? (a * b) : (op == 1u ? (a / b) : (op == 2u ? (a + b) : (a - b)));
+            uint32_t rl = 0;
+            std::memcpy(&rl, &r, 4);
+            state_.v[rd].hi = 0;
+            state_.v[rd].lo = rl;
+        }
+        const char* mnem = (op == 0u) ? "FMUL" : (op == 1u ? "FDIV" : (op == 2u ? "FADD" : "FSUB"));
+        tr << mnem << (isD ? " D" : " S") << rd << ", " << (isD ? "D" : "S") << rn << ", " << (isD ? "D" : "S") << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // FCMP (scalar S/D with register or #0.0)
+    if ((insn & 0xFFA0FC17u) == 0x1E202000u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const bool isZero = (insn & 0x00000008u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        double a = 0.0, b = 0.0;
+        if (isD) {
+            std::memcpy(&a, &state_.v[rn].lo, 8);
+            if (!isZero) std::memcpy(&b, &state_.v[rm].lo, 8);
+        } else {
+            float fa = 0.0f, fb = 0.0f;
+            const uint32_t al = static_cast<uint32_t>(state_.v[rn].lo);
+            std::memcpy(&fa, &al, 4);
+            a = fa;
+            if (!isZero) {
+                const uint32_t bl = static_cast<uint32_t>(state_.v[rm].lo);
+                std::memcpy(&fb, &bl, 4);
+                b = fb;
+            }
+        }
+        uint64_t nzcv = 0;
+        if (a != a || b != b) nzcv = 0x30000000ULL;       // unordered: C=1,V=1
+        else if (a == b) nzcv = 0x60000000ULL;            // equal: Z=1,C=1
+        else if (a < b) nzcv = 0x80000000ULL;             // less: N=1
+        else nzcv = 0x20000000ULL;                        // greater: C=1
+        state_.pstate = (state_.pstate & ~0xF0000000ULL) | nzcv;
+        tr << "FCMP " << (isD ? "D" : "S") << rn << ", " << (isZero ? "#0.0" : (std::string(isD ? "D" : "S") + std::to_string(rm)));
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // SCVTF / UCVTF (scalar GPR -> S/D)
+    if ((insn & 0x7FBEFC00u) == 0x1E220000u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const bool isD = (insn & 0x00400000u) != 0;
+        const bool isUnsigned = (insn & 0x00010000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const uint64_t raw = (rn < 31) ? state_.x[rn] : 0;
+        double val = 0.0;
+        if (sf) {
+            val = isUnsigned ? static_cast<double>(raw) : static_cast<double>(static_cast<int64_t>(raw));
+        } else {
+            val = isUnsigned ? static_cast<double>(static_cast<uint32_t>(raw)) : static_cast<double>(static_cast<int32_t>(raw));
+        }
+        state_.v[rd].hi = 0;
+        if (isD) {
+            std::memcpy(&state_.v[rd].lo, &val, 8);
+        } else {
+            const float fv = static_cast<float>(val);
+            uint32_t fl = 0;
+            std::memcpy(&fl, &fv, 4);
+            state_.v[rd].lo = fl;
+        }
+        tr << (isUnsigned ? "UCVTF" : "SCVTF") << (isD ? " D" : " S") << rd << ", " << (sf ? "X" : "W") << rn;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // FCVTZS / FCVTZU (scalar S/D -> GPR)
+    if ((insn & 0x7FBEFC00u) == 0x1E380000u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const bool isD = (insn & 0x00400000u) != 0;
+        const bool isUnsigned = (insn & 0x00010000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        double val = 0.0;
+        if (isD) {
+            std::memcpy(&val, &state_.v[rn].lo, 8);
+        } else {
+            float fv = 0.0f;
+            const uint32_t fl = static_cast<uint32_t>(state_.v[rn].lo);
+            std::memcpy(&fv, &fl, 4);
+            val = fv;
+        }
+        uint64_t out = 0;
+        if (val == val) {
+            if (isUnsigned) out = val < 0.0 ? 0ULL : static_cast<uint64_t>(val);
+            else out = static_cast<uint64_t>(static_cast<int64_t>(val));
+        }
+        if (!sf) out &= 0xFFFFFFFFULL;
+        if (rd < 31) state_.x[rd] = out;
+        tr << (isUnsigned ? "FCVTZU" : "FCVTZS") << (sf ? " X" : " W") << rd << ", " << (isD ? "D" : "S") << rn;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // FCVT (scalar S <-> D)
+    if ((insn & 0xFFFFFC00u) == 0x1E22C000u || (insn & 0xFFFFFC00u) == 0x1E624000u) {
+        const bool sToD = (insn & 0x00400000u) == 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        state_.v[rd].hi = 0;
+        if (sToD) {
+            float fv = 0.0f;
+            const uint32_t fl = static_cast<uint32_t>(state_.v[rn].lo);
+            std::memcpy(&fv, &fl, 4);
+            const double dv = static_cast<double>(fv);
+            std::memcpy(&state_.v[rd].lo, &dv, 8);
+            tr << "FCVT D" << rd << ", S" << rn;
+        } else {
+            double dv = 0.0;
+            std::memcpy(&dv, &state_.v[rn].lo, 8);
+            const float fv = static_cast<float>(dv);
+            uint32_t fl = 0;
+            std::memcpy(&fl, &fv, 4);
+            state_.v[rd].lo = fl;
+            tr << "FCVT S" << rd << ", D" << rn;
+        }
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
     // SVC #imm16 (Darwin/iOS syscall trap)
     if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
         const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
@@ -1169,6 +1401,16 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         outError = "Trapped on iOS/Darwin syscall SVC (X16=" + std::to_string(state_.x[16]) + "). Syscall compatibility layer missing.";
         state_.halted = true;
         return EngineStatus::SyscallTrap;
+    }
+
+    // BRK #imm16 (software breakpoint trap)
+    if ((insn & 0xFFE0001Fu) == 0xD4200000u) {
+        const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
+        tr << "BRK #0x" << std::hex << imm16;
+        outTrace = tr.str();
+        outError = "Guest hit BRK breakpoint #0x" + std::to_string(imm16) + " at PC=0x" + std::to_string(curPc);
+        state_.halted = true;
+        return EngineStatus::LifecycleFault;
     }
 
     // Explicit honest trap on unimplemented opcode

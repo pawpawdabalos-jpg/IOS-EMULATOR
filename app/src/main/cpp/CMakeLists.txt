@@ -14,6 +14,7 @@ add_library(loko2k_engine SHARED
     src/macho_loader.cpp
     src/arm64_engine.cpp
     src/ios_runtime.cpp
+    src/objc_hle_shims.cpp
     src/metal_vulkan_backend.cpp
     src/audio_engine.cpp
     src/emulator_bridge_jni.cpp
