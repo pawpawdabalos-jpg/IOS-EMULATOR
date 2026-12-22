@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <vector>
 
@@ -231,13 +232,13 @@ MapReport MachOLoader::mapSegments(
     }
 
     // Find lowest non-__PAGEZERO vmaddr as relative guest base
-    uint64_t baseVm = UINT64_MAX;
+    uint64_t baseVm = std::numeric_limits<uint64_t>::max();
     for (const auto& seg : image.segments) {
         if (seg.name != "__PAGEZERO" && seg.vmSize > 0 && seg.vmAddr < baseVm) {
             baseVm = seg.vmAddr;
         }
     }
-    if (baseVm == UINT64_MAX) {
+    if (baseVm == std::numeric_limits<uint64_t>::max()) {
         report.status = EngineStatus::InvalidMachO;
         report.summary = "No loadable LC_SEGMENT_64 segments found.";
         return report;
@@ -270,7 +271,11 @@ MapReport MachOLoader::mapSegments(
         }
     }
 
-    report.entryGuestOffset = image.entryPointOffset;
+    if (image.entryPointOffset > 0 && image.textVmAddr >= baseVm) {
+        report.entryGuestOffset = (image.textVmAddr - baseVm) + image.entryPointOffset;
+    } else {
+        report.entryGuestOffset = image.entryPointOffset;
+    }
     report.status = report.segmentsMapped > 0 ? EngineStatus::Ok : EngineStatus::MemoryAllocationFailed;
     report.summary = oss.str();
     return report;

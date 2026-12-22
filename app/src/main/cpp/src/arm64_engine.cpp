@@ -117,7 +117,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         int64_t imm = (immhi << 2) | immlo;
         if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
         uint64_t result = isAdrp
-            ? ((curPc & ~0xFFFULL) + static_cast<uint64_t>(imm << 12))
+            ? ((curPc & ~0xFFFULL) + (static_cast<uint64_t>(imm) << 12))
             : static_cast<uint64_t>(static_cast<int64_t>(curPc) + imm);
         if (rd < 31) state_.x[rd] = result;
         tr << (isAdrp ? "ADRP" : "ADR") << " X" << rd << ", 0x" << std::hex << result;
@@ -149,6 +149,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 state_.x[rd] = val;
             }
             tr << "MOVK" << (sf ? " X" : " W") << rd << ", #0x" << std::hex << imm16 << " LSL #" << std::dec << shift;
+        } else {
+            tr << "UNIMPLEMENTED (MOV opc=" << opc << ")";
+            outTrace = tr.str();
+            outError = "Reserved MOV immediate encoding (opc=" + std::to_string(opc) + ")";
+            state_.halted = true;
+            return EngineStatus::UnimplementedInstruction;
         }
         outTrace = tr.str();
         state_.pc += 4;
@@ -160,6 +166,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     if ((insn & 0x1F000000u) == 0x11000000u) {
         const bool sf = (insn & 0x80000000u) != 0;
         const bool isSub = (insn & 0x40000000u) != 0;
+        const bool setFlags = (insn & 0x20000000u) != 0;
         const uint32_t sh = (insn >> 22) & 0x1u;
         uint64_t imm12 = (insn >> 10) & 0xFFFu;
         if (sh) imm12 <<= 12;
@@ -168,8 +175,19 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t lhs = (rn == 31) ? state_.sp : state_.x[rn];
         uint64_t res = isSub ? (lhs - imm12) : (lhs + imm12);
         if (!sf) res &= 0xFFFFFFFFULL;
-        if (rd == 31) state_.sp = res; else state_.x[rd] = res;
-        tr << (isSub ? "SUB" : "ADD") << (sf ? " X" : " W") << rd << ", " << (rn == 31 ? "SP" : ("X" + std::to_string(rn))) << ", #0x" << std::hex << imm12;
+        if (rd == 31) {
+            if (!setFlags) state_.sp = res; // ADDS/SUBS with rd==31 writes XZR/WZR, not SP
+        } else {
+            state_.x[rd] = res;
+        }
+        if (setFlags) {
+            uint64_t nBit = sf ? ((res >> 63) & 1ULL) : ((res >> 31) & 1ULL);
+            uint64_t zBit = (res == 0) ? 1ULL : 0ULL;
+            state_.pstate = (state_.pstate & ~0xC0000000ULL) | (nBit << 31) | (zBit << 30);
+        }
+        tr << (isSub ? (setFlags ? "SUBS" : "SUB") : (setFlags ? "ADDS" : "ADD"))
+           << (sf ? " X" : " W") << (rd == 31 ? (setFlags ? "ZR" : "SP") : std::to_string(rd))
+           << ", " << (rn == 31 ? "SP" : ("X" + std::to_string(rn))) << ", #0x" << std::hex << imm12;
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;

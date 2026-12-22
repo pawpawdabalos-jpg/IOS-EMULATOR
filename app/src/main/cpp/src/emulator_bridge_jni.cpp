@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #define LOG_TAG "LOKO2K_Native"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -126,11 +127,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeStartExecution(
         if (gLastError.empty()) gLastError = "Engine or Mach-O image not initialized.";
         return static_cast<jint>(loko2k::EngineStatus::NotInitialized);
     }
-    auto mapRc = gLoader.mapSegments(gLoadedImage, gCpu.memoryBase(), gCpu.memorySize());
-    if (mapRc != loko2k::EngineStatus::Ok) {
-        gLastError = "Segment relocation/dyld linking and iOS runtime shim layer are not yet implemented.";
-        return static_cast<jint>(mapRc);
+    const loko2k::MapReport mapRc = gLoader.mapSegments(gLoadedImage, gCpu.memoryBase(), gCpu.memorySize());
+    if (mapRc.status != loko2k::EngineStatus::Ok) {
+        gLastError = "Segment mapping failed: " + mapRc.summary;
+        return static_cast<jint>(mapRc.status);
     }
+    gLastError = "Segments mapped (" + std::to_string(mapRc.segmentsMapped) + " segs, " +
+                 std::to_string(mapRc.totalMappedBytes / (1024 * 1024)) +
+                 " MB). Dyld chained fixups, Obj-C runtime, and iOS framework shims are not yet implemented.";
     return static_cast<jint>(loko2k::EngineStatus::LifecycleFault);
 }
 
