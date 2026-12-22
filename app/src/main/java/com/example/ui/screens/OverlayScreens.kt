@@ -313,7 +313,7 @@ fun GameDetailOverlayScreen(
                                         val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                             EmulatorBridge.traceEntrySafe(
                                                 "${game.appBundlePath}/${game.executableName}",
-                                                96
+                                                128
                                             )
                                         }
                                         traceResult = res

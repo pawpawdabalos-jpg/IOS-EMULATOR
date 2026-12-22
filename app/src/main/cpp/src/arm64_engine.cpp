@@ -61,6 +61,17 @@ void Arm64Engine::resumeFromShim(uint64_t returnValueX0) {
     lastTrapTarget_ = 0;
 }
 
+void Arm64Engine::enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {
+    state_.pc = methodPc;
+    state_.x[0] = x0;
+    state_.x[1] = x1;
+    state_.x[2] = x2;
+    state_.x[3] = x3;
+    state_.x[30] = 0; // sentinel return
+    state_.halted = false;
+    lastTrapTarget_ = 0;
+}
+
 EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError) {
     if (!memoryBase_ || state_.pc + 4 > memorySize_) {
         outError = "ARM64 PC out of mapped guest memory bounds";

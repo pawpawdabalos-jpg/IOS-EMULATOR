@@ -41,6 +41,7 @@ void IosRuntime::resetShimState() {
     autoreleasePoolStack_.clear();
     nextPoolToken_ = 0x100001ULL;
     stringObjects_.clear();
+    objectInstances_.clear();
     nextObjectHandle_ = 0x1F800000ULL;
 }
 
@@ -55,6 +56,21 @@ bool IosRuntime::lookupStringObject(uint64_t handle, std::string& outValue) cons
     auto it = stringObjects_.find(handle);
     if (it == stringObjects_.end()) return false;
     outValue = it->second;
+    return true;
+}
+
+uint64_t IosRuntime::createObjectInstance(const std::string& className, uint64_t guestClassPtr) {
+    const uint64_t handle = nextObjectHandle_;
+    nextObjectHandle_ += 0x10ULL;
+    objectInstances_[handle] = SyntheticObject{className, guestClassPtr};
+    return handle;
+}
+
+bool IosRuntime::lookupObjectInstance(uint64_t handle, std::string& outClassName, uint64_t& outGuestClassPtr) const {
+    auto it = objectInstances_.find(handle);
+    if (it == objectInstances_.end()) return false;
+    outClassName = it->second.className;
+    outGuestClassPtr = it->second.guestClassPtr;
     return true;
 }
 

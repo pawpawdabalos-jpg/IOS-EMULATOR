@@ -35,6 +35,7 @@ public:
     EngineStatus initialize(size_t guestMemoryBytes, int32_t threadCount);
     void shutdown();
     EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
+    void enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
     void resumeFromShim(uint64_t returnValueX0);
     std::string formatRegisterDump() const;
@@ -73,12 +74,19 @@ public:
     );
     uint64_t createStringObject(const std::string& value);
     bool lookupStringObject(uint64_t handle, std::string& outValue) const;
+    uint64_t createObjectInstance(const std::string& className, uint64_t guestClassPtr = 0);
+    bool lookupObjectInstance(uint64_t handle, std::string& outClassName, uint64_t& outGuestClassPtr) const;
     void resetShimState();
 
 private:
+    struct SyntheticObject {
+        std::string className;
+        uint64_t guestClassPtr = 0;
+    };
     std::vector<uint64_t> autoreleasePoolStack_;
     uint64_t nextPoolToken_ = 0x100001ULL;
     std::unordered_map<uint64_t, std::string> stringObjects_;
+    std::unordered_map<uint64_t, SyntheticObject> objectInstances_;
     uint64_t nextObjectHandle_ = 0x1F800000ULL;
 };
 

@@ -148,6 +148,57 @@ void dumpObjcClassMethods(
     }
 }
 
+uint64_t findObjcClassMethodImp(
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t clsPtr,
+    const std::string& targetSelector
+) {
+    if (!mem || clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40 > memSize) return 0;
+    uint64_t bits = 0;
+    std::memcpy(&bits, mem + clsPtr + 32, 8);
+    const uint64_t roPtr = bits & 0x00007FFFFFFFFFF8ULL;
+    if (roPtr == 0 || roPtr + 40 > memSize) return 0;
+    uint64_t baseMethods = 0;
+    std::memcpy(&baseMethods, mem + roPtr + 32, 8);
+    if (baseMethods == 0 || baseMethods + 8 > memSize) return 0;
+
+    uint32_t entsizeAndFlags = 0;
+    uint32_t count = 0;
+    std::memcpy(&entsizeAndFlags, mem + baseMethods, 4);
+    std::memcpy(&count, mem + baseMethods + 4, 4);
+    const bool isSmall = (entsizeAndFlags & 0x80000000u) != 0;
+    const uint32_t entsize = entsizeAndFlags & 0xFFFCu;
+    if (count == 0 || count > 512u || entsize < (isSmall ? 12u : 24u)) return 0;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t entryAddr = baseMethods + 8ULL + static_cast<uint64_t>(i) * entsize;
+        if (entryAddr + entsize > memSize) break;
+        std::string methodName;
+        uint64_t imp = 0;
+        if (isSmall) {
+            int32_t relName = 0;
+            int32_t relImp = 0;
+            std::memcpy(&relName, mem + entryAddr, 4);
+            std::memcpy(&relImp, mem + entryAddr + 8, 4);
+            const uint64_t selRefAddr = static_cast<uint64_t>(static_cast<int64_t>(entryAddr) + relName);
+            imp = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 8ULL) + relImp);
+            if (selRefAddr + 8 <= memSize) {
+                uint64_t namePtr = 0;
+                std::memcpy(&namePtr, mem + selRefAddr, 8);
+                methodName = readGuestCString(mem, memSize, namePtr, 128);
+            }
+        } else {
+            uint64_t namePtr = 0;
+            std::memcpy(&namePtr, mem + entryAddr, 8);
+            std::memcpy(&imp, mem + entryAddr + 16, 8);
+            methodName = readGuestCString(mem, memSize, namePtr, 128);
+        }
+        if (methodName == targetSelector) return imp;
+    }
+    return 0;
+}
+
 std::string describeObjcReceiver(
     const loko2k::MachOImage& img,
     const uint8_t* mem,
@@ -159,14 +210,30 @@ std::string describeObjcReceiver(
     if (gRuntime.lookupStringObject(x0, strVal)) {
         return "NSString(\"" + strVal + "\")";
     }
+    std::string instCls;
+    uint64_t instClsPtr = 0;
+    if (gRuntime.lookupObjectInstance(x0, instCls, instClsPtr)) {
+        return "Instance(" + instCls + ")";
+    }
     if ((x0 & (1ULL << 63)) != 0) return describeChainedBind(img, x0);
     if (!mem || x0 + 40 > memSize) return "<out-of-bounds>";
 
-    // Check if [x0] is an isa pointing to a chained bind metaclass/class
+    // Check if [x0] is an isa pointing to a chained bind metaclass/class or CFConstantString
     uint64_t isa = 0;
     std::memcpy(&isa, mem + x0, 8);
     if ((isa & (1ULL << 63)) != 0) {
-        return "class/obj isa -> " + describeChainedBind(img, isa);
+        const std::string bindDesc = describeChainedBind(img, isa);
+        if (bindDesc.find("CFConstantStringClassReference") != std::string::npos) {
+            uint64_t cStrPtr = 0;
+            uint64_t len = 0;
+            std::memcpy(&cStrPtr, mem + x0 + 16, 8);
+            std::memcpy(&len, mem + x0 + 24, 8);
+            if (len <= 256) {
+                const std::string lit = readGuestCString(mem, memSize, cStrPtr, 128);
+                if (!lit.empty()) return "@\"" + lit + "\"";
+            }
+        }
+        return "class/obj isa -> " + bindDesc;
     }
 
     // Try reading Obj-C2 arm64 class_t->bits (+32) -> class_ro_t->name (+24)
@@ -385,14 +452,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     gRuntime.resetShimState();
     uint64_t lastInspectedClassPtr = 0;
+    bool enteredAppDelegate = false;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 192 ? maxSteps : 96;
+    const int limit = maxSteps > 0 && maxSteps <= 256 ? maxSteps : 128;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
     for (int i = 0; i < limit; ++i) {
         auto rc = gCpu.stepInstruction(traceLine, stepErr);
         out += "  " + traceLine + "\n";
+        if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
+            out += "  -> Method returned cleanly to sentinel LR=0.\n";
+            break;
+        }
         if (rc != loko2k::EngineStatus::Ok) {
             if (rc == loko2k::EngineStatus::MissingRuntimeApi) {
                 const uint64_t tgt = gCpu.lastTrapTarget();
@@ -438,6 +510,29 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                                 out += "  -> " + shimNote + "\n";
                                 gCpu.resumeFromShim(shimRet);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_UIApplicationMain" && !enteredAppDelegate && lastInspectedClassPtr != 0) {
+                            const std::string delName = readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), lastInspectedClassPtr);
+                            const uint64_t launchImp = findObjcClassMethodImp(
+                                gCpu.memoryBase(),
+                                gCpu.memorySize(),
+                                lastInspectedClassPtr,
+                                "application:didFinishLaunchingWithOptions:"
+                            );
+                            if (launchImp != 0 && launchImp + 4 <= gCpu.memorySize()) {
+                                enteredAppDelegate = true;
+                                const uint64_t uiAppHandle = gRuntime.createObjectInstance("UIApplication", 0);
+                                const uint64_t delHandle = gRuntime.createObjectInstance(delName, lastInspectedClassPtr);
+                                std::ostringstream ui;
+                                ui << "=== UIApplicationMain -> dispatching -[" << delName
+                                   << " application:didFinishLaunchingWithOptions:] @ IMP=0x"
+                                   << std::hex << launchImp << std::dec << " ===\n";
+                                ui << "  self (X0)=0x" << std::hex << delHandle
+                                   << " | app (X2)=0x" << uiAppHandle << " | options (X3)=nil" << std::dec << "\n";
+                                out += ui.str();
+                                gCpu.enterMethod(launchImp, delHandle, 0, uiAppHandle, 0);
                                 continue;
                             }
                         }
