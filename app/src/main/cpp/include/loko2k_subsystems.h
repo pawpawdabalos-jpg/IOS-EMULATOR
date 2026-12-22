@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace loko2k {
@@ -63,11 +64,22 @@ public:
         uint64_t& outReturnX0,
         std::string& outNote
     );
+    bool handleMinimalMsgSend(
+        uint64_t receiverX0,
+        const std::string& selector,
+        const std::string& receiverDesc,
+        uint64_t& outReturnX0,
+        std::string& outNote
+    );
+    uint64_t createStringObject(const std::string& value);
+    bool lookupStringObject(uint64_t handle, std::string& outValue) const;
     void resetShimState();
 
 private:
     std::vector<uint64_t> autoreleasePoolStack_;
     uint64_t nextPoolToken_ = 0x100001ULL;
+    std::unordered_map<uint64_t, std::string> stringObjects_;
+    uint64_t nextObjectHandle_ = 0x1F800000ULL;
 };
 
 // D. Metal to Vulkan Graphics Backend

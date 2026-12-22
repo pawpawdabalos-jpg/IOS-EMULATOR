@@ -83,6 +83,71 @@ std::string describeChainedBind(const loko2k::MachOImage& img, uint64_t ptr) {
     return "chained_bind_ordinal_" + std::to_string(ord);
 }
 
+std::string readGuestClassName(const uint8_t* mem, size_t memSize, uint64_t clsPtr) {
+    if (!mem || clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40 > memSize) return "";
+    uint64_t bits = 0;
+    std::memcpy(&bits, mem + clsPtr + 32, 8);
+    const uint64_t roPtr = bits & 0x00007FFFFFFFFFF8ULL;
+    if (roPtr == 0 || roPtr + 32 > memSize) return "";
+    uint64_t namePtr = 0;
+    std::memcpy(&namePtr, mem + roPtr + 24, 8);
+    return readGuestCString(mem, memSize, namePtr, 96);
+}
+
+void dumpObjcClassMethods(
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t clsPtr,
+    std::ostringstream& out
+) {
+    if (!mem || clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40 > memSize) return;
+    uint64_t bits = 0;
+    std::memcpy(&bits, mem + clsPtr + 32, 8);
+    const uint64_t roPtr = bits & 0x00007FFFFFFFFFF8ULL;
+    if (roPtr == 0 || roPtr + 40 > memSize) return;
+    uint64_t baseMethods = 0;
+    std::memcpy(&baseMethods, mem + roPtr + 32, 8);
+    if (baseMethods == 0 || baseMethods + 8 > memSize) return;
+
+    uint32_t entsizeAndFlags = 0;
+    uint32_t count = 0;
+    std::memcpy(&entsizeAndFlags, mem + baseMethods, 4);
+    std::memcpy(&count, mem + baseMethods + 4, 4);
+    const bool isSmall = (entsizeAndFlags & 0x80000000u) != 0;
+    const uint32_t entsize = entsizeAndFlags & 0xFFFCu;
+    if (count == 0 || count > 512u || entsize < (isSmall ? 12u : 24u)) return;
+
+    const std::string clsName = readGuestClassName(mem, memSize, clsPtr);
+    out << "CLASS METHODS (" << clsName << ", count=" << count << (isSmall ? ", small-rel" : ", abs") << "):\n";
+    const uint32_t showMax = count < 20u ? count : 20u;
+    for (uint32_t i = 0; i < showMax; ++i) {
+        const uint64_t entryAddr = baseMethods + 8ULL + static_cast<uint64_t>(i) * entsize;
+        if (entryAddr + entsize > memSize) break;
+        std::string methodName;
+        uint64_t imp = 0;
+        if (isSmall) {
+            int32_t relName = 0;
+            int32_t relImp = 0;
+            std::memcpy(&relName, mem + entryAddr, 4);
+            std::memcpy(&relImp, mem + entryAddr + 8, 4);
+            const uint64_t selRefAddr = static_cast<uint64_t>(static_cast<int64_t>(entryAddr) + relName);
+            imp = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 8ULL) + relImp);
+            if (selRefAddr + 8 <= memSize) {
+                uint64_t namePtr = 0;
+                std::memcpy(&namePtr, mem + selRefAddr, 8);
+                methodName = readGuestCString(mem, memSize, namePtr, 96);
+            }
+        } else {
+            uint64_t namePtr = 0;
+            std::memcpy(&namePtr, mem + entryAddr, 8);
+            std::memcpy(&imp, mem + entryAddr + 16, 8);
+            methodName = readGuestCString(mem, memSize, namePtr, 96);
+        }
+        out << "  - " << (methodName.empty() ? "<unnamed>" : methodName)
+            << " @ IMP=0x" << std::hex << imp << std::dec << "\n";
+    }
+}
+
 std::string describeObjcReceiver(
     const loko2k::MachOImage& img,
     const uint8_t* mem,
@@ -90,6 +155,10 @@ std::string describeObjcReceiver(
     uint64_t x0
 ) {
     if (x0 == 0) return "nil (0x0)";
+    std::string strVal;
+    if (gRuntime.lookupStringObject(x0, strVal)) {
+        return "NSString(\"" + strVal + "\")";
+    }
     if ((x0 & (1ULL << 63)) != 0) return describeChainedBind(img, x0);
     if (!mem || x0 + 40 > memSize) return "<out-of-bounds>";
 
@@ -101,27 +170,13 @@ std::string describeObjcReceiver(
     }
 
     // Try reading Obj-C2 arm64 class_t->bits (+32) -> class_ro_t->name (+24)
-    uint64_t bits = 0;
-    std::memcpy(&bits, mem + x0 + 32, 8);
-    const uint64_t roPtr = bits & 0x00007FFFFFFFFFF8ULL;
-    if (roPtr != 0 && roPtr + 32 <= memSize) {
-        uint64_t namePtr = 0;
-        std::memcpy(&namePtr, mem + roPtr + 24, 8);
-        std::string clsName = readGuestCString(mem, memSize, namePtr, 96);
-        if (!clsName.empty()) return "Class(" + clsName + ")";
-    }
+    std::string clsName = readGuestClassName(mem, memSize, x0);
+    if (!clsName.empty()) return "Class(" + clsName + ")";
 
     // Fallback: try dereferencing isa as class_t
     if (isa != 0 && isa + 40 <= memSize) {
-        uint64_t isaBits = 0;
-        std::memcpy(&isaBits, mem + isa + 32, 8);
-        const uint64_t isaRo = isaBits & 0x00007FFFFFFFFFF8ULL;
-        if (isaRo != 0 && isaRo + 32 <= memSize) {
-            uint64_t namePtr = 0;
-            std::memcpy(&namePtr, mem + isaRo + 24, 8);
-            std::string clsName = readGuestCString(mem, memSize, namePtr, 96);
-            if (!clsName.empty()) return "Instance/Metaclass(" + clsName + ")";
-        }
+        std::string isaClsName = readGuestClassName(mem, memSize, isa);
+        if (!isaClsName.empty()) return "Instance/Metaclass(" + isaClsName + ")";
     }
     return "<unresolved objc_object>";
 }
@@ -329,8 +384,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
 
     gRuntime.resetShimState();
+    uint64_t lastInspectedClassPtr = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 128 ? maxSteps : 64;
+    const int limit = maxSteps > 0 && maxSteps <= 192 ? maxSteps : 96;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -354,6 +410,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             out += "  -> " + shimNote + "\n";
                             gCpu.resumeFromShim(shimRet);
                             continue;
+                        }
+                        if (sym.name == "_NSStringFromClass") {
+                            const uint64_t clsPtr = gCpu.state().x[0];
+                            const std::string clsName = readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), clsPtr);
+                            if (!clsName.empty()) {
+                                lastInspectedClassPtr = clsPtr;
+                                const uint64_t strHandle = gRuntime.createStringObject(clsName);
+                                std::ostringstream sn;
+                                sn << "HLE _NSStringFromClass(" << clsName << ") -> NSString handle=0x"
+                                   << std::hex << strHandle;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(strHandle);
+                                continue;
+                            }
+                        }
+                        if (sym.name == "_objc_msgSend" ||
+                            sym.name == "_objc_msgSendSuper" ||
+                            sym.name == "_objc_msgSendSuper2") {
+                            const uint64_t rx = gCpu.state().x[0];
+                            const uint64_t sel = gCpu.state().x[1];
+                            const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
+                            const std::string rxDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
+                            if (gRuntime.handleMinimalMsgSend(rx, selStr, rxDesc, shimRet, shimNote)) {
+                                if (!readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx).empty()) {
+                                    lastInspectedClassPtr = rx;
+                                }
+                                out += "  -> " + shimNote + "\n";
+                                gCpu.resumeFromShim(shimRet);
+                                continue;
+                            }
                         }
                     }
                     out += "TRAP: " + stepErr + "\n";
@@ -381,6 +467,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                << "  Args         : X2=0x" << gCpu.state().x[2]
                                << " X3=0x" << gCpu.state().x[3]
                                << " X4=0x" << gCpu.state().x[4] << std::dec << "\n";
+                        } else if (sym.name == "_UIApplicationMain") {
+                            bd << "UIAPPLICATIONMAIN DECODE:\n"
+                               << "  argc (X0)     : " << gCpu.state().x[0] << "\n"
+                               << "  principal (X2): " << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2]) << "\n"
+                               << "  delegate  (X3): " << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[3]) << "\n";
+                            if (lastInspectedClassPtr != 0) {
+                                dumpObjcClassMethods(gCpu.memoryBase(), gCpu.memorySize(), lastInspectedClassPtr, bd);
+                            }
                         }
                     } else {
                         bd << "  Symbol  : ordinal out of range (" << img.chainedImports.size() << " loaded)\n";

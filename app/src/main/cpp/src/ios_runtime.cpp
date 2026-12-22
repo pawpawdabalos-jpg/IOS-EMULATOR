@@ -40,6 +40,41 @@ std::string IosRuntime::buildMissingApiReport(const std::vector<std::string>& mi
 void IosRuntime::resetShimState() {
     autoreleasePoolStack_.clear();
     nextPoolToken_ = 0x100001ULL;
+    stringObjects_.clear();
+    nextObjectHandle_ = 0x1F800000ULL;
+}
+
+uint64_t IosRuntime::createStringObject(const std::string& value) {
+    const uint64_t handle = nextObjectHandle_;
+    nextObjectHandle_ += 0x10ULL;
+    stringObjects_[handle] = value;
+    return handle;
+}
+
+bool IosRuntime::lookupStringObject(uint64_t handle, std::string& outValue) const {
+    auto it = stringObjects_.find(handle);
+    if (it == stringObjects_.end()) return false;
+    outValue = it->second;
+    return true;
+}
+
+bool IosRuntime::handleMinimalMsgSend(
+    uint64_t receiverX0,
+    const std::string& selector,
+    const std::string& receiverDesc,
+    uint64_t& outReturnX0,
+    std::string& outNote
+) {
+    // Real NSObject root semantics: [cls class] == cls, [obj self] == obj
+    if (selector == "class" || selector == "self") {
+        outReturnX0 = receiverX0;
+        std::ostringstream oss;
+        oss << "HLE objc_msgSend([" << receiverDesc << " " << selector
+            << "]) -> 0x" << std::hex << receiverX0;
+        outNote = oss.str();
+        return true;
+    }
+    return false;
 }
 
 bool IosRuntime::handleMinimalObjcShim(
