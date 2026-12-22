@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -210,15 +209,9 @@ fun SettingsScreen(
             }
         }
 
-        // Shortcuts to Controller Lab, System Info, Native Engine Docs
+        // Shortcuts to System Info, Native Engine Docs, IPSW Inspector
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryActionButton(
-                    text = "Basketball Controller Layout & Input Lab",
-                    icon = Icons.Filled.Gamepad,
-                    onClick = { onOpenOverlay(OverlayScreen.ControllerLab) },
-                    modifier = Modifier.fillMaxWidth()
-                )
                 SecondaryActionButton(
                     text = "System Information & Hardware Probe",
                     icon = Icons.Filled.Info,

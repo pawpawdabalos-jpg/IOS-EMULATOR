@@ -59,6 +59,9 @@ struct MachOImage {
     bool hasChainedFixups = false;
     uint32_t cryptId = 0;
     uint32_t symtabCount = 0;
+    uint32_t chainedFixupsOffset = 0;
+    uint32_t chainedFixupsSize = 0;
+    uint32_t chainedImportCount = 0;
     uint64_t entryPointOffset = 0;
     uint64_t textVmAddr = 0;
     uint64_t sliceFileOffset = 0;
@@ -66,6 +69,7 @@ struct MachOImage {
     std::vector<MachOSegment> segments;
     std::vector<std::string> linkedDylibs;
     std::vector<std::string> rpaths;
+    std::vector<std::string> chainedImportSample;
     std::string error;
 };
 

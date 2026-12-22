@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
@@ -385,14 +384,14 @@ fun DashboardScreen(
                                     .weight(1f)
                                     .height(48.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onOpenOverlay(OverlayScreen.ControllerLab) },
+                                    .clickable { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
                                 color = RoyalViolet.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, RoyalViolet.copy(alpha = 0.45f))
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
-                                        text = "2K Controls",
+                                        text = "Engine Docs",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = RoyalVioletBright,
                                         maxLines = 1
@@ -477,12 +476,12 @@ fun DashboardScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     QuickActionTile(
-                        title = "Controller Lab",
-                        subtitle = "2K layout & BT",
-                        icon = Icons.Filled.Gamepad,
-                        accent = RoyalVioletBright,
-                        testTag = "tile_controller_lab",
-                        onClick = { onOpenOverlay(OverlayScreen.ControllerLab) },
+                        title = "Import IPSW",
+                        subtitle = "iOS firmware scan",
+                        icon = Icons.Filled.Layers,
+                        accent = CyanTelemetry,
+                        testTag = "tile_import_ipsw",
+                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
                         modifier = Modifier.weight(1f)
                     )
                     QuickActionTile(
@@ -493,17 +492,6 @@ fun DashboardScreen(
                         testTag = "tile_native_engine",
                         onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
                         modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    QuickActionTile(
-                        title = "Import IPSW",
-                        subtitle = "iOS firmware scan",
-                        icon = Icons.Filled.Layers,
-                        accent = CyanTelemetry,
-                        testTag = "tile_import_ipsw",
-                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
-                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

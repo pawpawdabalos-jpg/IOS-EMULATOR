@@ -78,6 +78,23 @@ struct EncryptionInfo64 {
     uint32_t cryptid;
     uint32_t pad;
 };
+
+struct LinkeditDataCommand {
+    uint32_t cmd;
+    uint32_t cmdsize;
+    uint32_t dataoff;
+    uint32_t datasize;
+};
+
+struct ChainedFixupsHeader {
+    uint32_t fixupsVersion;
+    uint32_t startsOffset;
+    uint32_t importsOffset;
+    uint32_t symbolsOffset;
+    uint32_t importsCount;
+    uint32_t importsFormat;
+    uint32_t symbolsFormat;
+};
 } // namespace
 
 MachOImage MachOLoader::parseFile(const std::string& path) {
@@ -171,8 +188,12 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
             SymtabCommand st{};
             std::memcpy(&st, cmdBuf.data() + cursor, sizeof(st));
             img.symtabCount = st.nsyms;
-        } else if (lc.cmd == kLcDyldChainedFixups) {
+        } else if (lc.cmd == kLcDyldChainedFixups && lc.cmdsize >= sizeof(LinkeditDataCommand)) {
+            LinkeditDataCommand ld{};
+            std::memcpy(&ld, cmdBuf.data() + cursor, sizeof(ld));
             img.hasChainedFixups = true;
+            img.chainedFixupsOffset = ld.dataoff;
+            img.chainedFixupsSize = ld.datasize;
         } else if ((lc.cmd == kLcLoadDylib || lc.cmd == kLcLoadWeakDylib || lc.cmd == kLcReexportDylib) && lc.cmdsize >= 24) {
             uint32_t strOff = 0;
             std::memcpy(&strOff, cmdBuf.data() + cursor + 8, sizeof(strOff));
@@ -197,6 +218,59 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
         }
 
         cursor += lc.cmdsize;
+    }
+
+    // Parse LC_DYLD_CHAINED_FIXUPS header and sample imported symbol names (read-only audit)
+    if (img.hasChainedFixups && img.chainedFixupsSize >= sizeof(ChainedFixupsHeader)) {
+        const uint64_t fixupsPos = sliceOffset + static_cast<uint64_t>(img.chainedFixupsOffset);
+        if (fixupsPos + img.chainedFixupsSize <= static_cast<uint64_t>(fileSize)) {
+            file.seekg(static_cast<std::streamoff>(fixupsPos), std::ios::beg);
+            ChainedFixupsHeader fh{};
+            file.read(reinterpret_cast<char*>(&fh), sizeof(fh));
+            if (file.gcount() == static_cast<std::streamsize>(sizeof(fh)) &&
+                fh.importsOffset < img.chainedFixupsSize &&
+                fh.symbolsOffset < img.chainedFixupsSize) {
+                img.chainedImportCount = fh.importsCount;
+                const size_t entrySize =
+                    (fh.importsFormat == 1) ? 4u :
+                    (fh.importsFormat == 2) ? 8u :
+                    (fh.importsFormat == 3) ? 16u : 0u;
+                const uint32_t sampleLimit = std::min<uint32_t>(fh.importsCount, 24u);
+                if (entrySize > 0 && fh.symbolsFormat == 0) {
+                    const size_t symRegionSize = static_cast<size_t>(img.chainedFixupsSize - fh.symbolsOffset);
+                    const size_t cappedSymSize = std::min<size_t>(symRegionSize, 1024u * 1024u);
+                    std::vector<char> symBuf(cappedSymSize);
+                    file.seekg(static_cast<std::streamoff>(fixupsPos + fh.symbolsOffset), std::ios::beg);
+                    file.read(symBuf.data(), static_cast<std::streamsize>(cappedSymSize));
+                    const size_t symBytesRead = static_cast<size_t>(file.gcount());
+
+                    for (uint32_t i = 0; i < sampleLimit; ++i) {
+                        const uint64_t entOff = static_cast<uint64_t>(fh.importsOffset) + static_cast<uint64_t>(i) * entrySize;
+                        if (entOff + entrySize > img.chainedFixupsSize) break;
+                        file.seekg(static_cast<std::streamoff>(fixupsPos + entOff), std::ios::beg);
+                        uint64_t raw = 0;
+                        if (fh.importsFormat == 3) {
+                            file.read(reinterpret_cast<char*>(&raw), sizeof(uint64_t));
+                        } else {
+                            uint32_t raw32 = 0;
+                            file.read(reinterpret_cast<char*>(&raw32), sizeof(uint32_t));
+                            raw = raw32;
+                        }
+                        const uint32_t nameOffset = (fh.importsFormat == 3)
+                            ? static_cast<uint32_t>((raw >> 32) & 0xFFFFFFFFULL)
+                            : static_cast<uint32_t>((raw >> 9) & 0x7FFFFFu);
+                        if (nameOffset < symBytesRead) {
+                            const char* namePtr = symBuf.data() + nameOffset;
+                            const size_t maxLen = std::min<size_t>(symBytesRead - nameOffset, 128u);
+                            std::string symName(namePtr, strnlen(namePtr, maxLen));
+                            if (!symName.empty()) {
+                                img.chainedImportSample.push_back(symName);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     return img;

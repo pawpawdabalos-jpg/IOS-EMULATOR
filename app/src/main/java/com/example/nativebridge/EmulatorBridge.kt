@@ -79,21 +79,37 @@ object EmulatorBridge {
         }
         return try {
             val initRc = nativeInitializeEngine(cpuThreads, memoryMb, resolutionScale, audioEnabled)
+            val initError = if (initRc != 0) nativeGetLastError() else null
+            val loadRc = nativeLoadMachO("$appBundlePath/$executableName")
+            val loadErrorMsg = if (loadRc != 0) nativeGetLastError() else null
+
             if (initRc != 0) {
+                val tracePreview = try {
+                    nativeTraceEntry("$appBundlePath/$executableName", 32)
+                } catch (e: Throwable) {
+                    "Trace error: ${e.message ?: e.javaClass.simpleName}"
+                }
+                val combined = buildString {
+                    appendLine("Graphics Backend ($initRc): $initError")
+                    if (loadRc != 0) {
+                        appendLine("Mach-O / Runtime ($loadRc): $loadErrorMsg")
+                    }
+                    appendLine()
+                    append(tracePreview)
+                }
                 return NativeLaunchOutcome(
                     executed = false,
                     exitCode = initRc,
-                    statusLabel = "Engine Init Failed ($initRc)",
-                    report = nativeGetLastError()
+                    statusLabel = "Execution Blocked ($initRc) · Entry Traced",
+                    report = combined
                 )
             }
-            val loadRc = nativeLoadMachO("$appBundlePath/$executableName")
             if (loadRc != 0) {
                 return NativeLaunchOutcome(
                     executed = false,
                     exitCode = loadRc,
                     statusLabel = "Mach-O Load Failed ($loadRc)",
-                    report = nativeGetLastError()
+                    report = loadErrorMsg.orEmpty()
                 )
             }
             val startRc = nativeStartExecution(gameRootPath)

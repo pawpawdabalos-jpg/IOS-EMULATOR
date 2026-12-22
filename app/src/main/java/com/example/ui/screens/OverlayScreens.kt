@@ -312,7 +312,7 @@ fun GameDetailOverlayScreen(
                                         val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                             EmulatorBridge.traceEntrySafe(
                                                 "${game.appBundlePath}/${game.executableName}",
-                                                16
+                                                32
                                             )
                                         }
                                         traceResult = res
@@ -627,8 +627,8 @@ fun NativeArchitectureOverlayScreen(
 
     val modules = listOf(
         Triple("CMakeLists.txt", "PASS", "C++17 build script targeting arm64-v8a with Vulkan & AAudio linking."),
-        Triple("macho_loader.cpp", "WARN", "Real Mach-O 64-bit / Fat Binary header, LC_SEGMENT_64, dylib, and FairPlay cryptid parser. Dyld relocation pending."),
-        Triple("arm64_engine.cpp", "WARN", "Guest virtual memory arena via mmap(), X0-X30 register state, NOP/RET/B decoder with explicit trap-on-unimplemented opcode."),
+        Triple("macho_loader.cpp", "WARN", "Real Mach-O 64-bit / Fat header, LC_SEGMENT_64 mapper, LC_SYMTAB, LC_DYLD_CHAINED_FIXUPS import reader, and FairPlay cryptid audit. Rebase/bind patching pending."),
+        Triple("arm64_engine.cpp", "WARN", "mmap() guest arena, X0-X30/SP/PSTATE state, A64 interpreter (NOP/HINT/RET/BR/BLR/B/BL/ADR/ADRP/MOV/MOVZ/MOVN/MOVK/ADD/SUB/ADDS/SUBS/CBZ/CBNZ/STP/LDP/LDR/STR/SVC) with honest trap-on-unimplemented."),
         Triple("ios_runtime.cpp", "BLOCKED", "Audits /System/Library & /usr/lib dependencies; Objective-C, Foundation, UIKit, and GameKit shims unimplemented."),
         Triple("metal_vulkan_backend.cpp", "BLOCKED", "Vulkan loader version probe; Metal AIR→SPIR-V translator and MTLCommandQueue/pipeline layer missing."),
         Triple("audio_engine.cpp", "PASS", "Real AAudio low-latency stereo PCM float stream open/close lifecycle."),

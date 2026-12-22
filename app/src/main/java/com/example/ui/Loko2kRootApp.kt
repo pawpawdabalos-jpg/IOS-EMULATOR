@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.NavigationTab
 import com.example.core.model.OverlayScreen
-import com.example.ui.screens.ControllerLabScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DataManagerScreen
 import com.example.ui.screens.GameDetailOverlayScreen
@@ -285,14 +284,6 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                 LaunchDiagnosticsOverlayScreen(
                                     state = launchState,
                                     onOpenNativeDocs = { viewModel.pushOverlay(OverlayScreen.NativeArchitectureDocs) },
-                                    onBack = viewModel::popOverlay
-                                )
-                            }
-                            OverlayScreen.ControllerLab -> Box(contentModifier) {
-                                ControllerLabScreen(
-                                    config = config,
-                                    telemetry = telemetry,
-                                    onUpdateConfig = viewModel::updateConfig,
                                     onBack = viewModel::popOverlay
                                 )
                             }

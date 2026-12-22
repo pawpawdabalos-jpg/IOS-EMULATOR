@@ -224,11 +224,11 @@ class SystemDiagnostics(
             PreflightCheckItem(
                 id = "step_10",
                 stepNumber = 10,
-                title = "Audio & Controller Subsystems",
+                title = "Audio Subsystem (AAudio)",
                 subsystem = "I/O",
                 status = CheckStatus.PASS,
-                summary = "${telemetry.audioSampleRateHz} Hz / ${telemetry.audioFramesPerBuffer} frames · ${telemetry.connectedControllers.size} BT gamepad(s)",
-                detail = "Touchscreen virtual basketball layout ready. ${if (telemetry.connectedControllers.isEmpty()) "No external gamepad detected." else telemetry.connectedControllers.joinToString()}"
+                summary = "${telemetry.audioSampleRateHz} Hz / ${telemetry.audioFramesPerBuffer} frames",
+                detail = "Using the game's built-in touch controls (no custom overlay required)."
             ),
             PreflightCheckItem(
                 id = "step_11",
@@ -269,7 +269,7 @@ class SystemDiagnostics(
         PreflightCheckItem("t7", 7, "Audit iOS Frameworks & Dylibs", "iOS Runtime", CheckStatus.BLOCKED, "Missing UIKit / GameKit / Arcade shims", "Apple Arcade titles require GameKit entitlements, UIKit, Foundation, and AVFoundation shims."),
         PreflightCheckItem("t8", 8, "ARM64 CPU Engine", "Native Engine", if (telemetry.nativeLibraryLoaded) CheckStatus.PASS else CheckStatus.FAIL, if (telemetry.nativeLibraryLoaded) "Native .so loaded" else "NDK build required (libloko2k_engine.so absent)", "C++17 NDK source included under app/src/main/cpp/."),
         PreflightCheckItem("t9", 9, "Vulkan & Metal Translation", "Graphics", if (telemetry.vulkanSupported) CheckStatus.BLOCKED else CheckStatus.FAIL, telemetry.vulkanVersionString, "Hardware Vulkan check runs live; Metal AIR→SPIR-V translation is incomplete."),
-        PreflightCheckItem("t10", 10, "Audio & Controller Subsystems", "I/O", CheckStatus.PASS, "${telemetry.audioSampleRateHz} Hz ready · ${telemetry.connectedControllers.size} gamepad(s)", "Basketball-style virtual controller layout & Bluetooth input ready."),
+        PreflightCheckItem("t10", 10, "Audio Subsystem (AAudio)", "I/O", CheckStatus.PASS, "${telemetry.audioSampleRateHz} Hz ready", "Game uses its built-in touch controls."),
         PreflightCheckItem("t11", 11, "Attempt Native Execution", "Execution", CheckStatus.BLOCKED, "Blocked until steps 1–9 clear", "Pressing PLAY calls EmulatorBridge directly—no simulated gameplay."),
         PreflightCheckItem("t12", 12, "Diagnostic Result & Crash Report", "Diagnostics", CheckStatus.PENDING, "Not yet attempted", "Real execution errors and missing APIs are logged persistently.")
     )

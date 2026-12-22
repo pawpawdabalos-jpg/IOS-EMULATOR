@@ -207,7 +207,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
-    out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) + " | ChainedFixups: " + (img.hasChainedFixups ? "YES" : "NO") + "\n";
+    out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
+           " | ChainedFixups: " + (img.hasChainedFixups ? "YES" : "NO") +
+           " (imports=" + std::to_string(img.chainedImportCount) + ")\n";
+    if (!img.chainedImportSample.empty()) {
+        out += "Sample imports: ";
+        for (size_t i = 0; i < img.chainedImportSample.size(); ++i) {
+            if (i > 0) out += ", ";
+            out += img.chainedImportSample[i];
+        }
+        out += "\n";
+    }
 
     std::vector<std::string> missing;
     gRuntime.auditDylibs(img.linkedDylibs, missing);
