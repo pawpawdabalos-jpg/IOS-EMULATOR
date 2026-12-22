@@ -436,6 +436,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeGetLastError(JNIEnv* env, job
     return env->NewStringUTF(gLastError.c_str());
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_EmulatorBridge_nativeSetDisplayMetrics(
+    JNIEnv*,
+    jobject,
+    jfloat widthPt,
+    jfloat heightPt,
+    jfloat scale
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gRuntime.setDisplayMetrics(static_cast<double>(widthPt), static_cast<double>(heightPt), static_cast<double>(scale));
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     JNIEnv* env,
@@ -677,6 +689,86 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         out += "  -> " + in.str() + "\n";
                                         gCpu.resumeFromShim(rx);
                                         continue;
+                                    }
+                                }
+                            }
+                            // Clean-room UIKit: UIScreen (backed by real Android DisplayMetrics)
+                            std::string rxBindSym;
+                            const bool isUIScreenClass =
+                                resolveChainedImportName(img, rx, rxBindSym) &&
+                                stripObjcClassPrefix(rxBindSym) == "UIScreen";
+                            if (isUIScreenClass && selStr == "mainScreen") {
+                                const uint64_t scrHandle = gRuntime.getOrCreateMainScreen();
+                                std::ostringstream sn;
+                                sn << "HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x"
+                                   << std::hex << scrHandle;
+                                out += "  -> " + sn.str() + "\n";
+                                gCpu.resumeFromShim(scrHandle);
+                                continue;
+                            }
+                            {
+                                std::string instCls;
+                                uint64_t instClsPtr = 0;
+                                if (gRuntime.lookupObjectInstance(rx, instCls, instClsPtr)) {
+                                    if (instCls == "UIScreen") {
+                                        if ((selStr == "bounds" || selStr == "nativeBounds") &&
+                                            gRuntime.displayWidthPt() > 0.0 && gRuntime.displayHeightPt() > 0.0) {
+                                            const double mult = (selStr == "nativeBounds") ? gRuntime.displayScale() : 1.0;
+                                            const double w = gRuntime.displayWidthPt() * mult;
+                                            const double h = gRuntime.displayHeightPt() * mult;
+                                            gCpu.resumeFromShim(0);
+                                            gCpu.setDoubleReg(0, 0.0);
+                                            gCpu.setDoubleReg(1, 0.0);
+                                            gCpu.setDoubleReg(2, w);
+                                            gCpu.setDoubleReg(3, h);
+                                            std::ostringstream bn;
+                                            bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                               << "]) -> CGRect{{0, 0}, {" << w << ", " << h << "}} (D0..D3)";
+                                            out += "  -> " + bn.str() + "\n";
+                                            continue;
+                                        }
+                                        if ((selStr == "scale" || selStr == "nativeScale") &&
+                                            gRuntime.displayScale() > 0.0) {
+                                            const double sc = gRuntime.displayScale();
+                                            gCpu.resumeFromShim(0);
+                                            gCpu.setDoubleReg(0, sc);
+                                            std::ostringstream scNote;
+                                            scNote << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                                   << "]) -> " << sc << " (D0)";
+                                            out += "  -> " + scNote.str() + "\n";
+                                            continue;
+                                        }
+                                    } else if (instCls == "UIWindow") {
+                                        if (selStr == "initWithFrame:") {
+                                            const double x = gCpu.getDoubleReg(0);
+                                            const double y = gCpu.getDoubleReg(1);
+                                            const double w = gCpu.getDoubleReg(2);
+                                            const double h = gCpu.getDoubleReg(3);
+                                            gRuntime.setWindowFrame(rx, x, y, w, h);
+                                            std::ostringstream wn;
+                                            wn << "HLE objc_msgSend([" << rxDesc << " initWithFrame:{{"
+                                               << x << ", " << y << "}, {" << w << ", " << h
+                                               << "}}]) -> 0x" << std::hex << rx;
+                                            out += "  -> " + wn.str() + "\n";
+                                            gCpu.resumeFromShim(rx);
+                                            continue;
+                                        }
+                                        if (selStr == "setRootViewController:") {
+                                            const uint64_t vc = gCpu.state().x[2];
+                                            gRuntime.setWindowRootVC(rx, vc);
+                                            std::ostringstream wn;
+                                            wn << "HLE objc_msgSend([" << rxDesc << " setRootViewController:"
+                                               << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), vc) << "])";
+                                            out += "  -> " + wn.str() + "\n";
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
+                                        if (selStr == "makeKeyAndVisible") {
+                                            gRuntime.setWindowKeyAndVisible(rx, true);
+                                            out += "  -> HLE objc_msgSend([" + rxDesc + " makeKeyAndVisible]) (state tracked)\n";
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
                                     }
                                 }
                             }

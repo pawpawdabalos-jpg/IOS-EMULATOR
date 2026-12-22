@@ -44,6 +44,8 @@ public:
     void enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
     void resumeFromShim(uint64_t returnValueX0);
+    void setDoubleReg(uint32_t idx, double value);
+    double getDoubleReg(uint32_t idx) const;
     std::string formatRegisterDump() const;
     uint8_t* memoryBase() const { return memoryBase_; }
     size_t memorySize() const { return memorySize_; }
@@ -82,6 +84,14 @@ public:
     bool lookupStringObject(uint64_t handle, std::string& outValue) const;
     uint64_t createObjectInstance(const std::string& className, uint64_t guestClassPtr = 0);
     bool lookupObjectInstance(uint64_t handle, std::string& outClassName, uint64_t& outGuestClassPtr) const;
+    void setDisplayMetrics(double widthPt, double heightPt, double scale);
+    double displayWidthPt() const { return displayWidthPt_; }
+    double displayHeightPt() const { return displayHeightPt_; }
+    double displayScale() const { return displayScale_; }
+    uint64_t getOrCreateMainScreen();
+    void setWindowFrame(uint64_t windowHandle, double x, double y, double w, double h);
+    void setWindowRootVC(uint64_t windowHandle, uint64_t vcHandle);
+    void setWindowKeyAndVisible(uint64_t windowHandle, bool visible);
     void resetShimState();
 
 private:
@@ -89,10 +99,23 @@ private:
         std::string className;
         uint64_t guestClassPtr = 0;
     };
+    struct WindowRecord {
+        double x = 0.0;
+        double y = 0.0;
+        double w = 0.0;
+        double h = 0.0;
+        uint64_t rootViewController = 0;
+        bool keyAndVisible = false;
+    };
     std::vector<uint64_t> autoreleasePoolStack_;
     uint64_t nextPoolToken_ = 0x100001ULL;
     std::unordered_map<uint64_t, std::string> stringObjects_;
     std::unordered_map<uint64_t, SyntheticObject> objectInstances_;
+    std::unordered_map<uint64_t, WindowRecord> windows_;
+    uint64_t mainScreenHandle_ = 0;
+    double displayWidthPt_ = 0.0;
+    double displayHeightPt_ = 0.0;
+    double displayScale_ = 1.0;
     uint64_t nextObjectHandle_ = 0x1F800000ULL;
 };
 

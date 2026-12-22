@@ -84,6 +84,7 @@ object EmulatorBridge {
             val loadErrorMsg = if (loadRc != 0) nativeGetLastError() else null
 
             if (initRc != 0) {
+                syncDisplayMetrics()
                 val tracePreview = try {
                     nativeTraceEntry("$appBundlePath/$executableName", 256)
                 } catch (e: Throwable) {
@@ -146,9 +147,22 @@ object EmulatorBridge {
                 "Linker detail: $loadError"
         }
         return try {
+            syncDisplayMetrics()
             nativeTraceEntry(executableFullPath, maxSteps)
         } catch (e: Throwable) {
             "JNI trace error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun syncDisplayMetrics() {
+        try {
+            val dm = android.content.res.Resources.getSystem().displayMetrics
+            val scale = dm.density.coerceAtLeast(1f)
+            val widthPt = maxOf(dm.widthPixels, dm.heightPixels) / scale
+            val heightPt = minOf(dm.widthPixels, dm.heightPixels) / scale
+            nativeSetDisplayMetrics(widthPt, heightPt, scale)
+        } catch (_: Throwable) {
+            // Leave native defaults untouched if system metrics unavailable
         }
     }
 
@@ -182,6 +196,7 @@ object EmulatorBridge {
         rightY: Float
     )
     external fun nativeGetLastError(): String
+    external fun nativeSetDisplayMetrics(widthPt: Float, heightPt: Float, scale: Float)
     external fun nativeTraceEntry(executablePath: String, maxSteps: Int): String
 }
 

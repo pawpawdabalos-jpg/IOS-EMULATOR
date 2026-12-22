@@ -61,6 +61,19 @@ void Arm64Engine::resumeFromShim(uint64_t returnValueX0) {
     lastTrapTarget_ = 0;
 }
 
+void Arm64Engine::setDoubleReg(uint32_t idx, double value) {
+    if (idx >= state_.v.size()) return;
+    state_.v[idx].hi = 0;
+    std::memcpy(&state_.v[idx].lo, &value, sizeof(double));
+}
+
+double Arm64Engine::getDoubleReg(uint32_t idx) const {
+    if (idx >= state_.v.size()) return 0.0;
+    double value = 0.0;
+    std::memcpy(&value, &state_.v[idx].lo, sizeof(double));
+    return value;
+}
+
 void Arm64Engine::enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {
     state_.pc = methodPc;
     state_.x[0] = x0;
@@ -148,6 +161,42 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         state_.pc += 4;
         state_.instructionsExecuted++;
         return EngineStatus::Ok;
+    }
+
+    // FMOV (scalar register move: S/D)
+    if ((insn & 0xFFBFFC00u) == 0x1E204000u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (isD) {
+            state_.v[rd].lo = state_.v[rn].lo;
+            state_.v[rd].hi = 0;
+        } else {
+            state_.v[rd].lo = state_.v[rn].lo & 0xFFFFFFFFULL;
+            state_.v[rd].hi = 0;
+        }
+        tr << "FMOV " << (isD ? "D" : "S") << rd << ", " << (isD ? "D" : "S") << rn;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // MOV Vd.16B/8B, Vn.16B/8B (ORR alias where Rm == Rn)
+    if ((insn & 0xBFE0FC00u) == 0x0EA01C00u) {
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (rm == rn) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            state_.v[rd].lo = state_.v[rn].lo;
+            state_.v[rd].hi = isQ ? state_.v[rn].hi : 0;
+            tr << "MOV V" << rd << (isQ ? ".16B" : ".8B") << ", V" << rn << (isQ ? ".16B" : ".8B");
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
     }
 
     // CBZ / CBNZ (32/64-bit)

@@ -42,6 +42,8 @@ void IosRuntime::resetShimState() {
     nextPoolToken_ = 0x100001ULL;
     stringObjects_.clear();
     objectInstances_.clear();
+    windows_.clear();
+    mainScreenHandle_ = 0;
     nextObjectHandle_ = 0x1F800000ULL;
 }
 
@@ -72,6 +74,35 @@ bool IosRuntime::lookupObjectInstance(uint64_t handle, std::string& outClassName
     outClassName = it->second.className;
     outGuestClassPtr = it->second.guestClassPtr;
     return true;
+}
+
+void IosRuntime::setDisplayMetrics(double widthPt, double heightPt, double scale) {
+    if (widthPt > 0.0) displayWidthPt_ = widthPt;
+    if (heightPt > 0.0) displayHeightPt_ = heightPt;
+    if (scale > 0.0) displayScale_ = scale;
+}
+
+uint64_t IosRuntime::getOrCreateMainScreen() {
+    if (mainScreenHandle_ == 0) {
+        mainScreenHandle_ = createObjectInstance("UIScreen", 0);
+    }
+    return mainScreenHandle_;
+}
+
+void IosRuntime::setWindowFrame(uint64_t windowHandle, double x, double y, double w, double h) {
+    auto& win = windows_[windowHandle];
+    win.x = x;
+    win.y = y;
+    win.w = w;
+    win.h = h;
+}
+
+void IosRuntime::setWindowRootVC(uint64_t windowHandle, uint64_t vcHandle) {
+    windows_[windowHandle].rootViewController = vcHandle;
+}
+
+void IosRuntime::setWindowKeyAndVisible(uint64_t windowHandle, bool visible) {
+    windows_[windowHandle].keyAndVisible = visible;
 }
 
 bool IosRuntime::handleMinimalMsgSend(
