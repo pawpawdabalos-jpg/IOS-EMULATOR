@@ -120,10 +120,16 @@ public:
     void setObjStrProp(uint64_t handle, const std::string& key, const std::string& value);
     bool getObjStrProp(uint64_t handle, const std::string& key, std::string& outValue) const;
     void arrayAppend(uint64_t arrHandle, uint64_t item);
+    void arrayClear(uint64_t arrHandle);
+    void arrayInsert(uint64_t arrHandle, size_t idx, uint64_t item);
+    void arrayReplace(uint64_t arrHandle, size_t idx, uint64_t item);
+    void arrayRemoveAt(uint64_t arrHandle, size_t idx);
+    void arrayRemoveObject(uint64_t arrHandle, uint64_t item);
     const std::vector<uint64_t>* arrayItems(uint64_t arrHandle) const;
     void dictSet(uint64_t dictHandle, const std::string& key, uint64_t val);
     bool dictGet(uint64_t dictHandle, const std::string& key, uint64_t& outVal) const;
     void dictRemove(uint64_t dictHandle, const std::string& key);
+    void dictClear(uint64_t dictHandle);
     const std::unordered_map<std::string, uint64_t>* dictItems(uint64_t dictHandle) const;
     uint64_t getOrCreateHleClass(const std::string& className);
     bool lookupHleClass(uint64_t handle, std::string& outClassName) const;

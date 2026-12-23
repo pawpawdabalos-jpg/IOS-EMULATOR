@@ -1,4 +1,6 @@
 #include "loko2k_subsystems.h"
+#include <algorithm>
+#include <cstddef>
 #include <sstream>
 
 namespace loko2k {
@@ -240,6 +242,41 @@ void IosRuntime::arrayAppend(uint64_t arrHandle, uint64_t item) {
     arrayStore_[arrHandle].push_back(item);
 }
 
+void IosRuntime::arrayClear(uint64_t arrHandle) {
+    auto it = arrayStore_.find(arrHandle);
+    if (it != arrayStore_.end()) it->second.clear();
+}
+
+void IosRuntime::arrayInsert(uint64_t arrHandle, size_t idx, uint64_t item) {
+    auto& vec = arrayStore_[arrHandle];
+    if (idx >= vec.size()) {
+        vec.push_back(item);
+    } else {
+        vec.insert(vec.begin() + static_cast<std::ptrdiff_t>(idx), item);
+    }
+}
+
+void IosRuntime::arrayReplace(uint64_t arrHandle, size_t idx, uint64_t item) {
+    auto it = arrayStore_.find(arrHandle);
+    if (it != arrayStore_.end() && idx < it->second.size()) {
+        it->second[idx] = item;
+    }
+}
+
+void IosRuntime::arrayRemoveAt(uint64_t arrHandle, size_t idx) {
+    auto it = arrayStore_.find(arrHandle);
+    if (it != arrayStore_.end() && idx < it->second.size()) {
+        it->second.erase(it->second.begin() + static_cast<std::ptrdiff_t>(idx));
+    }
+}
+
+void IosRuntime::arrayRemoveObject(uint64_t arrHandle, uint64_t item) {
+    auto it = arrayStore_.find(arrHandle);
+    if (it == arrayStore_.end()) return;
+    auto& vec = it->second;
+    vec.erase(std::remove(vec.begin(), vec.end(), item), vec.end());
+}
+
 const std::vector<uint64_t>* IosRuntime::arrayItems(uint64_t arrHandle) const {
     auto it = arrayStore_.find(arrHandle);
     return (it == arrayStore_.end()) ? nullptr : &it->second;
@@ -261,6 +298,11 @@ bool IosRuntime::dictGet(uint64_t dictHandle, const std::string& key, uint64_t& 
 void IosRuntime::dictRemove(uint64_t dictHandle, const std::string& key) {
     auto dIt = dictStore_.find(dictHandle);
     if (dIt != dictStore_.end()) dIt->second.erase(key);
+}
+
+void IosRuntime::dictClear(uint64_t dictHandle) {
+    auto dIt = dictStore_.find(dictHandle);
+    if (dIt != dictStore_.end()) dIt->second.clear();
 }
 
 const std::unordered_map<std::string, uint64_t>* IosRuntime::dictItems(uint64_t dictHandle) const {
