@@ -797,7 +797,28 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "invalidate";
     }
     if (clsName == "NSRunLoop") {
-        return sel == "addTimer:forMode:" || sel == "performSelector:target:argument:order:modes:";
+        return sel == "addTimer:forMode:" || sel == "addPort:forMode:" ||
+            sel == "removePort:forMode:" || sel == "performSelector:target:argument:order:modes:" ||
+            sel == "runMode:beforeDate:" || sel == "limitDateForMode:" || sel == "currentMode";
+    }
+    if (clsName == "NSThread") {
+        return sel == "isMainThread" || sel == "name" || sel == "setName:" ||
+            sel == "threadDictionary" || sel == "qualityOfService" || sel == "setQualityOfService:" ||
+            sel == "threadPriority" || sel == "setThreadPriority:" ||
+            sel == "stackSize" || sel == "setStackSize:" ||
+            sel == "start" || sel == "cancel" ||
+            sel == "isCancelled" || sel == "isExecuting" || sel == "isFinished";
+    }
+    if (clsName == "NSLock" || clsName == "NSRecursiveLock") {
+        return sel == "lock" || sel == "unlock" || sel == "tryLock" ||
+            sel == "name" || sel == "setName:";
+    }
+    if (clsName == "NSMachPort" || clsName == "NSPort") {
+        return sel == "setDelegate:" || sel == "delegate" ||
+            sel == "scheduleInRunLoop:forMode:" || sel == "removeFromRunLoop:forMode:" ||
+            sel == "invalidate" || sel == "isValid" ||
+            sel == "sendBeforeDate:components:from:reserved:" ||
+            sel == "sendBeforeDate:msgid:components:from:reserved:";
     }
     if (clsName == "EAGLContext") {
         return sel == "initWithAPI:" || sel == "initWithAPI:sharegroup:";
@@ -894,6 +915,13 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "UIView" || clsName == "VCBoot_GlView") return sel == "layerClass";
     if (clsName == "CADisplayLink") return sel == "displayLinkWithTarget:selector:";
     if (clsName == "NSRunLoop") return sel == "mainRunLoop" || sel == "currentRunLoop";
+    if (clsName == "NSThread") {
+        return sel == "currentThread" || sel == "mainThread" || sel == "isMainThread" ||
+            sel == "isMultiThreaded" || sel == "sleepForTimeInterval:" ||
+            sel == "sleepUntilDate:" || sel == "detachNewThreadSelector:toTarget:withObject:" ||
+            sel == "detachNewThreadWithBlock:";
+    }
+    if (clsName == "NSMachPort" || clsName == "NSPort") return sel == "port";
     if (clsName == "EAGLContext") return sel == "setCurrentContext:";
     if (clsName == "AVAudioSession") return sel == "sharedInstance";
     return false;
@@ -1089,6 +1117,31 @@ bool tryHandleExtendedObjcMsgSend(
             const uint64_t rl = ctx.runtime.getOrCreateSingleton("NSRunLoop");
             logHle(ctx, "HLE [NSRunLoop " + selStr + "] -> singleton");
             ctx.cpu.resumeFromShim(rl);
+            return true;
+        }
+        if (rxBindCls == "NSThread") {
+            if (selStr == "currentThread" || selStr == "mainThread") {
+                const uint64_t th = ctx.runtime.getOrCreateSingleton("NSThread");
+                ctx.runtime.setObjProp(th, "isMainThread", 1);
+                logHle(ctx, "HLE [NSThread " + selStr + "] -> main singleton");
+                ctx.cpu.resumeFromShim(th);
+                return true;
+            }
+            if (selStr == "isMainThread") { ctx.cpu.resumeFromShim(1); return true; }
+            if (selStr == "isMultiThreaded") { ctx.cpu.resumeFromShim(1); return true; }
+            if (selStr == "sleepForTimeInterval:" || selStr == "sleepUntilDate:" ||
+                selStr == "detachNewThreadSelector:toTarget:withObject:" ||
+                selStr == "detachNewThreadWithBlock:") {
+                logHle(ctx, "HLE [NSThread " + selStr + "] (deferred in trace)");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+        }
+        if ((rxBindCls == "NSMachPort" || rxBindCls == "NSPort") && selStr == "port") {
+            const uint64_t p = ctx.runtime.createObjectInstance(rxBindCls, 0);
+            ctx.runtime.setObjProp(p, "valid", 1);
+            logHle(ctx, "HLE [" + rxBindCls + " port] -> instance");
+            ctx.cpu.resumeFromShim(p);
             return true;
         }
         if (rxBindCls == "EAGLContext" && selStr == "setCurrentContext:") {
@@ -1720,8 +1773,114 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSRunLoop") {
-        if (selStr == "addTimer:forMode:" || selStr == "performSelector:target:argument:order:modes:") {
+        if (selStr == "addTimer:forMode:" || selStr == "addPort:forMode:" ||
+            selStr == "removePort:forMode:" || selStr == "performSelector:target:argument:order:modes:") {
+            logHle(ctx, "HLE [NSRunLoop " + selStr + "] (tracked)");
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "runMode:beforeDate:" || selStr == "limitDateForMode:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "currentMode") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("kCFRunLoopDefaultMode"));
+            return true;
+        }
+    }
+
+    if (instCls == "NSThread") {
+        if (selStr == "isMainThread") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "isMainThread", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "threadDictionary") {
+            uint64_t d = 0;
+            if (!ctx.runtime.getObjProp(rx, "threadDict", d) || d == 0) {
+                d = ctx.runtime.createObjectInstance("NSMutableDictionary", 0);
+                ctx.runtime.setObjProp(rx, "threadDict", d);
+            }
+            ctx.cpu.resumeFromShim(d);
+            return true;
+        }
+        if (selStr == "setName:") {
+            std::string n;
+            readObjcStrOrCFStr(ctx, st.x[2], n);
+            ctx.runtime.setObjStrProp(rx, "name", n);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "name") {
+            std::string n;
+            ctx.runtime.getObjStrProp(rx, "name", n);
+            ctx.cpu.resumeFromShim(n.empty() ? 0ULL : ctx.runtime.createStringObject(n));
+            return true;
+        }
+        if (selStr == "setQualityOfService:") { ctx.runtime.setObjProp(rx, "qos", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "qualityOfService") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "qos", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setThreadPriority:") { ctx.runtime.setObjDoubleProp(rx, "prio", ctx.cpu.getDoubleReg(0)); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "threadPriority") { double p = 0.5; ctx.runtime.getObjDoubleProp(rx, "prio", p); setDoubleRet(ctx, p); return true; }
+        if (selStr == "setStackSize:") { ctx.runtime.setObjProp(rx, "stackSize", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "stackSize") { uint64_t v = 512 * 1024; ctx.runtime.getObjProp(rx, "stackSize", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "start" || selStr == "cancel" || selStr == "isCancelled" || selStr == "isFinished") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "isExecuting") { ctx.cpu.resumeFromShim(1); return true; }
+    }
+
+    if (instCls == "NSLock" || instCls == "NSRecursiveLock") {
+        if (selStr == "lock" || selStr == "unlock") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "tryLock") { ctx.cpu.resumeFromShim(1); return true; }
+        if (selStr == "setName:") {
+            std::string n;
+            readObjcStrOrCFStr(ctx, st.x[2], n);
+            ctx.runtime.setObjStrProp(rx, "name", n);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "name") {
+            std::string n;
+            ctx.runtime.getObjStrProp(rx, "name", n);
+            ctx.cpu.resumeFromShim(n.empty() ? 0ULL : ctx.runtime.createStringObject(n));
+            return true;
+        }
+    }
+
+    if (instCls == "NSMachPort" || instCls == "NSPort") {
+        if (selStr == "setDelegate:") {
+            ctx.runtime.setObjProp(rx, "delegate", st.x[2]);
+            logHle(ctx, "HLE [" + instCls + " setDelegate:] (tracked)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "delegate") {
+            uint64_t d = 0;
+            ctx.runtime.getObjProp(rx, "delegate", d);
+            ctx.cpu.resumeFromShim(d);
+            return true;
+        }
+        if (selStr == "scheduleInRunLoop:forMode:" || selStr == "removeFromRunLoop:forMode:") {
+            logHle(ctx, "HLE [" + instCls + " " + selStr + "] (tracked)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "invalidate") {
+            ctx.runtime.setObjProp(rx, "valid", 0);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "isValid") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "valid", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "sendBeforeDate:components:from:reserved:" ||
+            selStr == "sendBeforeDate:msgid:components:from:reserved:") {
+            ctx.cpu.resumeFromShim(1);
             return true;
         }
     }
