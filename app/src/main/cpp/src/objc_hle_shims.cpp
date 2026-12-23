@@ -800,6 +800,22 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "setCancelsTouchesInView:" || sel == "setDelaysTouchesBegan:" ||
             sel == "setDelaysTouchesEnded:" || sel == "setEnabled:";
     }
+    if (clsName == "AVAudioSession") {
+        return sel == "setCategory:error:" || sel == "setCategory:withOptions:error:" ||
+            sel == "setCategory:mode:options:error:" || sel == "setActive:error:" ||
+            sel == "setActive:withOptions:error:" || sel == "category" ||
+            sel == "sampleRate" || sel == "preferredSampleRate" ||
+            sel == "setPreferredSampleRate:error:" || sel == "IOBufferDuration" ||
+            sel == "preferredIOBufferDuration" || sel == "setPreferredIOBufferDuration:error:" ||
+            sel == "outputNumberOfChannels" || sel == "isOtherAudioPlaying" ||
+            sel == "secondaryAudioShouldBeSilencedHint" || sel == "overrideOutputAudioPort:error:";
+    }
+    if (clsName == "UIViewController") {
+        return sel == "view" || sel == "setView:" || sel == "viewDidLoad" ||
+            sel == "supportedInterfaceOrientations" || sel == "prefersStatusBarHidden" ||
+            sel == "prefersHomeIndicatorAutoHidden" || sel == "setNeedsStatusBarAppearanceUpdate" ||
+            sel == "setNeedsUpdateOfHomeIndicatorAutoHidden" || sel == "shouldAutorotate";
+    }
     return false;
 }
 
@@ -833,6 +849,7 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "CADisplayLink") return sel == "displayLinkWithTarget:selector:";
     if (clsName == "NSRunLoop") return sel == "mainRunLoop" || sel == "currentRunLoop";
     if (clsName == "EAGLContext") return sel == "setCurrentContext:";
+    if (clsName == "AVAudioSession") return sel == "sharedInstance";
     return false;
 }
 
@@ -1031,6 +1048,12 @@ bool tryHandleExtendedObjcMsgSend(
         if (rxBindCls == "EAGLContext" && selStr == "setCurrentContext:") {
             logHle(ctx, "HLE [EAGLContext setCurrentContext:] -> NO (OpenGL ES/Metal backend unimplemented)");
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (rxBindCls == "AVAudioSession" && selStr == "sharedInstance") {
+            const uint64_t sess = ctx.runtime.getOrCreateSingleton("AVAudioSession");
+            logHle(ctx, "HLE [AVAudioSession sharedInstance] -> singleton");
+            ctx.cpu.resumeFromShim(sess);
             return true;
         }
     }
@@ -1601,6 +1624,65 @@ bool tryHandleExtendedObjcMsgSend(
             selStr == "setCancelsTouchesInView:" || selStr == "setDelaysTouchesBegan:" ||
             selStr == "setDelaysTouchesEnded:" || selStr == "setEnabled:") {
             ctx.cpu.resumeFromShim(selStr == "initWithTarget:action:" ? rx : 0);
+            return true;
+        }
+    }
+
+    if (instCls == "AVAudioSession") {
+        if (selStr == "setCategory:error:" || selStr == "setCategory:withOptions:error:" ||
+            selStr == "setCategory:mode:options:error:") {
+            std::string cat;
+            readObjcStrOrCFStr(ctx, st.x[2], cat);
+            ctx.runtime.setObjStrProp(rx, "category", cat);
+            logHle(ctx, "HLE [AVAudioSession " + selStr + " \"" + cat + "\"] -> YES");
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "category") {
+            std::string cat = "AVAudioSessionCategoryAmbient";
+            ctx.runtime.getObjStrProp(rx, "category", cat);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(cat));
+            return true;
+        }
+        if (selStr == "setActive:error:" || selStr == "setActive:withOptions:error:" ||
+            selStr == "setPreferredSampleRate:error:" || selStr == "setPreferredIOBufferDuration:error:" ||
+            selStr == "overrideOutputAudioPort:error:") {
+            logHle(ctx, "HLE [AVAudioSession " + selStr + "] -> YES (AAudio 48kHz host)");
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "sampleRate" || selStr == "preferredSampleRate") { setDoubleRet(ctx, 48000.0); return true; }
+        if (selStr == "IOBufferDuration" || selStr == "preferredIOBufferDuration") { setDoubleRet(ctx, 256.0 / 48000.0); return true; }
+        if (selStr == "outputNumberOfChannels") { ctx.cpu.resumeFromShim(2); return true; }
+        if (selStr == "isOtherAudioPlaying" || selStr == "secondaryAudioShouldBeSilencedHint") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "UIViewController") {
+        if (selStr == "setView:") {
+            ctx.runtime.setObjProp(rx, "view", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "view") {
+            uint64_t v = 0;
+            if (!ctx.runtime.getObjProp(rx, "view", v) || v == 0) {
+                v = ctx.runtime.createObjectInstance("UIView", 0);
+                ctx.runtime.setObjProp(rx, "view", v);
+            }
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "supportedInterfaceOrientations") { ctx.cpu.resumeFromShim(24); return true; } // UIInterfaceOrientationMaskLandscape
+        if (selStr == "prefersStatusBarHidden" || selStr == "prefersHomeIndicatorAutoHidden" || selStr == "shouldAutorotate") {
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "viewDidLoad" || selStr == "setNeedsStatusBarAppearanceUpdate" ||
+            selStr == "setNeedsUpdateOfHomeIndicatorAutoHidden") {
+            ctx.cpu.resumeFromShim(0);
             return true;
         }
     }

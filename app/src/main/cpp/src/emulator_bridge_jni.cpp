@@ -354,6 +354,38 @@ std::string describeObjcReceiver(
     return "<unresolved objc_object>";
 }
 
+bool readAnyStringObject(
+    const loko2k::MachOImage& img,
+    const uint8_t* mem,
+    size_t memSize,
+    uint64_t handle,
+    std::string& outVal
+) {
+    if (handle == 0) return false;
+    if (gRuntime.lookupStringObject(handle, outVal)) return true;
+    if (!mem || (handle & (1ULL << 63)) != 0 || handle + 32 > memSize) return false;
+    uint64_t isa = 0;
+    std::memcpy(&isa, mem + handle, 8);
+    if ((isa & (1ULL << 63)) == 0) return false;
+    const std::string bindDesc = describeChainedBind(img, isa);
+    if (bindDesc.find("CFConstantStringClassReference") == std::string::npos) return false;
+    uint64_t cStrPtr = 0;
+    uint64_t len = 0;
+    std::memcpy(&cStrPtr, mem + handle + 16, 8);
+    std::memcpy(&len, mem + handle + 24, 8);
+    if (len > 4096 || cStrPtr == 0 || cStrPtr >= memSize) return false;
+    if (len == 0) {
+        outVal.clear();
+        return true;
+    }
+    const std::string lit = readGuestCString(mem, memSize, cStrPtr, static_cast<size_t>(len) + 1u);
+    if (!lit.empty()) {
+        outVal = lit;
+        return true;
+    }
+    return false;
+}
+
 std::string resolveClassNameForAlloc(
     const loko2k::MachOImage& img,
     const uint8_t* mem,
@@ -597,6 +629,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t nextCStringAddr = 0x1F700000ULL;
     const uint64_t cStringArenaEnd = 0x1F7FFF00ULL;
     bool enteredAppDelegate = false;
+    size_t nilMsgSendCount = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
@@ -1037,6 +1070,75 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 continue;
                             }
                         }
+                        if (sym.name == "_objc_opt_self" || sym.name == "_objc_retainBlock") {
+                            gCpu.resumeFromShim(gCpu.state().x[0]);
+                            continue;
+                        }
+                        if (sym.name == "_objc_enumerationMutation") {
+                            gCpu.resumeFromShim(0);
+                            continue;
+                        }
+                        if (sym.name == "_objc_opt_isKindOfClass") {
+                            const uint64_t obj = gCpu.state().x[0];
+                            const uint64_t targetCls = gCpu.state().x[1];
+                            uint64_t res = 0;
+                            if (obj != 0 && targetCls != 0) {
+                                std::string instCls;
+                                uint64_t instClsPtr = 0;
+                                if (gRuntime.lookupObjectInstance(obj, instCls, instClsPtr)) {
+                                    uint64_t cur = instClsPtr;
+                                    for (int d = 0; d < 8 && cur != 0; ++d) {
+                                        if (cur == targetCls) { res = 1ULL; break; }
+                                        if ((cur & (1ULL << 63)) != 0 || cur + 16 > gCpu.memorySize()) break;
+                                        uint64_t superCls = 0;
+                                        std::memcpy(&superCls, gCpu.memoryBase() + cur + 8, 8);
+                                        if (superCls == cur) break;
+                                        cur = superCls;
+                                    }
+                                    if (res == 0) {
+                                        std::string tgtSym;
+                                        const std::string tgtName = resolveChainedImportName(img, targetCls, tgtSym)
+                                            ? stripObjcClassPrefix(tgtSym)
+                                            : readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), targetCls);
+                                        if (!tgtName.empty() && tgtName == instCls) res = 1ULL;
+                                    }
+                                }
+                            }
+                            std::ostringstream kn;
+                            kn << "HLE _objc_opt_isKindOfClass() -> " << (res ? "YES" : "NO");
+                            out += "  -> " + kn.str() + "\n";
+                            gCpu.resumeFromShim(res);
+                            continue;
+                        }
+                        if (sym.name == "_objc_opt_respondsToSelector") {
+                            const uint64_t obj = gCpu.state().x[0];
+                            const std::string querySel =
+                                readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[1], 128);
+                            bool hasResp = false;
+                            if (obj != 0 && !querySel.empty()) {
+                                std::string sVal;
+                                std::string instCls;
+                                uint64_t instClsPtr = 0;
+                                if (readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), obj, sVal)) {
+                                    hasResp = isHleInstanceSelectorImplemented("NSString", true, querySel);
+                                } else if (gRuntime.lookupObjectInstance(obj, instCls, instClsPtr)) {
+                                    hasResp = (instClsPtr != 0 &&
+                                        findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, querySel) != 0) ||
+                                        isHleInstanceSelectorImplemented(instCls, false, querySel);
+                                } else {
+                                    std::string bindSym;
+                                    const std::string bindCls =
+                                        resolveChainedImportName(img, obj, bindSym) ? stripObjcClassPrefix(bindSym) : "";
+                                    if (!bindCls.empty()) {
+                                        hasResp = isHleClassSelectorImplemented(bindCls, querySel);
+                                    }
+                                }
+                            }
+                            out += "  -> HLE _objc_opt_respondsToSelector(\"" + querySel + "\") -> " +
+                                   (hasResp ? "YES" : "NO") + "\n";
+                            gCpu.resumeFromShim(hasResp ? 1ULL : 0ULL);
+                            continue;
+                        }
                         if (sym.name == "_objc_msgSend" ||
                             sym.name == "_objc_msgSendSuper" ||
                             sym.name == "_objc_msgSendSuper2") {
@@ -1044,9 +1146,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t sel = gCpu.state().x[1];
                             const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
                             const bool isSuper = (sym.name == "_objc_msgSendSuper" || sym.name == "_objc_msgSendSuper2");
+                            if (!isSuper && rx == 0) {
+                                // Real libobjc.A.dylib ARM64 ABI: messaging nil is a no-op returning 0 / 0.0
+                                nilMsgSendCount++;
+                                if (nilMsgSendCount <= 25) {
+                                    out += "  -> HLE objc_msgSend([nil " +
+                                           (selStr.empty() ? "<sel>" : selStr) + "]) -> 0 (Obj-C nil no-op)\n";
+                                }
+                                gCpu.resumeFromShim(0);
+                                gCpu.setDoubleReg(0, 0.0);
+                                gCpu.setDoubleReg(1, 0.0);
+                                gCpu.setDoubleReg(2, 0.0);
+                                gCpu.setDoubleReg(3, 0.0);
+                                continue;
+                            }
                             if (isSuper && rx != 0 && rx <= gCpu.memorySize() && gCpu.memorySize() - rx >= 16) {
                                 uint64_t realRx = 0;
                                 std::memcpy(&realRx, gCpu.memoryBase() + rx, 8);
+                                if (realRx == 0) {
+                                    nilMsgSendCount++;
+                                    gCpu.resumeFromShim(0);
+                                    gCpu.setDoubleReg(0, 0.0);
+                                    gCpu.setDoubleReg(1, 0.0);
+                                    gCpu.setDoubleReg(2, 0.0);
+                                    gCpu.setDoubleReg(3, 0.0);
+                                    continue;
+                                }
                                 const std::string realDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), realRx);
                                 if (selStr == "initWithFrame:") {
                                     const double x = gCpu.getDoubleReg(0);
@@ -1220,7 +1345,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                                 if (selStr == "stringWithString:") {
                                     std::string val;
-                                    gRuntime.lookupStringObject(gCpu.state().x[2], val);
+                                    readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], val);
                                     const uint64_t strHandle = gRuntime.createStringObject(val);
                                     std::ostringstream sn;
                                     sn << "HLE objc_msgSend([NSString stringWithString:\"" << val
@@ -1238,7 +1363,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                             {
                                 std::string sVal;
-                                if (gRuntime.lookupStringObject(rx, sVal)) {
+                                if (readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), rx, sVal)) {
                                     if (selStr == "UTF8String" || selStr == "cStringUsingEncoding:") {
                                         const size_t need = sVal.size() + 1u;
                                         if (nextCStringAddr + need <= cStringArenaEnd &&
@@ -1264,7 +1389,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                     if (selStr == "isEqualToString:" || selStr == "isEqual:") {
                                         std::string other;
-                                        const bool hasOther = gRuntime.lookupStringObject(gCpu.state().x[2], other);
+                                        const bool hasOther = readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], other);
                                         const bool eq = hasOther && (sVal == other);
                                         std::ostringstream sn;
                                         sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
@@ -1275,7 +1400,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                     if (selStr == "hasPrefix:") {
                                         std::string pfx;
-                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], pfx);
+                                        const bool has = readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], pfx);
                                         const bool match = has && (sVal.rfind(pfx, 0) == 0);
                                         std::ostringstream sn;
                                         sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") hasPrefix:\""
@@ -1286,7 +1411,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                     if (selStr == "hasSuffix:") {
                                         std::string sfx;
-                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], sfx);
+                                        const bool has = readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], sfx);
                                         const bool match = has && sVal.size() >= sfx.size() &&
                                             sVal.compare(sVal.size() - sfx.size(), sfx.size(), sfx) == 0;
                                         std::ostringstream sn;
@@ -1298,7 +1423,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                     if (selStr == "containsString:") {
                                         std::string sub;
-                                        const bool has = gRuntime.lookupStringObject(gCpu.state().x[2], sub);
+                                        const bool has = readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], sub);
                                         const bool match = has && (sVal.find(sub) != std::string::npos);
                                         std::ostringstream sn;
                                         sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") containsString:\""
@@ -1664,6 +1789,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += "TRAP: " + stepErr + "\n";
             break;
         }
+    }
+    if (nilMsgSendCount > 25) {
+        out += "  -> (" + std::to_string(nilMsgSendCount - 25) + " additional objc_msgSend(nil) no-ops suppressed)\n";
     }
     if (suppressedPcLines > 0 && !tailPcLines.empty()) {
         out += "--- Recent tail instructions (" + std::to_string(tailPcLines.size()) +
