@@ -1695,7 +1695,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 uint64_t guestClsPtr = 0;
                                 std::string instCls;
                                 if (gRuntime.lookupObjectInstance(rx, instCls, guestClsPtr) && guestClsPtr != 0) {
-                                    const uint64_t methodImp = findObjcClassMethodImp(
+                                    const uint64_t methodImp = findObjcHierarchyMethodImp(
                                         gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, selStr
                                     );
                                     if (methodImp != 0 && methodImp + 4 <= gCpu.memorySize()) {

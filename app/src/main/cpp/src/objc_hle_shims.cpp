@@ -818,7 +818,10 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "secondaryAudioShouldBeSilencedHint" || sel == "overrideOutputAudioPort:error:";
     }
     if (clsName == "UIViewController" || clsName.find("ViewController") != std::string::npos) {
-        return sel == "view" || sel == "setView:" || sel == "viewDidLoad" || sel == "loadView" ||
+        return sel == "initWithNibName:bundle:" || sel == "initWithCoder:" ||
+            sel == "initWithStyle:" || sel == "initWithContentRect:" ||
+            sel == "initWithActivityIndicatorStyle:" || sel == "initWithFrame:" ||
+            sel == "view" || sel == "setView:" || sel == "viewDidLoad" || sel == "loadView" ||
             sel == "viewWillAppear:" || sel == "viewDidAppear:" ||
             sel == "viewWillDisappear:" || sel == "viewDidDisappear:" ||
             sel == "viewWillLayoutSubviews" || sel == "viewDidLayoutSubviews" ||
@@ -1745,6 +1748,13 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "UIViewController" || instCls.find("ViewController") != std::string::npos) {
+        if (selStr == "initWithNibName:bundle:" || selStr == "initWithCoder:" ||
+            selStr == "initWithStyle:" || selStr == "initWithContentRect:" ||
+            selStr == "initWithActivityIndicatorStyle:" || selStr == "initWithFrame:") {
+            logHle(ctx, "HLE [" + rxDesc + " " + selStr + "] -> self");
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
         if (selStr == "setView:") {
             ctx.runtime.setObjProp(rx, "view", st.x[2]);
             ctx.cpu.resumeFromShim(0);
