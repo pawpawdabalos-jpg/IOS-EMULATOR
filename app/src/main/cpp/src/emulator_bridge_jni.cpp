@@ -649,7 +649,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 6);
         if (libs.empty()) {
-            out += "Metal Libraries (.metallib): none found within bundle depth<=2 (" + gRuntime.appBundlePath() + ")\n";
+            out += "Metal Libraries (.metallib): none found within bundle depth<=5 (" + gRuntime.appBundlePath() + ")\n";
         } else {
             out += "Metal Libraries (.metallib): " + std::to_string(libs.size()) + " found\n";
             for (const auto& lib : libs) {
@@ -688,7 +688,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t appDelegateClassPtr = 0;
     std::string appDelegateClassName;
     uint64_t uiAppHandle = 0;
-    int lifecycleStage = 0; // 0=rootVC viewDidLoad, 1=viewWillAppear, 2=viewDidAppear, 3=didBecomeActive, 4=displayLinkTicks, 5=done
+    int lifecycleStage = 0; // 0=rootVC viewDidLoad, 1=spawned NSThreads, 2=viewWillAppear, 3=viewDidAppear, 4=didBecomeActive, 5=displayLinkTicks, 6=done
+    int spawnedThreadCount = 0;
+    constexpr int kMaxSpawnedThreads = 2;
     int displayLinkTickCount = 0;
     constexpr int kMaxDisplayLinkTicks = 3;
     size_t nilMsgSendCount = 0;
@@ -723,24 +725,54 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     };
     auto tryAdvanceAppLifecycle = [&]() -> bool {
         if (!enteredAppDelegate) return false;
-        while (lifecycleStage < 5) {
+        while (lifecycleStage < 6) {
             if (lifecycleStage == 0) {
                 lifecycleStage = 1;
                 if (tryDispatchRootVcSelector("viewDidLoad", 0)) return true;
                 continue;
             }
             if (lifecycleStage == 1) {
+                loko2k::IosRuntime::PendingThreadEntry pe{};
+                if (spawnedThreadCount < kMaxSpawnedThreads && gRuntime.popPendingThread(pe)) {
+                    std::string tgtCls;
+                    uint64_t tgtClsPtr = 0;
+                    if (gRuntime.lookupObjectInstance(pe.target, tgtCls, tgtClsPtr) && tgtClsPtr != 0) {
+                        const uint64_t imp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, pe.selName);
+                        if (imp != 0 && imp + 4 <= gCpu.memorySize()) {
+                            spawnedThreadCount++;
+                            std::ostringstream lc;
+                            lc << "=== NSThread #" << spawnedThreadCount
+                               << (pe.name.empty() ? "" : " (\"" + pe.name + "\")")
+                               << " -> dispatching -[" << tgtCls << " " << pe.selName
+                               << "] @ IMP=0x" << std::hex << imp << std::dec << " ===\n";
+                            out += lc.str();
+                            gCpu.enterMethod(imp, pe.target, pe.selPtr, pe.arg, 0);
+                            return true;
+                        }
+                        out += "  -> NSThread -[" + tgtCls + " " + pe.selName + "] IMP not found on guest class; skipping.\n";
+                    } else {
+                        std::ostringstream lc;
+                        lc << "  -> NSThread target=0x" << std::hex << pe.target
+                           << " (\"" << pe.selName << "\") not a tracked guest instance; skipping.\n";
+                        out += lc.str();
+                    }
+                    continue;
+                }
                 lifecycleStage = 2;
-                if (tryDispatchRootVcSelector("viewWillAppear:", 0)) return true;
                 continue;
             }
             if (lifecycleStage == 2) {
                 lifecycleStage = 3;
-                if (tryDispatchRootVcSelector("viewDidAppear:", 0)) return true;
+                if (tryDispatchRootVcSelector("viewWillAppear:", 0)) return true;
                 continue;
             }
             if (lifecycleStage == 3) {
                 lifecycleStage = 4;
+                if (tryDispatchRootVcSelector("viewDidAppear:", 0)) return true;
+                continue;
+            }
+            if (lifecycleStage == 4) {
+                lifecycleStage = 5;
                 const uint64_t activeImp = (appDelegateClassPtr != 0)
                     ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
                     : 0;
@@ -754,7 +786,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
                 continue;
             }
-            if (lifecycleStage == 4) {
+            if (lifecycleStage == 5) {
                 const uint64_t dlTarget = gRuntime.displayLinkTarget();
                 const std::string& dlSel = gRuntime.displayLinkSelectorName();
                 if (dlTarget != 0 && !dlSel.empty() && !gRuntime.isDisplayLinkPaused() && displayLinkTickCount < kMaxDisplayLinkTicks) {
@@ -765,7 +797,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
                             displayLinkTickCount++;
                             if (displayLinkTickCount >= kMaxDisplayLinkTicks) {
-                                lifecycleStage = 5;
+                                lifecycleStage = 6;
                             }
                             std::ostringstream lc;
                             lc << "=== CADisplayLink tick #" << displayLinkTickCount
@@ -784,7 +816,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 } else if (displayLinkTickCount == 0 && dlTarget == 0 && !dlSel.empty()) {
                     out += "  -> CADisplayLink registered (\"" + dlSel + "\") with target=nil (0x0) — cannot dispatch tick.\n";
                 }
-                lifecycleStage = 5;
+                lifecycleStage = 6;
                 return false;
             }
         }
@@ -793,7 +825,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::vector<std::string> tailPcLines;
     size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 4096 ? maxSteps : 2048;
+    const int limit = maxSteps > 0 && maxSteps <= 16384 ? maxSteps : 4096;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;

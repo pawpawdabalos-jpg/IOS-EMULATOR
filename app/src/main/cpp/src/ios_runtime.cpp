@@ -62,6 +62,7 @@ void IosRuntime::resetShimState() {
     displayLinkSelectorName_.clear();
     displayLinkPaused_ = false;
     displayLinkPreferredFps_ = 60;
+    pendingThreads_.clear();
 }
 
 uint64_t IosRuntime::createStringObject(const std::string& value) {
@@ -337,6 +338,17 @@ void IosRuntime::setDisplayLinkCallback(
     displayLinkTarget_ = target;
     displayLinkSelectorPtr_ = selPtr;
     displayLinkSelectorName_ = selName;
+}
+
+void IosRuntime::enqueuePendingThread(const PendingThreadEntry& entry) {
+    pendingThreads_.push_back(entry);
+}
+
+bool IosRuntime::popPendingThread(PendingThreadEntry& outEntry) {
+    if (pendingThreads_.empty()) return false;
+    outEntry = pendingThreads_.front();
+    pendingThreads_.erase(pendingThreads_.begin());
+    return true;
 }
 
 bool IosRuntime::handleMinimalMsgSend(

@@ -142,6 +142,16 @@ public:
     bool isDisplayLinkPaused() const { return displayLinkPaused_; }
     void setDisplayLinkPreferredFps(uint64_t fps) { displayLinkPreferredFps_ = fps; }
     uint64_t displayLinkPreferredFps() const { return displayLinkPreferredFps_; }
+    struct PendingThreadEntry {
+        uint64_t threadHandle = 0;
+        uint64_t target = 0;
+        uint64_t selPtr = 0;
+        std::string selName;
+        uint64_t arg = 0;
+        std::string name;
+    };
+    void enqueuePendingThread(const PendingThreadEntry& entry);
+    bool popPendingThread(PendingThreadEntry& outEntry);
     void resetShimState();
 
 private:
@@ -189,6 +199,7 @@ private:
     std::string displayLinkSelectorName_;
     bool displayLinkPaused_ = false;
     uint64_t displayLinkPreferredFps_ = 60;
+    std::vector<PendingThreadEntry> pendingThreads_;
 };
 
 struct HleDispatchContext {

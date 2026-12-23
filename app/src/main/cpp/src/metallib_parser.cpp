@@ -207,7 +207,7 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
 
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles) {
     std::vector<std::string> paths;
-    scanDirRecursive(bundleDir, 0, 2, maxFiles, paths);
+    scanDirRecursive(bundleDir, 0, 5, maxFiles, paths);
     std::sort(paths.begin(), paths.end());
 
     std::vector<MetalLibrarySummary> results;

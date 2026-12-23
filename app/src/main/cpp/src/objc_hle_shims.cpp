@@ -1064,7 +1064,8 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "runMode:beforeDate:" || sel == "limitDateForMode:" || sel == "currentMode";
     }
     if (clsName == "NSThread") {
-        return sel == "isMainThread" || sel == "name" || sel == "setName:" ||
+        return sel == "init" || sel == "initWithTarget:selector:object:" || sel == "initWithBlock:" ||
+            sel == "isMainThread" || sel == "name" || sel == "setName:" ||
             sel == "threadDictionary" || sel == "qualityOfService" || sel == "setQualityOfService:" ||
             sel == "threadPriority" || sel == "setThreadPriority:" ||
             sel == "stackSize" || sel == "setStackSize:" ||
@@ -1596,8 +1597,31 @@ bool tryHandleExtendedObjcMsgSend(
             }
             if (selStr == "isMainThread") { ctx.cpu.resumeFromShim(1); return true; }
             if (selStr == "isMultiThreaded") { ctx.cpu.resumeFromShim(1); return true; }
+            if (selStr == "detachNewThreadSelector:toTarget:withObject:") {
+                const uint64_t selPtr = st.x[2];
+                const uint64_t target = st.x[3];
+                const uint64_t arg = st.x[4];
+                const std::string cbSel = readGuestCStr(mem, memSize, selPtr, 128);
+                if (target != 0 && !cbSel.empty()) {
+                    IosRuntime::PendingThreadEntry pe{};
+                    pe.threadHandle = ctx.runtime.createObjectInstance("NSThread", 0);
+                    pe.target = target;
+                    pe.selPtr = selPtr;
+                    pe.selName = cbSel;
+                    pe.arg = arg;
+                    ctx.runtime.enqueuePendingThread(pe);
+                    std::ostringstream tn;
+                    tn << "HLE [NSThread detachNewThreadSelector:\"" << cbSel
+                       << "\" toTarget:0x" << std::hex << target << " withObject:0x" << arg
+                       << "] (queued for guest trace)";
+                    logHle(ctx, tn.str());
+                } else {
+                    logHle(ctx, "HLE [NSThread detachNewThreadSelector:toTarget:withObject:] (missing target/selector)");
+                }
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
             if (selStr == "sleepForTimeInterval:" || selStr == "sleepUntilDate:" ||
-                selStr == "detachNewThreadSelector:toTarget:withObject:" ||
                 selStr == "detachNewThreadWithBlock:") {
                 logHle(ctx, "HLE [NSThread " + selStr + "] (deferred in trace)");
                 ctx.cpu.resumeFromShim(0);
@@ -3150,6 +3174,33 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSThread") {
+        if (selStr == "init") {
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "initWithTarget:selector:object:") {
+            const uint64_t target = st.x[2];
+            const uint64_t selPtr = st.x[3];
+            const uint64_t arg = st.x[4];
+            const std::string cbSel = readGuestCStr(mem, memSize, selPtr, 128);
+            ctx.runtime.setObjProp(rx, "isMainThread", 0);
+            ctx.runtime.setObjProp(rx, "target", target);
+            ctx.runtime.setObjProp(rx, "selPtr", selPtr);
+            ctx.runtime.setObjProp(rx, "arg", arg);
+            ctx.runtime.setObjStrProp(rx, "selName", cbSel);
+            std::ostringstream tn;
+            tn << "HLE [Instance(NSThread) initWithTarget:0x" << std::hex << target
+               << " selector:\"" << cbSel << "\" object:0x" << arg << "] -> 0x" << rx;
+            logHle(ctx, tn.str());
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "initWithBlock:") {
+            ctx.runtime.setObjProp(rx, "isMainThread", 0);
+            logHle(ctx, "HLE [Instance(NSThread) initWithBlock:] -> self (block execution deferred)");
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
         if (selStr == "isMainThread") {
             uint64_t v = 1;
             ctx.runtime.getObjProp(rx, "isMainThread", v);
@@ -3184,11 +3235,39 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "threadPriority") { double p = 0.5; ctx.runtime.getObjDoubleProp(rx, "prio", p); setDoubleRet(ctx, p); return true; }
         if (selStr == "setStackSize:") { ctx.runtime.setObjProp(rx, "stackSize", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "stackSize") { uint64_t v = 512 * 1024; ctx.runtime.getObjProp(rx, "stackSize", v); ctx.cpu.resumeFromShim(v); return true; }
-        if (selStr == "start" || selStr == "cancel" || selStr == "isCancelled" || selStr == "isFinished") {
+        if (selStr == "start") {
+            ctx.runtime.setObjProp(rx, "executing", 1);
+            uint64_t target = 0, selPtr = 0, arg = 0;
+            std::string cbSel, thName;
+            ctx.runtime.getObjProp(rx, "target", target);
+            ctx.runtime.getObjProp(rx, "selPtr", selPtr);
+            ctx.runtime.getObjProp(rx, "arg", arg);
+            ctx.runtime.getObjStrProp(rx, "selName", cbSel);
+            ctx.runtime.getObjStrProp(rx, "name", thName);
+            if (target != 0 && !cbSel.empty()) {
+                IosRuntime::PendingThreadEntry pe{};
+                pe.threadHandle = rx;
+                pe.target = target;
+                pe.selPtr = selPtr;
+                pe.selName = cbSel;
+                pe.arg = arg;
+                pe.name = thName;
+                ctx.runtime.enqueuePendingThread(pe);
+                std::ostringstream tn;
+                tn << "HLE [Instance(NSThread) start] -> queued target=0x" << std::hex << target
+                   << " selector:\"" << cbSel << "\""
+                   << (thName.empty() ? "" : " name=\"" + thName + "\"");
+                logHle(ctx, tn.str());
+            } else {
+                logHle(ctx, "HLE [Instance(NSThread) start] (no target/selector bound)");
+            }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        if (selStr == "isExecuting") { ctx.cpu.resumeFromShim(1); return true; }
+        if (selStr == "cancel") { ctx.runtime.setObjProp(rx, "cancelled", 1); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "isCancelled") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "cancelled", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "isFinished") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "finished", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "isExecuting") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "executing", v); ctx.cpu.resumeFromShim(v); return true; }
     }
 
     if (instCls == "NSLock" || instCls == "NSRecursiveLock") {
