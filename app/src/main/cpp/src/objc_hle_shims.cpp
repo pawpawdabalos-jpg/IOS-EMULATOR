@@ -810,11 +810,22 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "outputNumberOfChannels" || sel == "isOtherAudioPlaying" ||
             sel == "secondaryAudioShouldBeSilencedHint" || sel == "overrideOutputAudioPort:error:";
     }
-    if (clsName == "UIViewController") {
-        return sel == "view" || sel == "setView:" || sel == "viewDidLoad" ||
-            sel == "supportedInterfaceOrientations" || sel == "prefersStatusBarHidden" ||
-            sel == "prefersHomeIndicatorAutoHidden" || sel == "setNeedsStatusBarAppearanceUpdate" ||
-            sel == "setNeedsUpdateOfHomeIndicatorAutoHidden" || sel == "shouldAutorotate";
+    if (clsName == "UIViewController" || clsName.find("ViewController") != std::string::npos) {
+        return sel == "view" || sel == "setView:" || sel == "viewDidLoad" || sel == "loadView" ||
+            sel == "isViewLoaded" || sel == "supportedInterfaceOrientations" ||
+            sel == "interfaceOrientation" || sel == "prefersStatusBarHidden" ||
+            sel == "prefersHomeIndicatorAutoHidden" || sel == "preferredScreenEdgesDeferringSystemGestures" ||
+            sel == "setNeedsStatusBarAppearanceUpdate" ||
+            sel == "setNeedsUpdateOfHomeIndicatorAutoHidden" ||
+            sel == "setNeedsUpdateOfScreenEdgesDeferringSystemGestures" ||
+            sel == "shouldAutorotate" || sel == "wantsFullScreenLayout" ||
+            sel == "setWantsFullScreenLayout:" || sel == "modalPresentationStyle" ||
+            sel == "setModalPresentationStyle:" || sel == "edgesForExtendedLayout" ||
+            sel == "setEdgesForExtendedLayout:" || sel == "childViewControllers" ||
+            sel == "parentViewController" || sel == "presentingViewController" ||
+            sel == "presentedViewController" || sel == "navigationController" ||
+            sel == "tabBarController" || sel == "prefersPointerLocked" ||
+            sel == "setNeedsUpdateOfPrefersPointerLocked";
     }
     return false;
 }
@@ -1660,7 +1671,7 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
-    if (instCls == "UIViewController") {
+    if (instCls == "UIViewController" || instCls.find("ViewController") != std::string::npos) {
         if (selStr == "setView:") {
             ctx.runtime.setObjProp(rx, "view", st.x[2]);
             ctx.cpu.resumeFromShim(0);
@@ -1675,14 +1686,34 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(v);
             return true;
         }
-        if (selStr == "supportedInterfaceOrientations") { ctx.cpu.resumeFromShim(24); return true; } // UIInterfaceOrientationMaskLandscape
-        if (selStr == "prefersStatusBarHidden" || selStr == "prefersHomeIndicatorAutoHidden" || selStr == "shouldAutorotate") {
+        if (selStr == "isViewLoaded") {
+            uint64_t v = 0;
+            ctx.cpu.resumeFromShim((ctx.runtime.getObjProp(rx, "view", v) && v != 0) ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "supportedInterfaceOrientations") { ctx.cpu.resumeFromShim(24); return true; } // Landscape
+        if (selStr == "interfaceOrientation") { ctx.cpu.resumeFromShim(3); return true; } // LandscapeLeft
+        if (selStr == "prefersStatusBarHidden" || selStr == "prefersHomeIndicatorAutoHidden" ||
+            selStr == "shouldAutorotate" || selStr == "wantsFullScreenLayout" ||
+            selStr == "prefersPointerLocked") {
             ctx.cpu.resumeFromShim(1);
             return true;
         }
-        if (selStr == "viewDidLoad" || selStr == "setNeedsStatusBarAppearanceUpdate" ||
-            selStr == "setNeedsUpdateOfHomeIndicatorAutoHidden") {
+        if (selStr == "preferredScreenEdgesDeferringSystemGestures") { ctx.cpu.resumeFromShim(0xF); return true; }
+        if (selStr == "modalPresentationStyle" || selStr == "edgesForExtendedLayout" ||
+            selStr == "parentViewController" || selStr == "presentingViewController" ||
+            selStr == "presentedViewController" || selStr == "navigationController" ||
+            selStr == "tabBarController" || selStr == "viewDidLoad" || selStr == "loadView" ||
+            selStr == "setWantsFullScreenLayout:" || selStr == "setModalPresentationStyle:" ||
+            selStr == "setEdgesForExtendedLayout:" || selStr == "setNeedsStatusBarAppearanceUpdate" ||
+            selStr == "setNeedsUpdateOfHomeIndicatorAutoHidden" ||
+            selStr == "setNeedsUpdateOfScreenEdgesDeferringSystemGestures" ||
+            selStr == "setNeedsUpdateOfPrefersPointerLocked") {
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "childViewControllers") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
             return true;
         }
     }

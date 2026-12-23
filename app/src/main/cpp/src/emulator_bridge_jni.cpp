@@ -1186,12 +1186,46 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     gCpu.resumeFromShim(realRx);
                                     continue;
                                 }
-                                if (selStr == "init" || selStr == "self") {
+                                if (selStr == "init" || selStr == "self" ||
+                                    selStr == "initWithNibName:bundle:" ||
+                                    selStr == "initWithCoder:" ||
+                                    selStr == "initWithStyle:" ||
+                                    selStr == "initWithContentRect:" ||
+                                    selStr == "initWithActivityIndicatorStyle:") {
                                     std::ostringstream sn;
                                     sn << "HLE " << sym.name << "([super(" << realDesc << ") " << selStr
                                        << "]) -> 0x" << std::hex << realRx;
                                     out += "  -> " + sn.str() + "\n";
                                     gCpu.resumeFromShim(realRx);
+                                    continue;
+                                }
+                                if (selStr == "viewDidLoad" || selStr == "viewWillAppear:" ||
+                                    selStr == "viewDidAppear:" || selStr == "viewWillDisappear:" ||
+                                    selStr == "viewDidDisappear:" || selStr == "viewWillLayoutSubviews" ||
+                                    selStr == "viewDidLayoutSubviews" || selStr == "didReceiveMemoryWarning" ||
+                                    selStr == "layoutSubviews" || selStr == "awakeFromNib" ||
+                                    selStr == "dealloc" || selStr == "didMoveToWindow" ||
+                                    selStr == "didMoveToSuperview" || selStr == "setNeedsLayout" ||
+                                    selStr == "setNeedsDisplay" || selStr == "loadView" ||
+                                    selStr == "touchesBegan:withEvent:" || selStr == "touchesMoved:withEvent:" ||
+                                    selStr == "touchesEnded:withEvent:" || selStr == "touchesCancelled:withEvent:" ||
+                                    selStr == "setNeedsStatusBarAppearanceUpdate" ||
+                                    selStr == "setNeedsUpdateOfHomeIndicatorAutoHidden" ||
+                                    selStr == "setNeedsUpdateOfScreenEdgesDeferringSystemGestures") {
+                                    out += "  -> HLE " + sym.name + "([super(" + realDesc + ") " + selStr + "]) -> 0\n";
+                                    gCpu.resumeFromShim(0);
+                                    continue;
+                                }
+                                if (selStr == "setFrame:" || selStr == "setBounds:") {
+                                    gRuntime.setWindowFrame(
+                                        realRx,
+                                        gCpu.getDoubleReg(0),
+                                        gCpu.getDoubleReg(1),
+                                        gCpu.getDoubleReg(2),
+                                        gCpu.getDoubleReg(3)
+                                    );
+                                    out += "  -> HLE " + sym.name + "([super(" + realDesc + ") " + selStr + "])\n";
+                                    gCpu.resumeFromShim(0);
                                     continue;
                                 }
                             }
