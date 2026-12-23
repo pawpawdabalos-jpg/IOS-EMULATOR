@@ -297,9 +297,50 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_UIScreenDidConnectNotification") strConst = "UIScreenDidConnectNotification";
     else if (symName == "_UIScreenDidDisconnectNotification") strConst = "UIScreenDidDisconnectNotification";
     else if (symName == "_GKPlayerAuthenticationDidChangeNotificationName") strConst = "GKPlayerAuthenticationDidChangeNotificationName";
+    else if (symName == "_kCFRunLoopCommonModes") strConst = "kCFRunLoopCommonModes";
+    else if (symName == "_kCFRunLoopDefaultMode") strConst = "kCFRunLoopDefaultMode";
+    else if (symName == "_NSCocoaErrorDomain") strConst = "NSCocoaErrorDomain";
+    else if (symName == "_NSLocalizedDescriptionKey") strConst = "NSLocalizedDescriptionKey";
+    else if (symName == "_NSFileSize") strConst = "NSFileSize";
+    else if (symName == "_NSFileModificationDate") strConst = "NSFileModificationDate";
+    else if (symName == "_NSFileType") strConst = "NSFileType";
+    else if (symName == "_NSFileTypeDirectory") strConst = "NSFileTypeDirectory";
+    else if (symName == "_NSFileTypeRegular") strConst = "NSFileTypeRegular";
+    else if (symName == "_NSSearchPathForDirectoriesInDomains") strConst = "NSSearchPathForDirectoriesInDomains";
     if (strConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(strConst);
         logHle(ctx, "HLE GOT data bind " + symName + " -> NSString(\"" + std::string(strConst) + "\")");
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_kCFBooleanTrue") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton("CFBooleanTrue");
+        ctx.runtime.setObjProp(h, "boolVal", 1);
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_kCFBooleanFalse") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton("CFBooleanFalse");
+        ctx.runtime.setObjProp(h, "boolVal", 0);
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_kCFNull") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton("NSNull");
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "__dispatch_main_q") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton("OS_dispatch_queue_main");
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_mach_task_self_") {
+        ctx.cpu.completeDataBindLoad(destReg, 0x101ULL);
+        return true;
+    }
+    if (symName == "___stdinp" || symName == "___stdoutp" || symName == "___stderrp") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton(symName);
         ctx.cpu.completeDataBindLoad(destReg, h);
         return true;
     }
@@ -800,6 +841,538 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
+    // === Signals (SIGPIPE etc. — first real call inside NBA 2K26 vcmainLoop!) ===
+    if (symName == "_signal") {
+        const int sig = static_cast<int>(st.x[0]);
+        const uint64_t handler = st.x[1];
+        logHle(ctx, "HLE _signal(sig=" + std::to_string(sig) +
+               ", handler=" + (handler == 1 ? "SIG_IGN" : (handler == 0 ? "SIG_DFL" : "fn")) + ") -> SIG_DFL");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_sigaction" || symName == "_sigemptyset" || symName == "_sigfillset" ||
+        symName == "_sigaddset" || symName == "_sigdelset" || symName == "_sigismember" ||
+        symName == "_sigprocmask" || symName == "_sigaltstack" || symName == "_pthread_sigmask" ||
+        symName == "_raise") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    // === Errno & Process / Hardware Identity ===
+    if (symName == "___error") {
+        uint64_t slot = 0;
+        const uint64_t app = ctx.runtime.getOrCreateSingleton("LOKO2K_Errno");
+        if (!ctx.runtime.getObjProp(app, "addr", slot) || slot == 0) {
+            slot = allocGuestHeap(ctx, 16, true);
+            ctx.runtime.setObjProp(app, "addr", slot);
+        }
+        ctx.cpu.resumeFromShim(slot);
+        return true;
+    }
+    if (symName == "_getpid") { ctx.cpu.resumeFromShim(static_cast<uint64_t>(getpid())); return true; }
+    if (symName == "_getppid") { ctx.cpu.resumeFromShim(static_cast<uint64_t>(getppid())); return true; }
+    if (symName == "_getuid" || symName == "_geteuid") { ctx.cpu.resumeFromShim(501ULL); return true; }
+    if (symName == "_getgid" || symName == "_getegid") { ctx.cpu.resumeFromShim(501ULL); return true; }
+    if (symName == "_isatty") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_setlocale") {
+        const uint64_t outStr = allocGuestCStr(ctx, "C");
+        ctx.cpu.resumeFromShim(outStr);
+        return true;
+    }
+    if (symName == "_setenv" || symName == "_unsetenv" || symName == "_putenv" ||
+        symName == "_getrlimit" || symName == "_setrlimit") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_arc4random" || symName == "_random" || symName == "_rand") {
+        static uint64_t rng = 0x9E3779B97F4A7C15ULL;
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        const uint32_t v = static_cast<uint32_t>((rng * 2685821657736338717ULL) >> 32);
+        ctx.cpu.resumeFromShim(symName == "_rand" ? (v & 0x7FFFFFFFU) : v);
+        return true;
+    }
+    if (symName == "_arc4random_uniform") {
+        const uint32_t upper = static_cast<uint32_t>(st.x[0]);
+        if (upper <= 1) { ctx.cpu.resumeFromShim(0); return true; }
+        static uint64_t rng = 0xD1B54A32D192ED03ULL;
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        ctx.cpu.resumeFromShim(static_cast<uint32_t>((rng * 2685821657736338717ULL) >> 32) % upper);
+        return true;
+    }
+    if (symName == "_arc4random_buf") {
+        const uint64_t buf = st.x[0];
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(st.x[1], 65536ULL));
+        if (buf != 0 && buf + n <= memSize) {
+            static uint64_t rng = 0xA0761D6478BD642FULL;
+            for (size_t i = 0; i < n; ++i) {
+                rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+                mem[buf + i] = static_cast<uint8_t>((rng * 2685821657736338717ULL) >> 56);
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_srand" || symName == "_srandom") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_sleep" || symName == "_nanosleep") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_mach_continuous_time") {
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const uint64_t ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+        ctx.cpu.resumeFromShim(ns);
+        return true;
+    }
+    if (symName == "_mach_task_self" || symName == "_mach_host_self") {
+        ctx.cpu.resumeFromShim(0x101ULL);
+        return true;
+    }
+    if (symName == "_sysctl") {
+        const uint64_t mibPtr = st.x[0];
+        const uint32_t namelen = static_cast<uint32_t>(st.x[1]);
+        const uint64_t oldp = st.x[2];
+        const uint64_t oldlenp = st.x[3];
+        if (mibPtr != 0 && namelen >= 2 && mibPtr + 8 <= memSize) {
+            int32_t mib0 = 0, mib1 = 0;
+            std::memcpy(&mib0, mem + mibPtr, 4);
+            std::memcpy(&mib1, mem + mibPtr + 4, 4);
+            // CTL_HW=6, HW_NCPU=3, HW_MEMSIZE=24, HW_PAGESIZE=7
+            if (mib0 == 6 && oldlenp != 0 && oldlenp + 8 <= memSize) {
+                if (mib1 == 3 || mib1 == 25) {
+                    long c = sysconf(_SC_NPROCESSORS_ONLN);
+                    int32_t cores = static_cast<int32_t>(c > 0 ? c : 4);
+                    uint64_t sz = 4;
+                    if (oldp != 0 && oldp + 4 <= memSize) std::memcpy(mem + oldp, &cores, 4);
+                    std::memcpy(mem + oldlenp, &sz, 8);
+                    ctx.cpu.resumeFromShim(0);
+                    return true;
+                }
+                if (mib1 == 24) {
+                    const uint64_t memBytes = static_cast<uint64_t>(sysconf(_SC_PHYS_PAGES)) *
+                                              static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+                    uint64_t sz = 8;
+                    if (oldp != 0 && oldp + 8 <= memSize) std::memcpy(mem + oldp, &memBytes, 8);
+                    std::memcpy(mem + oldlenp, &sz, 8);
+                    ctx.cpu.resumeFromShim(0);
+                    return true;
+                }
+            }
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+        return true;
+    }
+
+    // === Memory & C++ Operators ===
+    if (symName == "_posix_memalign") {
+        const uint64_t outPtr = st.x[0];
+        const uint64_t align = std::max<uint64_t>(16ULL, st.x[1]);
+        const uint64_t sz = st.x[2];
+        // Align cursor safely inside heap arena
+        ctx.nextHeapAddr = (ctx.nextHeapAddr + align - 1ULL) & ~(align - 1ULL);
+        const uint64_t p = allocGuestHeap(ctx, sz, false);
+        if (outPtr != 0 && outPtr + 8 <= memSize) {
+            std::memcpy(mem + outPtr, &p, 8);
+        }
+        ctx.cpu.resumeFromShim(p != 0 ? 0ULL : static_cast<uint64_t>(ENOMEM));
+        return true;
+    }
+    if (symName == "_aligned_alloc") {
+        const uint64_t align = std::max<uint64_t>(16ULL, st.x[0]);
+        ctx.nextHeapAddr = (ctx.nextHeapAddr + align - 1ULL) & ~(align - 1ULL);
+        const uint64_t p = allocGuestHeap(ctx, st.x[1], false);
+        ctx.cpu.resumeFromShim(p);
+        return true;
+    }
+    if (symName == "__Znwm" || symName == "__Znam" ||
+        symName == "__ZnwmRKSt9nothrow_t" || symName == "__ZnamRKSt9nothrow_t") {
+        const uint64_t p = allocGuestHeap(ctx, st.x[0] == 0 ? 16ULL : st.x[0], true);
+        ctx.cpu.resumeFromShim(p);
+        return true;
+    }
+    if (symName == "__ZdlPv" || symName == "__ZdaPv" ||
+        symName == "__ZdlPvm" || symName == "__ZdaPvm") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_memset_pattern4" || symName == "_memset_pattern8" || symName == "_memset_pattern16") {
+        const uint64_t dst = st.x[0];
+        const uint64_t pat = st.x[1];
+        const size_t len = static_cast<size_t>(st.x[2]);
+        const size_t patLen = (symName == "_memset_pattern4") ? 4 : (symName == "_memset_pattern8" ? 8 : 16);
+        if (dst != 0 && pat != 0 && dst + len <= memSize && pat + patLen <= memSize) {
+            for (size_t i = 0; i < len; ++i) mem[dst + i] = mem[pat + (i % patLen)];
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    // === Strings & Numeric Parsing ===
+    if (symName == "_strnlen") {
+        const uint64_t p = st.x[0];
+        const size_t maxN = static_cast<size_t>(st.x[1]);
+        if (p == 0 || p >= memSize) { ctx.cpu.resumeFromShim(0); return true; }
+        const size_t cap = std::min<size_t>(maxN, memSize - static_cast<size_t>(p));
+        ctx.cpu.resumeFromShim(strnlen(reinterpret_cast<const char*>(mem + p), cap));
+        return true;
+    }
+    if (symName == "_strchr") {
+        const uint64_t p = st.x[0];
+        const char ch = static_cast<char>(st.x[1] & 0xFFU);
+        if (p != 0 && p < memSize) {
+            const size_t avail = memSize - static_cast<size_t>(p);
+            const char* s = reinterpret_cast<const char*>(mem + p);
+            const size_t len = strnlen(s, std::min<size_t>(avail, 65536u));
+            for (size_t i = 0; i <= len; ++i) {
+                if (s[i] == ch) { ctx.cpu.resumeFromShim(p + i); return true; }
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_strstr") {
+        const std::string hay = readGuestCStr(mem, memSize, st.x[0], 65536u);
+        const std::string ndl = readGuestCStr(mem, memSize, st.x[1], 1024u);
+        if (ndl.empty()) { ctx.cpu.resumeFromShim(st.x[0]); return true; }
+        const size_t pos = hay.find(ndl);
+        ctx.cpu.resumeFromShim(pos == std::string::npos ? 0ULL : (st.x[0] + pos));
+        return true;
+    }
+    if (symName == "_strdup") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 65536u);
+        const uint64_t p = allocGuestHeap(ctx, s.size() + 1, false);
+        if (p != 0) std::memcpy(mem + p, s.c_str(), s.size() + 1);
+        ctx.cpu.resumeFromShim(p);
+        return true;
+    }
+    if (symName == "_strlcpy") {
+        const uint64_t dst = st.x[0];
+        const uint64_t dstSize = st.x[2];
+        const std::string src = readGuestCStr(mem, memSize, st.x[1], 65536u);
+        if (dst != 0 && dstSize > 0 && dst < memSize) {
+            const size_t maxWrite = std::min<size_t>(static_cast<size_t>(dstSize - 1), memSize - static_cast<size_t>(dst) - 1);
+            const size_t n = std::min<size_t>(src.size(), maxWrite);
+            std::memcpy(mem + dst, src.data(), n);
+            mem[dst + n] = 0;
+        }
+        ctx.cpu.resumeFromShim(src.size());
+        return true;
+    }
+    if (symName == "_strlcat" || symName == "_strcat" || symName == "_strncat") {
+        const uint64_t dst = st.x[0];
+        const std::string src = readGuestCStr(mem, memSize, st.x[1], 65536u);
+        if (dst != 0 && dst < memSize) {
+            const size_t avail = memSize - static_cast<size_t>(dst);
+            const size_t dlen = strnlen(reinterpret_cast<const char*>(mem + dst), std::min<size_t>(avail, 65536u));
+            const size_t cap = (symName == "_strlcat") ? static_cast<size_t>(st.x[2]) : avail;
+            const size_t limit = (symName == "_strncat") ? static_cast<size_t>(st.x[2]) : src.size();
+            if (dlen + 1 < cap && dst + dlen + 1 <= memSize) {
+                const size_t n = std::min<size_t>({src.size(), limit, cap - dlen - 1, avail - dlen - 1});
+                std::memcpy(mem + dst + dlen, src.data(), n);
+                mem[dst + dlen + n] = 0;
+            }
+            ctx.cpu.resumeFromShim(symName == "_strlcat" ? (dlen + src.size()) : dst);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(symName == "_strlcat" ? src.size() : dst);
+        return true;
+    }
+    if (symName == "_strcmp" || symName == "_strncmp") {
+        const size_t n = (symName == "_strncmp") ? static_cast<size_t>(st.x[2]) : 65536u;
+        const std::string a = readGuestCStr(mem, memSize, st.x[0], 65536u);
+        const std::string b = readGuestCStr(mem, memSize, st.x[1], 65536u);
+        const int r = (symName == "_strncmp") ? strncmp(a.c_str(), b.c_str(), n) : strcmp(a.c_str(), b.c_str());
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(r)));
+        return true;
+    }
+    if (symName == "_atoll" || symName == "_strtoll") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
+        const int base = (symName == "_strtoll") ? static_cast<int>(st.x[2]) : 10;
+        char* endp = nullptr;
+        const long long v = std::strtoll(s.c_str(), &endp, base);
+        if (symName == "_strtoll" && st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+            const uint64_t adv = endp ? static_cast<uint64_t>(endp - s.c_str()) : 0ULL;
+            const uint64_t outEnd = st.x[0] + adv;
+            std::memcpy(mem + st.x[1], &outEnd, 8);
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(v));
+        return true;
+    }
+    if (symName == "_strtoull") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
+        const int base = static_cast<int>(st.x[2]);
+        char* endp = nullptr;
+        const unsigned long long v = std::strtoull(s.c_str(), &endp, base);
+        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+            const uint64_t adv = endp ? static_cast<uint64_t>(endp - s.c_str()) : 0ULL;
+            const uint64_t outEnd = st.x[0] + adv;
+            std::memcpy(mem + st.x[1], &outEnd, 8);
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(v));
+        return true;
+    }
+    if (symName == "_atof" || symName == "_strtod" || symName == "_strtof") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
+        const double v = std::strtod(s.c_str(), nullptr);
+        if (symName == "_strtof") {
+            const float f = static_cast<float>(v);
+            uint32_t bits = 0;
+            std::memcpy(&bits, &f, 4);
+            st.v[0].lo = static_cast<uint64_t>(bits);
+            st.v[0].hi = 0;
+            ctx.cpu.resumeFromShim(0);
+        } else {
+            setDoubleRet(ctx, v);
+        }
+        return true;
+    }
+
+    // === POSIX / Darwin Threads & Locks ===
+    if (symName == "_pthread_self") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSThread"));
+        return true;
+    }
+    if (symName == "_pthread_equal") {
+        ctx.cpu.resumeFromShim(st.x[0] == st.x[1] ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_pthread_main_np") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_pthread_once") {
+        const uint64_t oncePtr = st.x[0];
+        const uint64_t initFn = st.x[1];
+        if (oncePtr != 0 && oncePtr + 8 <= memSize) {
+            uint64_t flag = 0;
+            std::memcpy(&flag, mem + oncePtr, 8);
+            constexpr uint64_t kOnceDone = 0x4C4F4B4F32303236ULL;
+            if (flag == kOnceDone) {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            std::memcpy(mem + oncePtr, &kOnceDone, 8);
+            if (initFn != 0 && (initFn & (1ULL << 63)) == 0 && initFn + 4 <= memSize &&
+                ctx.callReturnStack.size() < 24) {
+                if (st.x[30] != 0) ctx.callReturnStack.push_back(st.x[30]);
+                ctx.cpu.enterMethod(initFn, 0, 0, 0, 0);
+                return true;
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_attr_init" || symName == "_pthread_attr_destroy" ||
+        symName == "_pthread_attr_setstacksize" || symName == "_pthread_attr_getstacksize" ||
+        symName == "_pthread_attr_setdetachstate" || symName == "_pthread_attr_setschedpolicy" ||
+        symName == "_pthread_attr_setschedparam" || symName == "_pthread_setname_np" ||
+        symName == "_pthread_getname_np" || symName == "_pthread_mutex_trylock" ||
+        symName == "_pthread_mutexattr_setpshared" || symName == "_pthread_condattr_init" ||
+        symName == "_pthread_condattr_destroy" || symName == "_pthread_cond_wait" ||
+        symName == "_pthread_cond_timedwait" || symName == "_pthread_rwlock_tryrdlock" ||
+        symName == "_pthread_rwlock_trywrlock" || symName == "_pthread_detach" ||
+        symName == "_pthread_join" || symName == "_os_unfair_lock_lock" ||
+        symName == "_os_unfair_lock_unlock" || symName == "_OSSpinLockLock" ||
+        symName == "_OSSpinLockUnlock" || symName == "_OSAtomicBarrier" ||
+        symName == "_OSMemoryBarrier") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_os_unfair_lock_trylock" || symName == "_OSSpinLockTry") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_pthread_key_create") {
+        static uint32_t nextKey = 1;
+        const uint64_t keyOut = st.x[0];
+        if (keyOut != 0 && keyOut + 8 <= memSize) {
+            const uint64_t k = nextKey++;
+            std::memcpy(mem + keyOut, &k, 8);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_key_delete") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_pthread_setspecific") {
+        const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
+        ctx.runtime.setObjProp(tls, "k_" + std::to_string(st.x[0]), st.x[1]);
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_getspecific") {
+        const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
+        uint64_t v = 0;
+        ctx.runtime.getObjProp(tls, "k_" + std::to_string(st.x[0]), v);
+        ctx.cpu.resumeFromShim(v);
+        return true;
+    }
+    if (symName == "_pthread_create") {
+        const uint64_t outTid = st.x[0];
+        const uint64_t startFn = st.x[2];
+        const uint64_t th = ctx.runtime.createObjectInstance("NSThread", 0);
+        if (outTid != 0 && outTid + 8 <= memSize) std::memcpy(mem + outTid, &th, 8);
+        std::ostringstream tn;
+        tn << "HLE _pthread_create(fn=0x" << std::hex << startFn << ") (deferred in single-thread trace)";
+        logHle(ctx, tn.str());
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    // === C++ Itanium ABI Static Guard & Atexit ===
+    if (symName == "___cxa_guard_acquire") {
+        const uint64_t g = st.x[0];
+        if (g != 0 && g + 8 <= memSize) {
+            uint8_t done = mem[g];
+            ctx.cpu.resumeFromShim(done == 0 ? 1ULL : 0ULL);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "___cxa_guard_release") {
+        const uint64_t g = st.x[0];
+        if (g != 0 && g + 8 <= memSize) mem[g] = 1;
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "___cxa_guard_abort" || symName == "___cxa_atexit") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "___cxa_pure_virtual") {
+        logHle(ctx, "HLE ___cxa_pure_virtual() -> halted");
+        outHalted = true;
+        return true;
+    }
+
+    // === GCD / Logging / CoreFoundation ===
+    if (symName == "_dispatch_get_main_queue") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("OS_dispatch_queue_main"));
+        return true;
+    }
+    if (symName == "_dispatch_queue_attr_make_with_qos_class") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_dispatch_once_f") {
+        const uint64_t predPtr = st.x[0];
+        const uint64_t context = st.x[1];
+        const uint64_t workFn = st.x[2];
+        if (predPtr != 0 && predPtr + 8 <= memSize) {
+            int64_t predVal = 0;
+            std::memcpy(&predVal, mem + predPtr, 8);
+            if (predVal == -1) { ctx.cpu.resumeFromShim(0); return true; }
+            const int64_t done = -1;
+            std::memcpy(mem + predPtr, &done, 8);
+            if (workFn != 0 && (workFn & (1ULL << 63)) == 0 && workFn + 4 <= memSize &&
+                ctx.callReturnStack.size() < 24) {
+                if (st.x[30] != 0) ctx.callReturnStack.push_back(st.x[30]);
+                ctx.cpu.enterMethod(workFn, context, 0, 0, 0);
+                return true;
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_async" || symName == "_dispatch_sync" ||
+        symName == "_dispatch_after" || symName == "_dispatch_apply" ||
+        symName == "_dispatch_resume" || symName == "_dispatch_suspend" ||
+        symName == "_dispatch_source_cancel") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_source_create") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("OS_dispatch_source", 0));
+        return true;
+    }
+    if (symName == "_os_log_create") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("OS_os_log", 0));
+        return true;
+    }
+    if (symName == "_os_log_type_enabled") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "__os_log_impl") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_NSLogv") {
+        std::string fmt;
+        readObjcStrOrCFStr(ctx, st.x[0], fmt);
+        if (!fmt.empty()) logHle(ctx, "GUEST NSLog: \"" + fmt + "\"");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_CFBooleanGetValue") {
+        uint64_t b = 0;
+        ctx.runtime.getObjProp(st.x[0], "boolVal", b);
+        ctx.cpu.resumeFromShim(b);
+        return true;
+    }
+    if (symName == "_CFGetAllocator") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_CFBundleGetMainBundle") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSBundle"));
+        return true;
+    }
+    if (symName == "_CFStringCreateWithCString" || symName == "_CFStringCreateCopy") {
+        if (symName == "_CFStringCreateCopy") {
+            ctx.cpu.resumeFromShim(st.x[1]);
+        } else {
+            const std::string s = readGuestCStr(mem, memSize, st.x[1], 1024);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s));
+        }
+        return true;
+    }
+
+    // === Filesystem / Stdio (real read-only path checks, honest logging) ===
+    if (symName == "_getcwd") {
+        const std::string& p = ctx.runtime.appBundlePath();
+        const uint64_t buf = st.x[0];
+        const size_t sz = static_cast<size_t>(st.x[1]);
+        if (buf != 0 && sz > p.size() && buf + sz <= memSize) {
+            std::memcpy(mem + buf, p.c_str(), p.size() + 1);
+            ctx.cpu.resumeFromShim(buf);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_stat" || symName == "_lstat") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        const uint64_t stBuf = st.x[1];
+        struct stat hostSt{};
+        const int rc = (!p.empty() && stat(p.c_str(), &hostSt) == 0) ? 0 : -1;
+        if (rc == 0 && stBuf != 0 && stBuf + 144 <= memSize) {
+            std::memset(mem + stBuf, 0, 144);
+            const uint16_t mode = static_cast<uint16_t>(hostSt.st_mode);
+            const int64_t fsz = static_cast<int64_t>(hostSt.st_size);
+            std::memcpy(mem + stBuf + 4, &mode, 2);   // Darwin arm64 st_mode offset 4
+            std::memcpy(mem + stBuf + 96, &fsz, 8);   // Darwin arm64 st_size offset 96
+        }
+        ctx.cpu.resumeFromShim(rc == 0 ? 0ULL : static_cast<uint64_t>(-1));
+        return true;
+    }
+    if (symName == "_fopen") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        const std::string m = readGuestCStr(mem, memSize, st.x[1], 16);
+        logHle(ctx, "HLE _fopen(\"" + p + "\", \"" + m + "\") -> NULL (guest VFS stdio not yet wired)");
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_open") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        logHle(ctx, "HLE _open(\"" + p + "\") -> -1 (guest VFS fd table not yet wired)");
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+        return true;
+    }
+    if (symName == "_fclose" || symName == "_fflush" || symName == "_close" ||
+        symName == "_mkdir" || symName == "_unlink" || symName == "_remove" ||
+        symName == "_rmdir" || symName == "_rename" || symName == "_chdir") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_fread" || symName == "_fwrite" || symName == "_read" || symName == "_write" ||
+        symName == "_fseek" || symName == "_fseeko" || symName == "_ftell" || symName == "_ftello" ||
+        symName == "_lseek" || symName == "_fgets" || symName == "_fgetc" || symName == "_fputc" ||
+        symName == "_feof" || symName == "_ferror" || symName == "_clearerr" || symName == "_puts" ||
+        symName == "_fputs" || symName == "_putchar" || symName == "_printf" || symName == "_fprintf") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    // === Exit / Abort ===
     if (symName == "_exit" || symName == "_abort" || symName == "___stack_chk_fail") {
         logHle(ctx, "HLE " + symName + "(code=" + std::to_string(static_cast<int64_t>(st.x[0])) + ") -> halted honestly");
         outHalted = true;
