@@ -344,6 +344,49 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
         ctx.cpu.completeDataBindLoad(destReg, h);
         return true;
     }
+    if (symName == "_vm_page_size" || symName == "_mach_vm_page_size") {
+        ctx.cpu.completeDataBindLoad(destReg, 16384ULL);
+        return true;
+    }
+    if (symName == "_kCFAllocatorNull") {
+        ctx.cpu.completeDataBindLoad(destReg, 0ULL);
+        return true;
+    }
+    if (symName == "_kCFAllocatorSystemDefault" || symName == "_kCFAllocatorMalloc" ||
+        symName == "_kCFAllocatorMallocZone" || symName == "_kCFTypeDictionaryKeyCallBacks" ||
+        symName == "_kCFTypeDictionaryValueCallBacks" || symName == "_kCFTypeArrayCallBacks" ||
+        symName == "_kCFTypeSetCallBacks" || symName == "_kCFTypeBagCallBacks") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton(symName);
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_NSGenericException" || symName == "_NSInternalInconsistencyException" ||
+        symName == "_NSInvalidArgumentException" || symName == "_NSRangeException" ||
+        symName == "_NSMallocException" || symName == "_NSObjectInaccessibleException") {
+        const uint64_t h = ctx.runtime.createStringObject(symName.substr(1));
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "_CGAffineTransformIdentity") {
+        const uint64_t p = allocGuestHeap(ctx, 48ULL, true);
+        if (p != 0 && p + 48 <= ctx.cpu.memorySize()) {
+            const double one = 1.0;
+            std::memcpy(ctx.cpu.memoryBase() + p + 0, &one, 8);  // a
+            std::memcpy(ctx.cpu.memoryBase() + p + 24, &one, 8); // d
+        }
+        ctx.cpu.completeDataBindLoad(destReg, p);
+        return true;
+    }
+    if (symName == "_CGPointZero" || symName == "_CGSizeZero") {
+        const uint64_t p = allocGuestHeap(ctx, 16ULL, true);
+        ctx.cpu.completeDataBindLoad(destReg, p);
+        return true;
+    }
+    if (symName == "_CGRectZero") {
+        const uint64_t p = allocGuestHeap(ctx, 32ULL, true);
+        ctx.cpu.completeDataBindLoad(destReg, p);
+        return true;
+    }
     return false;
 }
 
@@ -1364,6 +1407,698 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         symName == "_feof" || symName == "_ferror" || symName == "_clearerr" || symName == "_puts" ||
         symName == "_fputs" || symName == "_putchar" || symName == "_printf" || symName == "_fprintf") {
         ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    // === Mach / Thread / Task / Host / VM / QoS / Semaphores ===
+    if (symName == "_pthread_mach_thread_np" || symName == "_mach_thread_self") {
+        ctx.cpu.resumeFromShim(0x102ULL);
+        return true;
+    }
+    if (symName == "_pthread_from_mach_thread_np") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSThread"));
+        return true;
+    }
+    if (symName == "_mach_port_allocate") {
+        static uint32_t nextPort = 0x200u;
+        const uint64_t nameOut = st.x[2];
+        if (nameOut != 0 && nameOut + 4 <= memSize) {
+            const uint32_t p = nextPort++;
+            std::memcpy(mem + nameOut, &p, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_mach_port_deallocate" || symName == "_mach_port_insert_right" ||
+        symName == "_mach_port_mod_refs" || symName == "_mach_port_destroy" ||
+        symName == "_thread_policy_set" || symName == "_thread_policy_get" ||
+        symName == "_thread_info" || symName == "_semaphore_wait" ||
+        symName == "_semaphore_timedwait" || symName == "_semaphore_signal" ||
+        symName == "_semaphore_signal_all" || symName == "_semaphore_destroy") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_semaphore_create") {
+        static uint32_t nextSem = 0x400u;
+        const uint64_t semOut = st.x[1];
+        if (semOut != 0 && semOut + 4 <= memSize) {
+            const uint32_t s = nextSem++;
+            std::memcpy(mem + semOut, &s, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_host_page_size") {
+        const uint64_t outPtr = st.x[1];
+        if (outPtr != 0 && outPtr + 8 <= memSize) {
+            const uint64_t pg = 16384ULL;
+            std::memcpy(mem + outPtr, &pg, 8);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_host_info" || symName == "_host_statistics" || symName == "_host_statistics64" ||
+        symName == "_task_info") {
+        const uint64_t infoOut = st.x[2];
+        const uint64_t countPtr = st.x[3];
+        if (infoOut != 0 && countPtr != 0 && countPtr + 4 <= memSize) {
+            uint32_t cnt = 0;
+            std::memcpy(&cnt, mem + countPtr, 4);
+            const size_t bytes = std::min<size_t>(static_cast<size_t>(cnt) * 4u, 512u);
+            if (bytes > 0 && infoOut + bytes <= memSize) {
+                std::memset(mem + infoOut, 0, bytes);
+            }
+            // Populate basic host_basic_info (flavor=1): max_cpus(0), avail_cpus(1), memory_size(2..3)
+            if (symName == "_host_info" && bytes >= 16 && infoOut + 16 <= memSize) {
+                const uint32_t cpus = static_cast<uint32_t>(std::max<int64_t>(1, getRealCpuCount()));
+                const uint64_t memBytes = getRealPhysMemory();
+                const uint32_t mem32 = static_cast<uint32_t>(std::min<uint64_t>(memBytes, 0xFFFFFFFFULL));
+                std::memcpy(mem + infoOut + 0, &cpus, 4);
+                std::memcpy(mem + infoOut + 4, &cpus, 4);
+                std::memcpy(mem + infoOut + 8, &mem32, 4);
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_task_threads") {
+        const uint64_t listOut = st.x[1];
+        const uint64_t countOut = st.x[2];
+        const uint64_t arr = allocGuestHeap(ctx, 16ULL, true);
+        if (arr != 0 && arr + 4 <= memSize) {
+            const uint32_t mainMach = 0x102u;
+            std::memcpy(mem + arr, &mainMach, 4);
+        }
+        if (listOut != 0 && listOut + 8 <= memSize) std::memcpy(mem + listOut, &arr, 8);
+        if (countOut != 0 && countOut + 4 <= memSize) {
+            const uint32_t one = 1u;
+            std::memcpy(mem + countOut, &one, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_vm_allocate" || symName == "_mach_vm_allocate") {
+        const uint64_t addrPtr = st.x[1];
+        const uint64_t sz = st.x[2];
+        const uint64_t ptr = allocGuestHeap(ctx, sz, true);
+        if (ptr != 0 && addrPtr != 0 && addrPtr + 8 <= memSize) {
+            std::memcpy(mem + addrPtr, &ptr, 8);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(ptr != 0 ? 0ULL : 1ULL);
+        return true;
+    }
+    if (symName == "_vm_deallocate" || symName == "_mach_vm_deallocate" ||
+        symName == "_vm_protect" || symName == "_mach_vm_write") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_mach_vm_region" || symName == "_mach_vm_region_recurse" ||
+        symName == "_mach_vm_read") {
+        ctx.cpu.resumeFromShim(1ULL); // KERN_INVALID_ADDRESS
+        return true;
+    }
+    if (symName == "_mach_error_string") {
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, "mach_ok"));
+        return true;
+    }
+    if (symName == "_pthread_set_qos_class_self_np" || symName == "_pthread_setschedparam" ||
+        symName == "_setpriority" || symName == "_pthread_yield_np") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_get_qos_class_np") {
+        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+            const uint32_t qosUserInteractive = 0x21u;
+            std::memcpy(mem + st.x[1], &qosUserInteractive, 4);
+        }
+        if (st.x[2] != 0 && st.x[2] + 4 <= memSize) {
+            const int32_t rel = 0;
+            std::memcpy(mem + st.x[2], &rel, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_getschedparam") {
+        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+            const int32_t pol = 0;
+            std::memcpy(mem + st.x[1], &pol, 4);
+        }
+        if (st.x[2] != 0 && st.x[2] + 4 <= memSize) {
+            const int32_t prio = 31;
+            std::memcpy(mem + st.x[2], &prio, 4);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_get_stackaddr_np") {
+        ctx.cpu.resumeFromShim(st.sp + 0x40000ULL);
+        return true;
+    }
+    if (symName == "_pthread_get_stacksize_np") {
+        ctx.cpu.resumeFromShim(512ULL * 1024ULL);
+        return true;
+    }
+    if (symName == "_pthread_is_threaded_np") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_qos_class_self") {
+        ctx.cpu.resumeFromShim(0x21ULL); // QOS_CLASS_USER_INTERACTIVE
+        return true;
+    }
+    if (symName == "_sched_get_priority_min") {
+        ctx.cpu.resumeFromShim(15ULL);
+        return true;
+    }
+    if (symName == "_sched_get_priority_max") {
+        ctx.cpu.resumeFromShim(47ULL);
+        return true;
+    }
+    if (symName == "_getpriority") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    // === Dyld / Dynamic Loader / ObjC Runtime Sync ===
+    if (symName == "__dyld_image_count") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "__dyld_get_image_header") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "__dyld_get_image_name") {
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, ctx.runtime.appExecutablePath()));
+        return true;
+    }
+    if (symName == "__dyld_get_image_vmaddr_slide") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_dladdr") {
+        const uint64_t infoOut = st.x[1];
+        if (infoOut != 0 && infoOut + 32 <= memSize) {
+            std::memset(mem + infoOut, 0, 32);
+            const uint64_t fname = allocGuestCStr(ctx, ctx.runtime.appExecutablePath());
+            std::memcpy(mem + infoOut, &fname, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_dlopen" || symName == "_dlsym" || symName == "_dlerror") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_dlclose" || symName == "_objc_sync_enter" || symName == "_objc_sync_exit") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_objc_getClass" || symName == "_objc_lookUpClass") {
+        const std::string name = readGuestCStr(mem, memSize, st.x[0], 128);
+        ctx.cpu.resumeFromShim(name.empty() ? 0ULL : ctx.runtime.getOrCreateHleClass(name));
+        return true;
+    }
+    if (symName == "_sel_registerName" || symName == "_sel_getUid") {
+        const std::string sel = readGuestCStr(mem, memSize, st.x[0], 128);
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, sel));
+        return true;
+    }
+    if (symName == "_sel_getName") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_object_getClass") {
+        std::string cls;
+        uint64_t clsPtr = 0;
+        if (ctx.runtime.lookupObjectInstance(st.x[0], cls, clsPtr)) {
+            ctx.cpu.resumeFromShim(clsPtr != 0 ? clsPtr : ctx.runtime.getOrCreateHleClass(cls));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    // === Virtual Memory / Time / Sorting / Host / Files / Directories ===
+    if (symName == "_mmap") {
+        const uint64_t len = st.x[1];
+        const int32_t fd = static_cast<int32_t>(st.x[4]);
+        if (fd < 0 && len > 0) {
+            const uint64_t ptr = allocGuestHeap(ctx, len, true);
+            if (ptr != 0) {
+                ctx.cpu.resumeFromShim(ptr);
+                return true;
+            }
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1)); // MAP_FAILED
+        return true;
+    }
+    if (symName == "_munmap" || symName == "_mprotect" || symName == "_madvise" ||
+        symName == "_mlock" || symName == "_munlock" || symName == "_msync" || symName == "_mincore") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_gmtime" || symName == "_gmtime_r" ||
+        symName == "_localtime" || symName == "_localtime_r") {
+        const bool isReentrant = (symName == "_gmtime_r" || symName == "_localtime_r");
+        const bool isGm = (symName == "_gmtime" || symName == "_gmtime_r");
+        time_t tv = 0;
+        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+            int64_t raw = 0;
+            std::memcpy(&raw, mem + st.x[0], 8);
+            tv = static_cast<time_t>(raw);
+        }
+        struct tm hostTm{};
+        struct tm* ok = isGm ? ::gmtime_r(&tv, &hostTm) : ::localtime_r(&tv, &hostTm);
+        if (!ok) {
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+        const uint64_t outPtr = isReentrant ? st.x[1] : allocGuestHeap(ctx, 64ULL, true);
+        if (outPtr != 0 && outPtr + 56 <= memSize) {
+            std::memset(mem + outPtr, 0, 56);
+            const int32_t fields[9] = {
+                hostTm.tm_sec, hostTm.tm_min, hostTm.tm_hour,
+                hostTm.tm_mday, hostTm.tm_mon, hostTm.tm_year,
+                hostTm.tm_wday, hostTm.tm_yday, hostTm.tm_isdst
+            };
+            std::memcpy(mem + outPtr, fields, sizeof(fields));
+            const int64_t gmtOff = static_cast<int64_t>(hostTm.tm_gmtoff);
+            std::memcpy(mem + outPtr + 40, &gmtOff, 8);
+            const uint64_t zonePtr = allocGuestCStr(ctx, hostTm.tm_zone ? hostTm.tm_zone : "UTC");
+            std::memcpy(mem + outPtr + 48, &zonePtr, 8);
+        }
+        ctx.cpu.resumeFromShim(outPtr);
+        return true;
+    }
+    if (symName == "_mktime") {
+        struct tm hostTm{};
+        if (st.x[0] != 0 && st.x[0] + 36 <= memSize) {
+            int32_t fields[9]{};
+            std::memcpy(fields, mem + st.x[0], sizeof(fields));
+            hostTm.tm_sec = fields[0];
+            hostTm.tm_min = fields[1];
+            hostTm.tm_hour = fields[2];
+            hostTm.tm_mday = fields[3];
+            hostTm.tm_mon = fields[4];
+            hostTm.tm_year = fields[5];
+            hostTm.tm_wday = fields[6];
+            hostTm.tm_yday = fields[7];
+            hostTm.tm_isdst = fields[8];
+        }
+        const time_t t = ::mktime(&hostTm);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(t)));
+        return true;
+    }
+    if (symName == "_strftime") {
+        const uint64_t buf = st.x[0];
+        const size_t maxSz = static_cast<size_t>(st.x[1]);
+        const std::string fmt = readGuestCStr(mem, memSize, st.x[2], 256);
+        struct tm hostTm{};
+        if (st.x[3] != 0 && st.x[3] + 36 <= memSize) {
+            int32_t fields[9]{};
+            std::memcpy(fields, mem + st.x[3], sizeof(fields));
+            hostTm.tm_sec = fields[0];
+            hostTm.tm_min = fields[1];
+            hostTm.tm_hour = fields[2];
+            hostTm.tm_mday = fields[3];
+            hostTm.tm_mon = fields[4];
+            hostTm.tm_year = fields[5];
+            hostTm.tm_wday = fields[6];
+            hostTm.tm_yday = fields[7];
+            hostTm.tm_isdst = fields[8];
+        }
+        if (buf != 0 && maxSz > 0 && maxSz <= 4096 && buf + maxSz <= memSize) {
+            const size_t written = ::strftime(reinterpret_cast<char*>(mem + buf), maxSz, fmt.c_str(), &hostTm);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(written));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_tzset") {
+        ::tzset();
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_difftime") {
+        const double d = ::difftime(static_cast<time_t>(static_cast<int64_t>(st.x[0])),
+                                    static_cast<time_t>(static_cast<int64_t>(st.x[1])));
+        setDoubleRet(ctx, d);
+        return true;
+    }
+    if (symName == "_clock") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(::clock()));
+        return true;
+    }
+    if (symName == "_qsort" || symName == "_qsort_b") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_bsearch") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_ffs") {
+        const uint32_t v = static_cast<uint32_t>(st.x[0]);
+        ctx.cpu.resumeFromShim(v == 0 ? 0ULL : static_cast<uint64_t>(__builtin_ctz(v) + 1));
+        return true;
+    }
+    if (symName == "_fls") {
+        const uint32_t v = static_cast<uint32_t>(st.x[0]);
+        ctx.cpu.resumeFromShim(v == 0 ? 0ULL : static_cast<uint64_t>(32 - __builtin_clz(v)));
+        return true;
+    }
+    if (symName == "_gethostname") {
+        const uint64_t buf = st.x[0];
+        const size_t len = static_cast<size_t>(st.x[1]);
+        const std::string host = "localhost";
+        if (buf != 0 && len > host.size() && buf + len <= memSize) {
+            std::memcpy(mem + buf, host.c_str(), host.size() + 1);
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+        return true;
+    }
+    if (symName == "_getpwuid" || symName == "_opendir" || symName == "_readdir" ||
+        symName == "_tmpnam") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_readdir_r") {
+        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+            const uint64_t z = 0;
+            std::memcpy(mem + st.x[2], &z, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_closedir" || symName == "_rewinddir" || symName == "_umask" ||
+        symName == "_flock" || symName == "_fsync" || symName == "_fdatasync" ||
+        symName == "_ftruncate" || symName == "_truncate") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_realpath") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        const uint64_t outBuf = (st.x[1] != 0) ? st.x[1] : allocGuestHeap(ctx, p.size() + 16ULL, true);
+        if (!p.empty() && outBuf != 0 && outBuf + p.size() + 1 <= memSize) {
+            std::memcpy(mem + outBuf, p.c_str(), p.size() + 1);
+            ctx.cpu.resumeFromShim(outBuf);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_dirname") {
+        std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        const size_t slash = p.rfind('/');
+        const std::string dir = (slash == std::string::npos) ? "." : (slash == 0 ? "/" : p.substr(0, slash));
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, dir));
+        return true;
+    }
+    if (symName == "_basename") {
+        std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        const size_t slash = p.rfind('/');
+        const std::string base = (slash == std::string::npos) ? p : p.substr(slash + 1);
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, base.empty() ? "/" : base));
+        return true;
+    }
+    if (symName == "_fnmatch") {
+        const std::string pat = readGuestCStr(mem, memSize, st.x[0], 256);
+        const std::string str = readGuestCStr(mem, memSize, st.x[1], 1024);
+        ctx.cpu.resumeFromShim(pat == str ? 0ULL : 1ULL);
+        return true;
+    }
+    if (symName == "_fstat" || symName == "_fstatfs" || symName == "_statfs" ||
+        symName == "_statvfs" || symName == "_fstatvfs" || symName == "_fcntl" ||
+        symName == "_ioctl" || symName == "_pread" || symName == "_pwrite" ||
+        symName == "_mkstemp") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+        return true;
+    }
+
+    // === CoreFoundation RunLoop / Locale / Collections / Data / UUID ===
+    if (symName == "_CFRunLoopGetCurrent" || symName == "_CFRunLoopGetMain") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSRunLoop"));
+        return true;
+    }
+    if (symName == "_CFRunLoopRunInMode") {
+        ctx.cpu.resumeFromShim(3ULL); // kCFRunLoopRunTimedOut
+        return true;
+    }
+    if (symName == "_CFRunLoopStop" || symName == "_CFRunLoopWakeUp" ||
+        symName == "_CFRunLoopAddSource" || symName == "_CFRunLoopRemoveSource" ||
+        symName == "_CFRunLoopAddObserver" || symName == "_CFRunLoopRemoveObserver" ||
+        symName == "_CFRunLoopAddTimer" || symName == "_CFRunLoopRemoveTimer" ||
+        symName == "_CFShow") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFPreferencesCopyAppValue") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFPreferencesGetAppBooleanValue") {
+        if (st.x[2] != 0 && st.x[2] < memSize) mem[st.x[2]] = 0;
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFTimeZoneCopyDefault" || symName == "_CFTimeZoneCopySystem") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSTimeZone"));
+        return true;
+    }
+    if (symName == "_CFLocaleCopyCurrent") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSLocale"));
+        return true;
+    }
+    if (symName == "_CFLocaleCopyPreferredLanguages") {
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en-US"));
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_CFUUIDCreate") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSUUID", 0));
+        return true;
+    }
+    if (symName == "_CFUUIDCreateString") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("00000000-0000-4000-8000-000000002026"));
+        return true;
+    }
+    if (symName == "_CFDictionaryCreate" || symName == "_CFDictionaryCreateMutable") {
+        const uint64_t dict = ctx.runtime.createObjectInstance(
+            symName == "_CFDictionaryCreateMutable" ? "NSMutableDictionary" : "NSDictionary", 0);
+        if (symName == "_CFDictionaryCreate") {
+            const uint64_t keysPtr = st.x[1];
+            const uint64_t valsPtr = st.x[2];
+            const int64_t cnt = std::min<int64_t>(static_cast<int64_t>(st.x[3]), 64);
+            for (int64_t i = 0; i < cnt; ++i) {
+                const uint64_t off = static_cast<uint64_t>(i) * 8ULL;
+                if (keysPtr != 0 && valsPtr != 0 && keysPtr + off + 8 <= memSize && valsPtr + off + 8 <= memSize) {
+                    uint64_t k = 0;
+                    uint64_t v = 0;
+                    std::memcpy(&k, mem + keysPtr + off, 8);
+                    std::memcpy(&v, mem + valsPtr + off, 8);
+                    std::string ks;
+                    if (readObjcStrOrCFStr(ctx, k, ks) && !ks.empty()) {
+                        ctx.runtime.dictSet(dict, ks, v);
+                    }
+                }
+            }
+        }
+        ctx.cpu.resumeFromShim(dict);
+        return true;
+    }
+    if (symName == "_CFDictionarySetValue") {
+        std::string ks;
+        if (readObjcStrOrCFStr(ctx, st.x[1], ks) && !ks.empty()) {
+            ctx.runtime.dictSet(st.x[0], ks, st.x[2]);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFDictionaryGetValue") {
+        std::string ks;
+        uint64_t val = 0;
+        if (readObjcStrOrCFStr(ctx, st.x[1], ks) && ctx.runtime.dictGet(st.x[0], ks, val)) {
+            ctx.cpu.resumeFromShim(val);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFDictionaryRemoveValue") {
+        std::string ks;
+        if (readObjcStrOrCFStr(ctx, st.x[1], ks)) {
+            ctx.runtime.dictRemove(st.x[0], ks);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFArrayCreate" || symName == "_CFArrayCreateMutable") {
+        const uint64_t arr = ctx.runtime.createObjectInstance(
+            symName == "_CFArrayCreateMutable" ? "NSMutableArray" : "NSArray", 0);
+        if (symName == "_CFArrayCreate") {
+            const uint64_t valsPtr = st.x[1];
+            const int64_t cnt = std::min<int64_t>(static_cast<int64_t>(st.x[2]), 128);
+            for (int64_t i = 0; i < cnt; ++i) {
+                const uint64_t off = static_cast<uint64_t>(i) * 8ULL;
+                if (valsPtr != 0 && valsPtr + off + 8 <= memSize) {
+                    uint64_t v = 0;
+                    std::memcpy(&v, mem + valsPtr + off, 8);
+                    ctx.runtime.arrayAppend(arr, v);
+                }
+            }
+        }
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_CFArrayAppendValue") {
+        ctx.runtime.arrayAppend(st.x[0], st.x[1]);
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFArrayGetCount") {
+        const auto* items = ctx.runtime.arrayItems(st.x[0]);
+        ctx.cpu.resumeFromShim(items ? static_cast<uint64_t>(items->size()) : 0ULL);
+        return true;
+    }
+    if (symName == "_CFArrayGetValueAtIndex") {
+        const auto* items = ctx.runtime.arrayItems(st.x[0]);
+        const size_t idx = static_cast<size_t>(st.x[1]);
+        ctx.cpu.resumeFromShim((items && idx < items->size()) ? (*items)[idx] : 0ULL);
+        return true;
+    }
+    if (symName == "_CFDataCreate") {
+        const uint64_t srcPtr = st.x[1];
+        const uint64_t len = static_cast<uint64_t>(std::max<int64_t>(0, static_cast<int64_t>(st.x[2])));
+        const uint64_t dataObj = ctx.runtime.createObjectInstance("NSData", 0);
+        uint64_t copyPtr = 0;
+        if (srcPtr != 0 && len > 0 && len <= 0x00100000ULL && srcPtr + len <= memSize) {
+            copyPtr = allocGuestHeap(ctx, len, false);
+            if (copyPtr != 0 && copyPtr + len <= memSize) {
+                std::memcpy(mem + copyPtr, mem + srcPtr, static_cast<size_t>(len));
+            }
+        }
+        ctx.runtime.setObjProp(dataObj, "bytesPtr", copyPtr);
+        ctx.runtime.setObjProp(dataObj, "length", copyPtr != 0 ? len : 0ULL);
+        ctx.cpu.resumeFromShim(dataObj);
+        return true;
+    }
+    if (symName == "_CFDataGetLength") {
+        uint64_t len = 0;
+        ctx.runtime.getObjProp(st.x[0], "length", len);
+        ctx.cpu.resumeFromShim(len);
+        return true;
+    }
+    if (symName == "_CFDataGetBytePtr") {
+        uint64_t ptr = 0;
+        ctx.runtime.getObjProp(st.x[0], "bytesPtr", ptr);
+        ctx.cpu.resumeFromShim(ptr);
+        return true;
+    }
+    if (symName == "_CFNumberCreate") {
+        const int64_t typeId = static_cast<int64_t>(st.x[1]);
+        const uint64_t valPtr = st.x[2];
+        const uint64_t numObj = ctx.runtime.createObjectInstance("NSNumber", 0);
+        if (valPtr != 0 && valPtr + 8 <= memSize) {
+            if (typeId == 5 || typeId == 12) { // Float32
+                float f = 0.0f;
+                std::memcpy(&f, mem + valPtr, 4);
+                ctx.runtime.setObjDoubleProp(numObj, "doubleVal", static_cast<double>(f));
+                ctx.runtime.setObjProp(numObj, "intVal", static_cast<uint64_t>(static_cast<int64_t>(f)));
+            } else if (typeId == 6 || typeId == 13) { // Float64
+                double d = 0.0;
+                std::memcpy(&d, mem + valPtr, 8);
+                ctx.runtime.setObjDoubleProp(numObj, "doubleVal", d);
+                ctx.runtime.setObjProp(numObj, "intVal", static_cast<uint64_t>(static_cast<int64_t>(d)));
+            } else {
+                int64_t iv = 0;
+                if (typeId == 1 || typeId == 7) {
+                    int8_t b = 0;
+                    std::memcpy(&b, mem + valPtr, 1);
+                    iv = b;
+                } else if (typeId == 2 || typeId == 8) {
+                    int16_t s = 0;
+                    std::memcpy(&s, mem + valPtr, 2);
+                    iv = s;
+                } else if (typeId == 3 || typeId == 9) {
+                    int32_t w = 0;
+                    std::memcpy(&w, mem + valPtr, 4);
+                    iv = w;
+                } else {
+                    std::memcpy(&iv, mem + valPtr, 8);
+                }
+                ctx.runtime.setObjProp(numObj, "intVal", static_cast<uint64_t>(iv));
+                ctx.runtime.setObjDoubleProp(numObj, "doubleVal", static_cast<double>(iv));
+            }
+        }
+        ctx.cpu.resumeFromShim(numObj);
+        return true;
+    }
+    if (symName == "_CFNumberGetValue") {
+        const int64_t typeId = static_cast<int64_t>(st.x[1]);
+        const uint64_t outPtr = st.x[2];
+        uint64_t rawInt = 0;
+        double rawDbl = 0.0;
+        ctx.runtime.getObjProp(st.x[0], "intVal", rawInt);
+        if (!ctx.runtime.getObjDoubleProp(st.x[0], "doubleVal", rawDbl)) {
+            rawDbl = static_cast<double>(static_cast<int64_t>(rawInt));
+        }
+        if (outPtr != 0 && outPtr + 8 <= memSize) {
+            if (typeId == 5 || typeId == 12) {
+                const float f = static_cast<float>(rawDbl);
+                std::memcpy(mem + outPtr, &f, 4);
+            } else if (typeId == 6 || typeId == 13) {
+                std::memcpy(mem + outPtr, &rawDbl, 8);
+            } else if (typeId == 1 || typeId == 7) {
+                const int8_t b = static_cast<int8_t>(rawInt);
+                std::memcpy(mem + outPtr, &b, 1);
+            } else if (typeId == 2 || typeId == 8) {
+                const int16_t s = static_cast<int16_t>(rawInt);
+                std::memcpy(mem + outPtr, &s, 2);
+            } else if (typeId == 3 || typeId == 9) {
+                const int32_t w = static_cast<int32_t>(rawInt);
+                std::memcpy(mem + outPtr, &w, 4);
+            } else {
+                std::memcpy(mem + outPtr, &rawInt, 8);
+            }
+            ctx.cpu.resumeFromShim(1ULL);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFStringGetCStringPtr") {
+        std::string s;
+        if (readObjcStrOrCFStr(ctx, st.x[0], s)) {
+            ctx.cpu.resumeFromShim(allocGuestCStr(ctx, s));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFEqual") {
+        if (st.x[0] == st.x[1]) {
+            ctx.cpu.resumeFromShim(1ULL);
+            return true;
+        }
+        std::string a, b;
+        if (readObjcStrOrCFStr(ctx, st.x[0], a) && readObjcStrOrCFStr(ctx, st.x[1], b)) {
+            ctx.cpu.resumeFromShim(a == b ? 1ULL : 0ULL);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFHash") {
+        ctx.cpu.resumeFromShim(st.x[0] ^ (st.x[0] >> 16));
         return true;
     }
 
