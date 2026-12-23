@@ -637,57 +637,106 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t appDelegateClassPtr = 0;
     std::string appDelegateClassName;
     uint64_t uiAppHandle = 0;
-    int lifecycleStage = 0; // 0=didFinishLaunching, 1=didBecomeActive, 2=firstDisplayLinkTick, 3=done
+    int lifecycleStage = 0; // 0=rootVC viewDidLoad, 1=viewWillAppear, 2=viewDidAppear, 3=didBecomeActive, 4=displayLinkTicks, 5=done
+    int displayLinkTickCount = 0;
+    constexpr int kMaxDisplayLinkTicks = 3;
     size_t nilMsgSendCount = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
         nextCStringAddr, cStringArenaEnd, callReturnStack, out
     };
+    auto tryDispatchRootVcSelector = [&](const char* selName, uint64_t arg2) -> bool {
+        uint64_t keyWin = 0;
+        if (uiAppHandle == 0 || !gRuntime.getObjProp(uiAppHandle, "keyWindow", keyWin) || keyWin == 0) {
+            return false;
+        }
+        const uint64_t rootVc = gRuntime.getWindowRootVC(keyWin);
+        if (rootVc == 0) return false;
+        std::string vcCls;
+        uint64_t vcClsPtr = 0;
+        if (!gRuntime.lookupObjectInstance(rootVc, vcCls, vcClsPtr) || vcClsPtr == 0) {
+            return false;
+        }
+        const uint64_t imp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), vcClsPtr, selName);
+        if (imp != 0 && imp + 4 <= gCpu.memorySize()) {
+            std::ostringstream lc;
+            lc << "=== UIKit -> dispatching -[" << vcCls << " " << selName
+               << "] @ IMP=0x" << std::hex << imp << std::dec << " ===\n";
+            out += lc.str();
+            gCpu.enterMethod(imp, rootVc, 0, arg2, 0);
+            return true;
+        }
+        out += "  -> UIKit -[" + vcCls + " " + selName + "] has no guest override; skipping.\n";
+        return false;
+    };
     auto tryAdvanceAppLifecycle = [&]() -> bool {
         if (!enteredAppDelegate) return false;
-        if (lifecycleStage == 0) {
-            lifecycleStage = 1;
-            const uint64_t activeImp = (appDelegateClassPtr != 0)
-                ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
-                : 0;
-            if (activeImp != 0 && activeImp + 4 <= gCpu.memorySize()) {
-                std::ostringstream lc;
-                lc << "=== UIApplicationMain -> dispatching -[" << appDelegateClassName
-                   << " applicationDidBecomeActive:] @ IMP=0x" << std::hex << activeImp << std::dec << " ===\n";
-                out += lc.str();
-                gCpu.enterMethod(activeImp, appDelegateHandle, 0, uiAppHandle, 0);
-                return true;
+        while (lifecycleStage < 5) {
+            if (lifecycleStage == 0) {
+                lifecycleStage = 1;
+                if (tryDispatchRootVcSelector("viewDidLoad", 0)) return true;
+                continue;
             }
-        }
-        if (lifecycleStage == 1) {
-            lifecycleStage = 2;
-            const uint64_t dlTarget = gRuntime.displayLinkTarget();
-            const std::string& dlSel = gRuntime.displayLinkSelectorName();
-            if (dlTarget != 0 && !dlSel.empty() && !gRuntime.isDisplayLinkPaused()) {
-                std::string tgtCls;
-                uint64_t tgtClsPtr = 0;
-                if (gRuntime.lookupObjectInstance(dlTarget, tgtCls, tgtClsPtr) && tgtClsPtr != 0) {
-                    const uint64_t tickImp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, dlSel);
-                    if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
-                        std::ostringstream lc;
-                        lc << "=== CADisplayLink tick #1 -> dispatching -[" << tgtCls << " " << dlSel
-                           << "] @ IMP=0x" << std::hex << tickImp << std::dec
-                           << " (fps=" << gRuntime.displayLinkPreferredFps() << ") ===\n";
-                        out += lc.str();
-                        gCpu.enterMethod(tickImp, dlTarget, gRuntime.displayLinkSelectorPtr(), gRuntime.displayLinkHandle(), 0);
-                        return true;
-                    } else {
-                        out += "  -> CADisplayLink registered (\"-[" + tgtCls + " " + dlSel + "]\") but IMP not found on guest class.\n";
-                    }
+            if (lifecycleStage == 1) {
+                lifecycleStage = 2;
+                if (tryDispatchRootVcSelector("viewWillAppear:", 0)) return true;
+                continue;
+            }
+            if (lifecycleStage == 2) {
+                lifecycleStage = 3;
+                if (tryDispatchRootVcSelector("viewDidAppear:", 0)) return true;
+                continue;
+            }
+            if (lifecycleStage == 3) {
+                lifecycleStage = 4;
+                const uint64_t activeImp = (appDelegateClassPtr != 0)
+                    ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
+                    : 0;
+                if (activeImp != 0 && activeImp + 4 <= gCpu.memorySize()) {
+                    std::ostringstream lc;
+                    lc << "=== UIApplicationMain -> dispatching -[" << appDelegateClassName
+                       << " applicationDidBecomeActive:] @ IMP=0x" << std::hex << activeImp << std::dec << " ===\n";
+                    out += lc.str();
+                    gCpu.enterMethod(activeImp, appDelegateHandle, 0, uiAppHandle, 0);
+                    return true;
                 }
-            } else if (dlTarget != 0 && !dlSel.empty()) {
-                out += "  -> CADisplayLink registered (\"" + dlSel + "\") but currently paused.\n";
-            } else if (!dlSel.empty()) {
-                out += "  -> CADisplayLink registered (\"" + dlSel + "\") with target=nil (0x0) — cannot dispatch tick.\n";
+                continue;
+            }
+            if (lifecycleStage == 4) {
+                const uint64_t dlTarget = gRuntime.displayLinkTarget();
+                const std::string& dlSel = gRuntime.displayLinkSelectorName();
+                if (dlTarget != 0 && !dlSel.empty() && !gRuntime.isDisplayLinkPaused() && displayLinkTickCount < kMaxDisplayLinkTicks) {
+                    std::string tgtCls;
+                    uint64_t tgtClsPtr = 0;
+                    if (gRuntime.lookupObjectInstance(dlTarget, tgtCls, tgtClsPtr) && tgtClsPtr != 0) {
+                        const uint64_t tickImp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, dlSel);
+                        if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
+                            displayLinkTickCount++;
+                            if (displayLinkTickCount >= kMaxDisplayLinkTicks) {
+                                lifecycleStage = 5;
+                            }
+                            std::ostringstream lc;
+                            lc << "=== CADisplayLink tick #" << displayLinkTickCount
+                               << " -> dispatching -[" << tgtCls << " " << dlSel
+                               << "] @ IMP=0x" << std::hex << tickImp << std::dec
+                               << " (fps=" << gRuntime.displayLinkPreferredFps() << ") ===\n";
+                            out += lc.str();
+                            gCpu.enterMethod(tickImp, dlTarget, gRuntime.displayLinkSelectorPtr(), gRuntime.displayLinkHandle(), 0);
+                            return true;
+                        } else {
+                            out += "  -> CADisplayLink registered (\"-[" + tgtCls + " " + dlSel + "]\") but IMP not found on guest class.\n";
+                        }
+                    }
+                } else if (displayLinkTickCount == 0 && dlTarget != 0 && !dlSel.empty() && gRuntime.isDisplayLinkPaused()) {
+                    out += "  -> CADisplayLink registered (\"" + dlSel + "\") but currently paused.\n";
+                } else if (displayLinkTickCount == 0 && dlTarget == 0 && !dlSel.empty()) {
+                    out += "  -> CADisplayLink registered (\"" + dlSel + "\") with target=nil (0x0) — cannot dispatch tick.\n";
+                }
+                lifecycleStage = 5;
+                return false;
             }
         }
-        lifecycleStage = 3;
         return false;
     };
     std::vector<std::string> tailPcLines;
