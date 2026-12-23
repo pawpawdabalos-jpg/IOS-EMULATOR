@@ -52,6 +52,14 @@ void IosRuntime::resetShimState() {
     objStrProps_.clear();
     arrayStore_.clear();
     dictStore_.clear();
+    hleClassByName_.clear();
+    hleClassByHandle_.clear();
+    displayLinkHandle_ = 0;
+    displayLinkTarget_ = 0;
+    displayLinkSelectorPtr_ = 0;
+    displayLinkSelectorName_.clear();
+    displayLinkPaused_ = false;
+    displayLinkPreferredFps_ = 60;
 }
 
 uint64_t IosRuntime::createStringObject(const std::string& value) {
@@ -258,6 +266,35 @@ void IosRuntime::dictRemove(uint64_t dictHandle, const std::string& key) {
 const std::unordered_map<std::string, uint64_t>* IosRuntime::dictItems(uint64_t dictHandle) const {
     auto it = dictStore_.find(dictHandle);
     return (it == dictStore_.end()) ? nullptr : &it->second;
+}
+
+uint64_t IosRuntime::getOrCreateHleClass(const std::string& className) {
+    auto it = hleClassByName_.find(className);
+    if (it != hleClassByName_.end()) return it->second;
+    const uint64_t handle = nextObjectHandle_;
+    nextObjectHandle_ += 0x10ULL;
+    hleClassByName_[className] = handle;
+    hleClassByHandle_[handle] = className;
+    return handle;
+}
+
+bool IosRuntime::lookupHleClass(uint64_t handle, std::string& outClassName) const {
+    auto it = hleClassByHandle_.find(handle);
+    if (it == hleClassByHandle_.end()) return false;
+    outClassName = it->second;
+    return true;
+}
+
+void IosRuntime::setDisplayLinkCallback(
+    uint64_t linkHandle,
+    uint64_t target,
+    uint64_t selPtr,
+    const std::string& selName
+) {
+    displayLinkHandle_ = linkHandle;
+    displayLinkTarget_ = target;
+    displayLinkSelectorPtr_ = selPtr;
+    displayLinkSelectorName_ = selName;
 }
 
 bool IosRuntime::handleMinimalMsgSend(

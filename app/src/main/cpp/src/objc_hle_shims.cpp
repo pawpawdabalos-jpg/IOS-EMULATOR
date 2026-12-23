@@ -623,6 +623,27 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_NSClassFromString") {
         std::string name;
         readObjcStrOrCFStr(ctx, st.x[0], name);
+        static const char* kSupportedClasses[] = {
+            "CADisplayLink", "CALayer", "CAMetalLayer", "CAEAGLLayer",
+            "UIScreen", "UIView", "UIWindow", "UIViewController",
+            "UIDevice", "UIApplication", "UIColor",
+            "NSProcessInfo", "NSNotificationCenter", "NSRunLoop", "NSThread",
+            "NSBundle", "NSFileManager", "NSUserDefaults", "NSLocale", "NSURL",
+            "NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
+            "NSNumber", "NSString", "NSLock", "NSRecursiveLock",
+            "NSMachPort", "NSPort", "AVAudioSession"
+        };
+        for (const char* cls : kSupportedClasses) {
+            if (name == cls) {
+                const uint64_t clsHandle = ctx.runtime.getOrCreateHleClass(name);
+                std::ostringstream cn;
+                cn << "HLE _NSClassFromString(\"" << name << "\") -> Class(" << name << ") handle=0x"
+                   << std::hex << clsHandle;
+                logHle(ctx, cn.str());
+                ctx.cpu.resumeFromShim(clsHandle);
+                return true;
+            }
+        }
         logHle(ctx, "HLE _NSClassFromString(\"" + name + "\") -> nil (not registered)");
         ctx.cpu.resumeFromShim(0);
         return true;
@@ -1108,10 +1129,17 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (rxBindCls == "CADisplayLink" && selStr == "displayLinkWithTarget:selector:") {
             const uint64_t dl = ctx.runtime.createObjectInstance("CADisplayLink", 0);
-            ctx.runtime.setObjProp(dl, "target", st.x[2]);
-            ctx.runtime.setObjProp(dl, "selector", st.x[3]);
+            const uint64_t target = st.x[2];
+            const uint64_t selPtr = st.x[3];
+            const std::string cbSel = readGuestCStr(mem, memSize, selPtr, 128);
+            ctx.runtime.setObjProp(dl, "target", target);
+            ctx.runtime.setObjProp(dl, "selector", selPtr);
             ctx.runtime.setObjProp(dl, "fps", 60);
-            logHle(ctx, "HLE [CADisplayLink displayLinkWithTarget:selector:] -> instance");
+            ctx.runtime.setDisplayLinkCallback(dl, target, selPtr, cbSel);
+            std::ostringstream dn;
+            dn << "HLE [CADisplayLink displayLinkWithTarget:0x" << std::hex << target
+               << " selector:\"" << cbSel << "\"] -> instance";
+            logHle(ctx, dn.str());
             ctx.cpu.resumeFromShim(dl);
             return true;
         }
@@ -1757,10 +1785,22 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "CADisplayLink") {
-        if (selStr == "setPaused:") { ctx.runtime.setObjProp(rx, "paused", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "setPaused:") {
+            const bool paused = (st.x[2] & 1ULL) != 0;
+            ctx.runtime.setObjProp(rx, "paused", paused ? 1ULL : 0ULL);
+            ctx.runtime.setDisplayLinkPaused(paused);
+            logHle(ctx, std::string("HLE [CADisplayLink setPaused:") + (paused ? "YES" : "NO") + "]");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "isPaused") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "paused", v); ctx.cpu.resumeFromShim(v); return true; }
         if (selStr == "setPreferredFramesPerSecond:" || selStr == "setFrameInterval:") {
-            ctx.runtime.setObjProp(rx, selStr == "setFrameInterval:" ? "interval" : "fps", st.x[2]);
+            const uint64_t val = st.x[2];
+            ctx.runtime.setObjProp(rx, selStr == "setFrameInterval:" ? "interval" : "fps", val);
+            if (selStr == "setPreferredFramesPerSecond:") {
+                ctx.runtime.setDisplayLinkPreferredFps(val);
+            }
+            logHle(ctx, "HLE [CADisplayLink " + selStr + std::to_string(val) + "]");
             ctx.cpu.resumeFromShim(0);
             return true;
         }

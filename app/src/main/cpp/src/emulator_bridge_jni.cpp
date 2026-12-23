@@ -321,6 +321,10 @@ std::string describeObjcReceiver(
     if (gRuntime.lookupObjectInstance(x0, instCls, instClsPtr)) {
         return "Instance(" + instCls + ")";
     }
+    std::string hleCls;
+    if (gRuntime.lookupHleClass(x0, hleCls)) {
+        return "Class(" + hleCls + ")";
+    }
     if ((x0 & (1ULL << 63)) != 0) return describeChainedBind(img, x0);
     if (!mem || x0 + 40 > memSize) return "<out-of-bounds>";
 
@@ -629,11 +633,58 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t nextCStringAddr = 0x1F700000ULL;
     const uint64_t cStringArenaEnd = 0x1F7FFF00ULL;
     bool enteredAppDelegate = false;
+    uint64_t appDelegateHandle = 0;
+    uint64_t appDelegateClassPtr = 0;
+    std::string appDelegateClassName;
+    uint64_t uiAppHandle = 0;
+    int lifecycleStage = 0; // 0=didFinishLaunching, 1=didBecomeActive, 2=firstDisplayLinkTick, 3=done
     size_t nilMsgSendCount = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
         nextCStringAddr, cStringArenaEnd, callReturnStack, out
+    };
+    auto tryAdvanceAppLifecycle = [&]() -> bool {
+        if (!enteredAppDelegate) return false;
+        if (lifecycleStage == 0) {
+            lifecycleStage = 1;
+            const uint64_t activeImp = (appDelegateClassPtr != 0)
+                ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
+                : 0;
+            if (activeImp != 0 && activeImp + 4 <= gCpu.memorySize()) {
+                std::ostringstream lc;
+                lc << "=== UIApplicationMain -> dispatching -[" << appDelegateClassName
+                   << " applicationDidBecomeActive:] @ IMP=0x" << std::hex << activeImp << std::dec << " ===\n";
+                out += lc.str();
+                gCpu.enterMethod(activeImp, appDelegateHandle, 0, uiAppHandle, 0);
+                return true;
+            }
+        }
+        if (lifecycleStage == 1) {
+            lifecycleStage = 2;
+            const uint64_t dlTarget = gRuntime.displayLinkTarget();
+            const std::string& dlSel = gRuntime.displayLinkSelectorName();
+            if (dlTarget != 0 && !dlSel.empty() && !gRuntime.isDisplayLinkPaused()) {
+                std::string tgtCls;
+                uint64_t tgtClsPtr = 0;
+                if (gRuntime.lookupObjectInstance(dlTarget, tgtCls, tgtClsPtr) && tgtClsPtr != 0) {
+                    const uint64_t tickImp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, dlSel);
+                    if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
+                        std::ostringstream lc;
+                        lc << "=== CADisplayLink tick #1 -> dispatching -[" << tgtCls << " " << dlSel
+                           << "] @ IMP=0x" << std::hex << tickImp << std::dec
+                           << " (fps=" << gRuntime.displayLinkPreferredFps() << ") ===\n";
+                        out += lc.str();
+                        gCpu.enterMethod(tickImp, dlTarget, gRuntime.displayLinkSelectorPtr(), gRuntime.displayLinkHandle(), 0);
+                        return true;
+                    }
+                }
+            } else if (dlTarget != 0 && !dlSel.empty()) {
+                out += "  -> CADisplayLink registered (\"" + dlSel + "\") but currently paused.\n";
+            }
+        }
+        lifecycleStage = 3;
+        return false;
     };
     std::vector<std::string> tailPcLines;
     size_t suppressedPcLines = 0;
@@ -648,6 +699,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
                 if (resumePc == 0) {
+                    if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
@@ -657,6 +709,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 out += rt.str();
                 gCpu.resumeAt(resumePc);
             } else {
+                if (tryAdvanceAppLifecycle()) continue;
                 out += "  -> Method returned cleanly to sentinel LR=0.\n";
                 break;
             }
@@ -676,6 +729,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
                 if (resumePc == 0) {
+                    if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
@@ -686,6 +740,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 gCpu.resumeAt(resumePc);
                 continue;
             }
+            if (tryAdvanceAppLifecycle()) continue;
             out += "  -> Method returned cleanly to sentinel LR=0.\n";
             break;
         }
@@ -1272,8 +1327,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                 } else {
                                     std::string bindSym;
-                                    const std::string bindCls =
+                                    std::string bindCls =
                                         resolveChainedImportName(img, rx, bindSym) ? stripObjcClassPrefix(bindSym) : "";
+                                    if (bindCls.empty()) gRuntime.lookupHleClass(rx, bindCls);
                                     const std::string directCls =
                                         readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx);
                                     if (!directCls.empty()) {
@@ -1352,8 +1408,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                             // Clean-room UIKit: UIScreen (backed by real Android DisplayMetrics)
                             std::string rxBindSym;
-                            const std::string rxBindCls =
+                            std::string rxBindCls =
                                 resolveChainedImportName(img, rx, rxBindSym) ? stripObjcClassPrefix(rxBindSym) : "";
+                            if (rxBindCls.empty()) gRuntime.lookupHleClass(rx, rxBindCls);
                             if (rxBindCls == "UIScreen" && selStr == "mainScreen") {
                                 const uint64_t scrHandle = gRuntime.getOrCreateMainScreen();
                                 std::ostringstream sn;
@@ -1768,16 +1825,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             );
                             if (launchImp != 0 && launchImp + 4 <= gCpu.memorySize()) {
                                 enteredAppDelegate = true;
-                                const uint64_t uiAppHandle = gRuntime.createObjectInstance("UIApplication", 0);
-                                const uint64_t delHandle = gRuntime.createObjectInstance(delName, lastInspectedClassPtr);
+                                uiAppHandle = gRuntime.createObjectInstance("UIApplication", 0);
+                                appDelegateHandle = gRuntime.createObjectInstance(delName, lastInspectedClassPtr);
+                                appDelegateClassPtr = lastInspectedClassPtr;
+                                appDelegateClassName = delName;
                                 std::ostringstream ui;
                                 ui << "=== UIApplicationMain -> dispatching -[" << delName
                                    << " application:didFinishLaunchingWithOptions:] @ IMP=0x"
                                    << std::hex << launchImp << std::dec << " ===\n";
-                                ui << "  self (X0)=0x" << std::hex << delHandle
+                                ui << "  self (X0)=0x" << std::hex << appDelegateHandle
                                    << " | app (X2)=0x" << uiAppHandle << " | options (X3)=nil" << std::dec << "\n";
                                 out += ui.str();
-                                gCpu.enterMethod(launchImp, delHandle, 0, uiAppHandle, 0);
+                                gCpu.enterMethod(launchImp, appDelegateHandle, 0, uiAppHandle, 0);
                                 continue;
                             }
                         }

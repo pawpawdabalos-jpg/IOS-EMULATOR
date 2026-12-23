@@ -125,6 +125,17 @@ public:
     bool dictGet(uint64_t dictHandle, const std::string& key, uint64_t& outVal) const;
     void dictRemove(uint64_t dictHandle, const std::string& key);
     const std::unordered_map<std::string, uint64_t>* dictItems(uint64_t dictHandle) const;
+    uint64_t getOrCreateHleClass(const std::string& className);
+    bool lookupHleClass(uint64_t handle, std::string& outClassName) const;
+    void setDisplayLinkCallback(uint64_t linkHandle, uint64_t target, uint64_t selPtr, const std::string& selName);
+    uint64_t displayLinkHandle() const { return displayLinkHandle_; }
+    uint64_t displayLinkTarget() const { return displayLinkTarget_; }
+    uint64_t displayLinkSelectorPtr() const { return displayLinkSelectorPtr_; }
+    const std::string& displayLinkSelectorName() const { return displayLinkSelectorName_; }
+    void setDisplayLinkPaused(bool paused) { displayLinkPaused_ = paused; }
+    bool isDisplayLinkPaused() const { return displayLinkPaused_; }
+    void setDisplayLinkPreferredFps(uint64_t fps) { displayLinkPreferredFps_ = fps; }
+    uint64_t displayLinkPreferredFps() const { return displayLinkPreferredFps_; }
     void resetShimState();
 
 private:
@@ -164,6 +175,14 @@ private:
     std::unordered_map<uint64_t, std::unordered_map<std::string, std::string>> objStrProps_;
     std::unordered_map<uint64_t, std::vector<uint64_t>> arrayStore_;
     std::unordered_map<uint64_t, std::unordered_map<std::string, uint64_t>> dictStore_;
+    std::unordered_map<std::string, uint64_t> hleClassByName_;
+    std::unordered_map<uint64_t, std::string> hleClassByHandle_;
+    uint64_t displayLinkHandle_ = 0;
+    uint64_t displayLinkTarget_ = 0;
+    uint64_t displayLinkSelectorPtr_ = 0;
+    std::string displayLinkSelectorName_;
+    bool displayLinkPaused_ = false;
+    uint64_t displayLinkPreferredFps_ = 60;
 };
 
 struct HleDispatchContext {
