@@ -275,6 +275,28 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_AVAudioSessionInterruptionTypeKey") strConst = "AVAudioSessionInterruptionTypeKey";
     else if (symName == "_AVLayerVideoGravityResize") strConst = "AVLayerVideoGravityResize";
     else if (symName == "_AVPlayerItemDidPlayToEndTimeNotification") strConst = "AVPlayerItemDidPlayToEndTimeNotification";
+    else if (symName == "_AVAudioSessionRouteChangeNotification") strConst = "AVAudioSessionRouteChangeNotification";
+    else if (symName == "_AVAudioSessionMediaServicesWereResetNotification") strConst = "AVAudioSessionMediaServicesWereResetNotification";
+    else if (symName == "_AVAudioSessionSilenceSecondaryAudioHintNotification") strConst = "AVAudioSessionSilenceSecondaryAudioHintNotification";
+    else if (symName == "_GCControllerDidConnectNotification") strConst = "GCControllerDidConnectNotification";
+    else if (symName == "_GCControllerDidDisconnectNotification") strConst = "GCControllerDidDisconnectNotification";
+    else if (symName == "_GCControllerDidBecomeCurrentNotification") strConst = "GCControllerDidBecomeCurrentNotification";
+    else if (symName == "_GCControllerDidStopBeingCurrentNotification") strConst = "GCControllerDidStopBeingCurrentNotification";
+    else if (symName == "_GCKeyboardDidConnectNotification") strConst = "GCKeyboardDidConnectNotification";
+    else if (symName == "_GCKeyboardDidDisconnectNotification") strConst = "GCKeyboardDidDisconnectNotification";
+    else if (symName == "_GCMouseDidConnectNotification") strConst = "GCMouseDidConnectNotification";
+    else if (symName == "_GCMouseDidDisconnectNotification") strConst = "GCMouseDidDisconnectNotification";
+    else if (symName == "_UIApplicationWillChangeStatusBarOrientationNotification") strConst = "UIApplicationWillChangeStatusBarOrientationNotification";
+    else if (symName == "_UIApplicationDidChangeStatusBarOrientationNotification") strConst = "UIApplicationDidChangeStatusBarOrientationNotification";
+    else if (symName == "_UIKeyboardWillShowNotification") strConst = "UIKeyboardWillShowNotification";
+    else if (symName == "_UIKeyboardDidShowNotification") strConst = "UIKeyboardDidShowNotification";
+    else if (symName == "_UIKeyboardWillHideNotification") strConst = "UIKeyboardWillHideNotification";
+    else if (symName == "_UIKeyboardDidHideNotification") strConst = "UIKeyboardDidHideNotification";
+    else if (symName == "_UIDeviceBatteryLevelDidChangeNotification") strConst = "UIDeviceBatteryLevelDidChangeNotification";
+    else if (symName == "_UIDeviceBatteryStateDidChangeNotification") strConst = "UIDeviceBatteryStateDidChangeNotification";
+    else if (symName == "_UIScreenDidConnectNotification") strConst = "UIScreenDidConnectNotification";
+    else if (symName == "_UIScreenDidDisconnectNotification") strConst = "UIScreenDidDisconnectNotification";
+    else if (symName == "_GKPlayerAuthenticationDidChangeNotificationName") strConst = "GKPlayerAuthenticationDidChangeNotificationName";
     if (strConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(strConst);
         logHle(ctx, "HLE GOT data bind " + symName + " -> NSString(\"" + std::string(strConst) + "\")");
@@ -637,7 +659,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             "NSBundle", "NSFileManager", "NSUserDefaults", "NSLocale", "NSURL",
             "NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
             "NSNumber", "NSString", "NSLock", "NSRecursiveLock",
-            "NSMachPort", "NSPort", "AVAudioSession"
+            "NSMachPort", "NSPort", "AVAudioSession",
+            "GCController", "GCKeyboard", "GCMouse"
         };
         for (const char* cls : kSupportedClasses) {
             if (name == cls) {
@@ -960,6 +983,15 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "NSMachPort" || clsName == "NSPort") return sel == "port";
     if (clsName == "EAGLContext") return sel == "setCurrentContext:";
     if (clsName == "AVAudioSession") return sel == "sharedInstance";
+    if (clsName == "GCController") {
+        return sel == "controllers" || sel == "current" ||
+            sel == "shouldMonitorBackgroundEvents" || sel == "setShouldMonitorBackgroundEvents:" ||
+            sel == "supportsWirelessController" ||
+            sel == "startWirelessControllerDiscoveryWithCompletionHandler:" ||
+            sel == "stopWirelessControllerDiscovery";
+    }
+    if (clsName == "GCKeyboard") return sel == "coalescedKeyboard";
+    if (clsName == "GCMouse") return sel == "current" || sel == "mice";
     return false;
 }
 
@@ -1197,6 +1229,41 @@ bool tryHandleExtendedObjcMsgSend(
             logHle(ctx, "HLE [AVAudioSession sharedInstance] -> singleton");
             ctx.cpu.resumeFromShim(sess);
             return true;
+        }
+        if (rxBindCls == "GCController") {
+            if (selStr == "controllers") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                logHle(ctx, "HLE [GCController controllers] -> [] (0 connected)");
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "current" || selStr == "shouldMonitorBackgroundEvents" ||
+                selStr == "supportsWirelessController" ||
+                selStr == "setShouldMonitorBackgroundEvents:" ||
+                selStr == "startWirelessControllerDiscoveryWithCompletionHandler:" ||
+                selStr == "stopWirelessControllerDiscovery") {
+                logHle(ctx, "HLE [GCController " + selStr + "] -> 0/NO");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+        }
+        if (rxBindCls == "GCKeyboard" && selStr == "coalescedKeyboard") {
+            logHle(ctx, "HLE [GCKeyboard coalescedKeyboard] -> nil");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (rxBindCls == "GCMouse") {
+            if (selStr == "mice") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                logHle(ctx, "HLE [GCMouse mice] -> [] (0 connected)");
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "current") {
+                logHle(ctx, "HLE [GCMouse current] -> nil");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
         }
     }
 
