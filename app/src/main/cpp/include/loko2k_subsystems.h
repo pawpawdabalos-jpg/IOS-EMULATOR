@@ -218,8 +218,21 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
 bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symName, uint32_t destReg);
 
 // D. Metal to Vulkan Graphics Backend
+struct VulkanDeviceInfo {
+    bool ok = false;
+    std::string deviceName;
+    uint32_t vendorId = 0;
+    uint32_t deviceId = 0;
+    uint32_t apiMajor = 0;
+    uint32_t apiMinor = 0;
+    uint64_t deviceLocalMemBytes = 0;
+    uint32_t maxImageDimension2D = 0;
+    bool hasGraphicsQueue = false;
+};
+
 class MetalVulkanBackend {
 public:
+    static VulkanDeviceInfo probeDeviceInfo();
     std::string probeVulkan();
     EngineStatus initialize(const std::string& resolutionScale, std::string& outReport);
     void shutdown();

@@ -664,7 +664,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             "NSSet", "NSMutableSet", "NSDate", "NSData", "NSMutableData",
             "NSEnumerator", "NSNull", "NSUUID", "NSAutoreleasePool",
             "NSOperationQueue", "NSTimer", "NSValue", "UIImage", "UIFont",
-            "NSObject"
+            "NSObject", "NSError",
+            "MTLDevice", "MTLTextureDescriptor", "MTLRenderPassDescriptor",
+            "MTLRenderPipelineDescriptor", "MTLSamplerDescriptor",
+            "MTLDepthStencilDescriptor", "MTLStencilDescriptor",
+            "MTLVertexDescriptor", "MTLCompileOptions", "MTLCaptureManager"
         };
         for (const char* cls : kSupportedClasses) {
             if (name == cls) {
@@ -682,15 +686,38 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_MTLCreateSystemDefaultDevice") {
-        logHle(ctx, "HLE _MTLCreateSystemDefaultDevice() -> nil (Metal AIR->SPIR-V backend not implemented yet)");
-        ctx.cpu.resumeFromShim(0);
+        const VulkanDeviceInfo vk = MetalVulkanBackend::probeDeviceInfo();
+        if (!vk.ok) {
+            logHle(ctx, "HLE _MTLCreateSystemDefaultDevice() -> nil (Vulkan physical GPU unavailable)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t dev = ctx.runtime.getOrCreateSingleton("MTLDevice");
+        ctx.runtime.setObjStrProp(dev, "gpuName", vk.deviceName);
+        ctx.runtime.setObjProp(dev, "vramBytes", vk.deviceLocalMemBytes);
+        ctx.runtime.setObjProp(dev, "registryID", (static_cast<uint64_t>(vk.vendorId) << 32) | vk.deviceId);
+        ctx.runtime.setObjProp(dev, "maxTex2D", vk.maxImageDimension2D);
+        logHle(ctx, "HLE _MTLCreateSystemDefaultDevice() -> MTLDevice(\"" + vk.deviceName +
+               "\", Vulkan " + std::to_string(vk.apiMajor) + "." + std::to_string(vk.apiMinor) +
+               ", VRAM " + std::to_string(vk.deviceLocalMemBytes / (1024ULL * 1024ULL)) + " MB; AIR->SPIR-V unimplemented)");
+        ctx.cpu.resumeFromShim(dev);
         return true;
     }
-    if (symName == "_CFRetain") {
-        ctx.cpu.resumeFromShim(st.x[0]);
+    if (symName == "_MTLCopyAllDevices") {
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        const VulkanDeviceInfo vk = MetalVulkanBackend::probeDeviceInfo();
+        if (vk.ok) {
+            const uint64_t dev = ctx.runtime.getOrCreateSingleton("MTLDevice");
+            ctx.runtime.setObjStrProp(dev, "gpuName", vk.deviceName);
+            ctx.runtime.setObjProp(dev, "vramBytes", vk.deviceLocalMemBytes);
+            ctx.runtime.setObjProp(dev, "registryID", (static_cast<uint64_t>(vk.vendorId) << 32) | vk.deviceId);
+            ctx.runtime.setObjProp(dev, "maxTex2D", vk.maxImageDimension2D);
+            ctx.runtime.arrayAppend(arr, dev);
+        }
+        ctx.cpu.resumeFromShim(arr);
         return true;
     }
-    if (symName == "_CFRelease" || symName == "_CGColorSpaceRelease") {
+    if (symName == "_CGColorSpaceRelease") {
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -966,7 +993,62 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "setDrawableSize:" || sel == "drawableSize" ||
             sel == "setDevice:" || sel == "device" ||
             sel == "setColorspace:" || sel == "setPresentsWithTransaction:" ||
-            sel == "setAllowsNextDrawableTimeout:";
+            sel == "setAllowsNextDrawableTimeout:" ||
+            sel == "nextDrawable" || sel == "maximumDrawableCount" ||
+            sel == "setMaximumDrawableCount:" || sel == "displaySyncEnabled" ||
+            sel == "setDisplaySyncEnabled:";
+    }
+    if (clsName == "MTLDevice") {
+        return sel == "name" || sel == "registryID" ||
+            sel == "newCommandQueue" || sel == "newCommandQueueWithMaxCommandBufferCount:" ||
+            sel == "newDefaultLibrary" || sel == "newDefaultLibraryWithBundle:error:" ||
+            sel == "newLibraryWithFile:error:" || sel == "newLibraryWithURL:error:" ||
+            sel == "newLibraryWithData:error:" || sel == "newLibraryWithSource:options:error:" ||
+            sel == "newBufferWithLength:options:" || sel == "newBufferWithBytes:length:options:" ||
+            sel == "newBufferWithBytesNoCopy:length:options:deallocator:" ||
+            sel == "newTextureWithDescriptor:" || sel == "newDepthStencilStateWithDescriptor:" ||
+            sel == "newSamplerStateWithDescriptor:" ||
+            sel == "newRenderPipelineStateWithDescriptor:error:" ||
+            sel == "newRenderPipelineStateWithDescriptor:options:reflection:error:" ||
+            sel == "newComputePipelineStateWithFunction:error:" ||
+            sel == "newFence" || sel == "newEvent" || sel == "newSharedEvent" ||
+            sel == "supportsFamily:" || sel == "supportsFeatureSet:" ||
+            sel == "supportsTextureSampleCount:" || sel == "supportsVertexAmplificationCount:" ||
+            sel == "recommendedMaxWorkingSetSize" || sel == "hasUnifiedMemory" ||
+            sel == "maxBufferLength" || sel == "maxThreadsPerThreadgroup" ||
+            sel == "argumentBuffersSupport" || sel == "readWriteTextureSupport" ||
+            sel == "isLowPower" || sel == "isHeadless" || sel == "isRemovable" ||
+            sel == "isDepth24Stencil8PixelFormatSupported";
+    }
+    if (clsName == "MTLCommandQueue") {
+        return sel == "device" || sel == "commandBuffer" ||
+            sel == "commandBufferWithUnretainedReferences" || sel == "label" || sel == "setLabel:";
+    }
+    if (clsName == "MTLCommandBuffer") {
+        return sel == "device" || sel == "commandQueue" || sel == "status" || sel == "error" ||
+            sel == "label" || sel == "setLabel:" || sel == "commit" ||
+            sel == "waitUntilCompleted" || sel == "waitUntilScheduled" || sel == "enqueue" ||
+            sel == "presentDrawable:" || sel == "addCompletedHandler:" ||
+            sel == "addScheduledHandler:" ||
+            sel == "renderCommandEncoderWithDescriptor:" ||
+            sel == "blitCommandEncoder" || sel == "computeCommandEncoder";
+    }
+    if (clsName == "MTLBuffer") {
+        return sel == "contents" || sel == "length" || sel == "device" ||
+            sel == "didModifyRange:" || sel == "label" || sel == "setLabel:" ||
+            sel == "newTextureWithDescriptor:offset:bytesPerRow:";
+    }
+    if (clsName == "MTLTexture" || clsName == "MTLTextureDescriptor" ||
+        clsName == "MTLRenderPassDescriptor" || clsName == "MTLRenderPipelineDescriptor" ||
+        clsName == "MTLRenderPassColorAttachmentDescriptor" ||
+        clsName == "MTLRenderPassDepthAttachmentDescriptor" ||
+        clsName == "MTLRenderPassStencilAttachmentDescriptor" ||
+        clsName == "MTLSamplerDescriptor" || clsName == "MTLDepthStencilDescriptor" ||
+        clsName == "MTLStencilDescriptor" || clsName == "MTLVertexDescriptor" ||
+        clsName == "MTLCompileOptions" || clsName == "MTLCaptureManager" ||
+        clsName == "MTLDepthStencilState" || clsName == "MTLSamplerState" ||
+        clsName == "NSError") {
+        return true;
     }
     if (clsName == "CADisplayLink") {
         return sel == "setPaused:" || sel == "isPaused" ||
@@ -1124,6 +1206,15 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
             sel == "numberWithUnsignedInteger:" || sel == "numberWithLongLong:" ||
             sel == "numberWithUnsignedLongLong:" || sel == "numberWithFloat:" || sel == "numberWithDouble:";
     }
+    if (clsName == "MTLTextureDescriptor") {
+        return sel == "texture2DDescriptorWithPixelFormat:width:height:mipmapped:" ||
+            sel == "textureCubeDescriptorWithPixelFormat:size:mipmapped:" ||
+            sel == "textureBufferDescriptorWithPixelFormat:width:resourceOptions:usage:";
+    }
+    if (clsName == "MTLRenderPassDescriptor") return sel == "renderPassDescriptor";
+    if (clsName == "MTLVertexDescriptor") return sel == "vertexDescriptor";
+    if (clsName == "MTLCaptureManager") return sel == "sharedCaptureManager";
+    if (clsName == "NSError") return sel == "errorWithDomain:code:userInfo:";
     if (clsName == "NSString") return sel == "stringWithFormat:";
     if (clsName == "UIView" || clsName == "VCBoot_GlView") return sel == "layerClass";
     if (clsName == "CADisplayLink") return sel == "displayLinkWithTarget:selector:";
@@ -1409,6 +1500,33 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (rxBindCls == "UIFont") {
             ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("UIFont", 0));
+            return true;
+        }
+        if (rxBindCls == "MTLTextureDescriptor") {
+            const uint64_t td = ctx.runtime.createObjectInstance("MTLTextureDescriptor", 0);
+            ctx.runtime.setObjProp(td, "pixelFormat", st.x[2]);
+            ctx.runtime.setObjProp(td, "width", st.x[3]);
+            ctx.runtime.setObjProp(td, "height", st.x[4]);
+            ctx.cpu.resumeFromShim(td);
+            return true;
+        }
+        if (rxBindCls == "MTLRenderPassDescriptor" && selStr == "renderPassDescriptor") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLRenderPassDescriptor", 0));
+            return true;
+        }
+        if (rxBindCls == "MTLVertexDescriptor" && selStr == "vertexDescriptor") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLVertexDescriptor", 0));
+            return true;
+        }
+        if (rxBindCls == "MTLCaptureManager" && selStr == "sharedCaptureManager") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("MTLCaptureManager"));
+            return true;
+        }
+        if (rxBindCls == "NSError" && selStr == "errorWithDomain:code:userInfo:") {
+            const uint64_t e = ctx.runtime.createObjectInstance("NSError", 0);
+            ctx.runtime.setObjProp(e, "domain", st.x[2]);
+            ctx.runtime.setObjProp(e, "code", st.x[3]);
+            ctx.cpu.resumeFromShim(e);
             return true;
         }
         if (rxBindCls == "NSNumber") {
@@ -2613,8 +2731,9 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "layer") {
-            const uint64_t lh = ctx.runtime.getOrCreateViewLayer(rx, "CALayer");
-            logHle(ctx, "HLE [" + rxDesc + " layer] -> Instance(CALayer)");
+            const std::string layerCls = (instCls == "VCBoot_GlView") ? "CAMetalLayer" : "CALayer";
+            const uint64_t lh = ctx.runtime.getOrCreateViewLayer(rx, layerCls);
+            logHle(ctx, "HLE [" + rxDesc + " layer] -> Instance(" + layerCls + ")");
             ctx.cpu.resumeFromShim(lh);
             return true;
         }
@@ -2744,15 +2863,219 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "device") {
-            logHle(ctx, "HLE [" + rxDesc + " device] -> nil (Metal device backend not implemented)");
+            uint64_t dev = 0;
+            ctx.runtime.getObjProp(rx, "device", dev);
+            logHle(ctx, "HLE [" + rxDesc + " device] -> " + (dev != 0 ? "MTLDevice" : "nil"));
+            ctx.cpu.resumeFromShim(dev);
+            return true;
+        }
+        if (selStr == "setDevice:") {
+            ctx.runtime.setObjProp(rx, "device", st.x[2]);
+            logHle(ctx, "HLE [" + rxDesc + " setDevice:" + (st.x[2] != 0 ? "MTLDevice" : "nil") + "]");
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        if (selStr == "setDevice:" || selStr == "setColorspace:" ||
+        if (selStr == "nextDrawable") {
+            logHle(ctx, "HLE [" + rxDesc + " nextDrawable] -> nil (Vulkan swapchain presentation unimplemented)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setMaximumDrawableCount:") { ctx.runtime.setObjProp(rx, "maxDraw", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "maximumDrawableCount") { uint64_t v = 3; ctx.runtime.getObjProp(rx, "maxDraw", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setDisplaySyncEnabled:") { ctx.runtime.setObjProp(rx, "vsync", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "displaySyncEnabled") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "vsync", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setColorspace:" ||
             selStr == "setPresentsWithTransaction:" || selStr == "setAllowsNextDrawableTimeout:") {
             ctx.cpu.resumeFromShim(0);
             return true;
         }
+    }
+
+    if (instCls == "MTLDevice") {
+        if (selStr == "name") {
+            std::string gn = "Vulkan GPU";
+            ctx.runtime.getObjStrProp(rx, "gpuName", gn);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(gn));
+            return true;
+        }
+        if (selStr == "registryID") {
+            uint64_t rid = 0; ctx.runtime.getObjProp(rx, "registryID", rid);
+            ctx.cpu.resumeFromShim(rid); return true;
+        }
+        if (selStr == "recommendedMaxWorkingSetSize") {
+            uint64_t vr = 0; ctx.runtime.getObjProp(rx, "vramBytes", vr);
+            ctx.cpu.resumeFromShim(vr); return true;
+        }
+        if (selStr == "maxBufferLength") {
+            uint64_t vr = 256ULL * 1024ULL * 1024ULL;
+            ctx.runtime.getObjProp(rx, "vramBytes", vr);
+            ctx.cpu.resumeFromShim(std::min<uint64_t>(vr, 256ULL * 1024ULL * 1024ULL));
+            return true;
+        }
+        if (selStr == "hasUnifiedMemory" || selStr == "supportsTextureSampleCount:" ||
+            selStr == "supportsVertexAmplificationCount:") {
+            ctx.cpu.resumeFromShim(1); return true;
+        }
+        if (selStr == "isLowPower" || selStr == "isHeadless" || selStr == "isRemovable" ||
+            selStr == "isDepth24Stencil8PixelFormatSupported") {
+            ctx.cpu.resumeFromShim(0); return true;
+        }
+        if (selStr == "argumentBuffersSupport" || selStr == "readWriteTextureSupport") {
+            ctx.cpu.resumeFromShim(1); return true;
+        }
+        if (selStr == "supportsFamily:" || selStr == "supportsFeatureSet:") {
+            ctx.cpu.resumeFromShim(1); return true;
+        }
+        if (selStr == "newCommandQueue" || selStr == "newCommandQueueWithMaxCommandBufferCount:") {
+            const uint64_t q = ctx.runtime.createObjectInstance("MTLCommandQueue", 0);
+            ctx.runtime.setObjProp(q, "device", rx);
+            logHle(ctx, "HLE [MTLDevice " + selStr + "] -> Instance(MTLCommandQueue)");
+            ctx.cpu.resumeFromShim(q);
+            return true;
+        }
+        if (selStr == "newBufferWithLength:options:" ||
+            selStr == "newBufferWithBytes:length:options:" ||
+            selStr == "newBufferWithBytesNoCopy:length:options:deallocator:") {
+            const bool hasSrc = (selStr != "newBufferWithLength:options:");
+            const uint64_t len = hasSrc ? st.x[3] : st.x[2];
+            const uint64_t src = hasSrc ? st.x[2] : 0;
+            const uint64_t buf = ctx.runtime.createObjectInstance("MTLBuffer", 0);
+            const uint64_t ptr = (len > 0) ? allocGuestHeap(ctx, len, !hasSrc) : 0;
+            if (ptr != 0 && hasSrc && src != 0 && src <= memSize && memSize - static_cast<size_t>(src) >= len) {
+                std::memcpy(mem + ptr, mem + src, static_cast<size_t>(len));
+            }
+            ctx.runtime.setObjProp(buf, "device", rx);
+            ctx.runtime.setObjProp(buf, "ptr", ptr);
+            ctx.runtime.setObjProp(buf, "len", ptr != 0 ? len : 0);
+            logHle(ctx, "HLE [MTLDevice " + selStr + " len=" + std::to_string(len) + "] -> MTLBuffer");
+            ctx.cpu.resumeFromShim(buf);
+            return true;
+        }
+        if (selStr == "newTextureWithDescriptor:") {
+            const uint64_t t = ctx.runtime.createObjectInstance("MTLTexture", 0);
+            ctx.runtime.setObjProp(t, "device", rx);
+            logHle(ctx, "HLE [MTLDevice newTextureWithDescriptor:] -> MTLTexture (metadata handle)");
+            ctx.cpu.resumeFromShim(t);
+            return true;
+        }
+        if (selStr == "newDepthStencilStateWithDescriptor:") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLDepthStencilState", 0));
+            return true;
+        }
+        if (selStr == "newSamplerStateWithDescriptor:") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLSamplerState", 0));
+            return true;
+        }
+        if (selStr == "newDefaultLibrary" || selStr == "newDefaultLibraryWithBundle:error:" ||
+            selStr == "newLibraryWithFile:error:" || selStr == "newLibraryWithURL:error:" ||
+            selStr == "newLibraryWithData:error:" || selStr == "newLibraryWithSource:options:error:" ||
+            selStr == "newRenderPipelineStateWithDescriptor:error:" ||
+            selStr == "newRenderPipelineStateWithDescriptor:options:reflection:error:" ||
+            selStr == "newComputePipelineStateWithFunction:error:") {
+            std::string detail;
+            if (selStr == "newLibraryWithFile:error:") readObjcStrOrCFStr(ctx, st.x[2], detail);
+            logHle(ctx, "HLE [MTLDevice " + selStr +
+                   (detail.empty() ? "" : " \"" + detail + "\"") +
+                   "] -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "newFence" || selStr == "newEvent" || selStr == "newSharedEvent") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSObject", 0));
+            return true;
+        }
+        if (selStr == "maxThreadsPerThreadgroup") {
+            if (st.x[8] != 0 && st.x[8] + 24 <= memSize) {
+                const uint64_t t = 256ULL;
+                const uint64_t z = 64ULL;
+                std::memcpy(mem + st.x[8], &t, 8);
+                std::memcpy(mem + st.x[8] + 8, &t, 8);
+                std::memcpy(mem + st.x[8] + 16, &z, 8);
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "MTLCommandQueue") {
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "commandBuffer" || selStr == "commandBufferWithUnretainedReferences") {
+            const uint64_t cb = ctx.runtime.createObjectInstance("MTLCommandBuffer", 0);
+            ctx.runtime.setObjProp(cb, "queue", rx);
+            uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d);
+            ctx.runtime.setObjProp(cb, "device", d);
+            ctx.cpu.resumeFromShim(cb);
+            return true;
+        }
+        if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+    }
+
+    if (instCls == "MTLCommandBuffer") {
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "commandQueue") { uint64_t q = 0; ctx.runtime.getObjProp(rx, "queue", q); ctx.cpu.resumeFromShim(q); return true; }
+        if (selStr == "status") { ctx.cpu.resumeFromShim(4); return true; } // MTLCommandBufferStatusCompleted
+        if (selStr == "error") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "commit" || selStr == "waitUntilCompleted" || selStr == "waitUntilScheduled" ||
+            selStr == "enqueue" || selStr == "presentDrawable:" ||
+            selStr == "addCompletedHandler:" || selStr == "addScheduledHandler:") {
+            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (no-op; AIR->SPIR-V unimplemented)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "renderCommandEncoderWithDescriptor:" ||
+            selStr == "blitCommandEncoder" || selStr == "computeCommandEncoder") {
+            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] -> nil (Vulkan command encoding unimplemented)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "MTLBuffer") {
+        if (selStr == "contents") { uint64_t p = 0; ctx.runtime.getObjProp(rx, "ptr", p); ctx.cpu.resumeFromShim(p); return true; }
+        if (selStr == "length") { uint64_t l = 0; ctx.runtime.getObjProp(rx, "len", l); ctx.cpu.resumeFromShim(l); return true; }
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "didModifyRange:" || selStr == "setLabel:") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "label") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("")); return true; }
+        if (selStr == "newTextureWithDescriptor:offset:bytesPerRow:") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLTexture", 0)); return true;
+        }
+    }
+
+    if (instCls == "MTLTexture" || instCls == "MTLTextureDescriptor" ||
+        instCls == "MTLRenderPassDescriptor" || instCls == "MTLRenderPipelineDescriptor" ||
+        instCls == "MTLRenderPassColorAttachmentDescriptor" ||
+        instCls == "MTLRenderPassDepthAttachmentDescriptor" ||
+        instCls == "MTLRenderPassStencilAttachmentDescriptor" ||
+        instCls == "MTLSamplerDescriptor" || instCls == "MTLDepthStencilDescriptor" ||
+        instCls == "MTLStencilDescriptor" || instCls == "MTLVertexDescriptor" ||
+        instCls == "MTLCompileOptions" || instCls == "MTLCaptureManager" ||
+        instCls == "MTLDepthStencilState" || instCls == "MTLSamplerState") {
+        if (selStr == "init") { ctx.cpu.resumeFromShim(rx); return true; }
+        if (selStr.rfind("set", 0) == 0 && selStr.size() > 4 && selStr.back() == ':') {
+            std::string key = selStr.substr(3, selStr.size() - 4);
+            key[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[0])));
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        uint64_t val = 0;
+        ctx.runtime.getObjProp(rx, selStr, val);
+        ctx.cpu.resumeFromShim(val);
+        return true;
+    }
+
+    if (instCls == "NSError") {
+        if (selStr == "code") { uint64_t c = 0; ctx.runtime.getObjProp(rx, "code", c); ctx.cpu.resumeFromShim(c); return true; }
+        if (selStr == "domain") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "domain", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "localizedDescription") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("Metal AIR -> SPIR-V shader translation not yet implemented."));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
     }
 
     if (instCls == "CADisplayLink") {
