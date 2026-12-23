@@ -251,6 +251,8 @@ struct VulkanDeviceInfo {
     bool swapchainDeviceEnabled = false;
     bool spirvVertexModuleOk = false;
     bool spirvFragmentModuleOk = false;
+    bool renderPassOk = false;
+    bool gfxPipelineOk = false;
     uint32_t maxSampledImages = 0;
     bool samplerAnisotropy = false;
     bool astcLdr = false;

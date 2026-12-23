@@ -433,6 +433,33 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_UIAccessibilityReduceMotionStatusDidChangeNotification") extraStrConst = "UIAccessibilityReduceMotionStatusDidChangeNotification";
     else if (symName == "_NSSystemTimeZoneDidChangeNotification") extraStrConst = "NSSystemTimeZoneDidChangeNotification";
     else if (symName == "_NSCurrentLocaleDidChangeNotification") extraStrConst = "NSCurrentLocaleDidChangeNotification";
+    else if (symName == "_NSLocaleLanguageCode") extraStrConst = "kCFLocaleLanguageCodeKey";
+    else if (symName == "_NSLocaleCountryCode") extraStrConst = "kCFLocaleCountryCodeKey";
+    else if (symName == "_NSLocaleScriptCode") extraStrConst = "kCFLocaleScriptCodeKey";
+    else if (symName == "_NSLocaleVariantCode") extraStrConst = "kCFLocaleVariantCodeKey";
+    else if (symName == "_NSLocaleIdentifier") extraStrConst = "kCFLocaleIdentifierKey";
+    else if (symName == "_NSLocaleCurrencyCode") extraStrConst = "kCFLocaleCurrencyCodeKey";
+    else if (symName == "_NSLocaleCurrencySymbol") extraStrConst = "kCFLocaleCurrencySymbolKey";
+    else if (symName == "_NSLocaleDecimalSeparator") extraStrConst = "kCFLocaleDecimalSeparatorKey";
+    else if (symName == "_NSLocaleGroupingSeparator") extraStrConst = "kCFLocaleGroupingSeparatorKey";
+    else if (symName == "_NSLocaleCalendar") extraStrConst = "kCFLocaleCalendarKey";
+    else if (symName == "_NSLocaleCollationIdentifier") extraStrConst = "kCFLocaleCollationIdentifierKey";
+    else if (symName == "_NSLocaleUsesMetricSystem") extraStrConst = "kCFLocaleUsesMetricSystemKey";
+    else if (symName == "_NSCalendarIdentifierGregorian") extraStrConst = "gregorian";
+    else if (symName == "_NSFileSystemFreeSize") extraStrConst = "NSFileSystemFreeSize";
+    else if (symName == "_NSFileSystemSize") extraStrConst = "NSFileSystemSize";
+    else if (symName == "_NSFileProtectionNone") extraStrConst = "NSFileProtectionNone";
+    else if (symName == "_NSFileProtectionKey") extraStrConst = "NSFileProtectionKey";
+    else if (symName == "_NSKeyValueChangeNewKey") extraStrConst = "new";
+    else if (symName == "_NSKeyValueChangeOldKey") extraStrConst = "old";
+    else if (symName == "_UIContentSizeCategoryLarge") extraStrConst = "UICTContentSizeCategoryL";
+    else if (symName == "_UIApplicationLaunchOptionsRemoteNotificationKey") extraStrConst = "UIApplicationLaunchOptionsRemoteNotificationKey";
+    else if (symName == "_UISceneWillConnectNotification") extraStrConst = "UISceneWillConnectNotification";
+    else if (symName == "_UISceneDidActivateNotification") extraStrConst = "UISceneDidActivateNotification";
+    else if (symName == "_UISceneWillDeactivateNotification") extraStrConst = "UISceneWillDeactivateNotification";
+    else if (symName == "_UISceneDidEnterBackgroundNotification") extraStrConst = "UISceneDidEnterBackgroundNotification";
+    else if (symName == "_GKErrorDomain") extraStrConst = "GKErrorDomain";
+    else if (symName == "_SKErrorDomain") extraStrConst = "SKErrorDomain";
     if (extraStrConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(extraStrConst);
         ctx.cpu.completeDataBindLoad(destReg, h);
@@ -2752,7 +2779,9 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "NSLocale") {
         return sel == "localeIdentifier" || sel == "languageCode" || sel == "countryCode" ||
-            sel == "objectForKey:";
+            sel == "scriptCode" || sel == "variantCode" || sel == "currencyCode" ||
+            sel == "currencySymbol" || sel == "decimalSeparator" || sel == "groupingSeparator" ||
+            sel == "calendarIdentifier" || sel == "usesMetricSystem" || sel == "objectForKey:";
     }
     if (clsName == "UIScreen") {
         return sel == "applicationFrame" || sel == "preferredMode" || sel == "currentMode" ||
@@ -2958,6 +2987,41 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "tabBarController" || sel == "prefersPointerLocked" ||
             sel == "setNeedsUpdateOfPrefersPointerLocked";
     }
+    if (clsName == "NSCalendar") {
+        return sel == "calendarIdentifier" || sel == "timeZone" || sel == "setTimeZone:" ||
+            sel == "locale" || sel == "setLocale:" || sel == "firstWeekday" ||
+            sel == "setFirstWeekday:" || sel == "components:fromDate:" ||
+            sel == "dateFromComponents:";
+    }
+    if (clsName == "NSTimeZone") {
+        return sel == "name" || sel == "abbreviation" || sel == "secondsFromGMT" ||
+            sel == "secondsFromGMTForDate:" || sel == "isDaylightSavingTime";
+    }
+    if (clsName == "GKLocalPlayer") {
+        return sel == "isAuthenticated" || sel == "alias" || sel == "displayName" ||
+            sel == "playerID" || sel == "gamePlayerID" || sel == "teamPlayerID" ||
+            sel == "authenticateHandler" || sel == "setAuthenticateHandler:" ||
+            sel == "isUnderage" || sel == "isMultiplayerGamingRestricted";
+    }
+    if (clsName == "SKPaymentQueue") {
+        return sel == "transactions" || sel == "addTransactionObserver:" ||
+            sel == "removeTransactionObserver:" || sel == "restoreCompletedTransactions";
+    }
+    if (clsName == "NSDateFormatter") {
+        return sel == "setDateFormat:" || sel == "dateFormat" || sel == "setLocale:" ||
+            sel == "setTimeZone:" || sel == "stringFromDate:" || sel == "dateFromString:";
+    }
+    if (clsName == "NSNumberFormatter") {
+        return sel == "setNumberStyle:" || sel == "setLocale:" || sel == "stringFromNumber:" ||
+            sel == "numberFromString:" || sel == "decimalSeparator" ||
+            sel == "groupingSeparator" || sel == "currencyCode" || sel == "currencySymbol";
+    }
+    if (clsName == "UIPasteboard") {
+        return sel == "string" || sel == "setString:" || sel == "hasStrings";
+    }
+    if (clsName == "NSHTTPCookieStorage") {
+        return sel == "cookies" || sel == "cookiesForURL:" || sel == "setCookie:" || sel == "deleteCookie:";
+    }
     return false;
 }
 
@@ -2970,7 +3034,17 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "NSNotificationCenter") return sel == "defaultCenter";
     if (clsName == "UIApplication") return sel == "sharedApplication";
     if (clsName == "NSLocale") {
-        return sel == "currentLocale" || sel == "autoupdatingCurrentLocale" || sel == "preferredLanguages";
+        return sel == "currentLocale" || sel == "autoupdatingCurrentLocale" ||
+            sel == "systemLocale" || sel == "preferredLanguages" ||
+            sel == "componentsFromLocaleIdentifier:" ||
+            sel == "canonicalLocaleIdentifierFromString:" ||
+            sel == "canonicalLanguageIdentifierFromString:" ||
+            sel == "localeIdentifierFromComponents:" ||
+            sel == "localeWithLocaleIdentifier:" ||
+            sel == "availableLocaleIdentifiers" ||
+            sel == "ISOLanguageCodes" || sel == "ISOCountryCodes" ||
+            sel == "ISOCurrencyCodes" || sel == "commonISOCurrencyCodes" ||
+            sel == "preferredLocalizations";
     }
     if (clsName == "NSURL") {
         return sel == "fileURLWithPath:" || sel == "fileURLWithPath:isDirectory:" || sel == "URLWithString:";
@@ -3050,6 +3124,30 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     }
     if (clsName == "GCKeyboard") return sel == "coalescedKeyboard";
     if (clsName == "GCMouse") return sel == "current" || sel == "mice";
+    if (clsName == "NSCalendar") {
+        return sel == "currentCalendar" || sel == "autoupdatingCurrentCalendar" ||
+            sel == "calendarWithIdentifier:";
+    }
+    if (clsName == "NSTimeZone") {
+        return sel == "localTimeZone" || sel == "defaultTimeZone" ||
+            sel == "systemTimeZone" || sel == "timeZoneWithName:" ||
+            sel == "timeZoneForSecondsFromGMT:" || sel == "timeZoneWithAbbreviation:";
+    }
+    if (clsName == "GKLocalPlayer") return sel == "localPlayer";
+    if (clsName == "SKPaymentQueue") return sel == "defaultQueue" || sel == "canMakePayments";
+    if (clsName == "NSURLSession") return sel == "sharedSession" || sel == "sessionWithConfiguration:";
+    if (clsName == "NSURLSessionConfiguration") {
+        return sel == "defaultSessionConfiguration" || sel == "ephemeralSessionConfiguration";
+    }
+    if (clsName == "NSHTTPCookieStorage") return sel == "sharedHTTPCookieStorage";
+    if (clsName == "UIPasteboard") return sel == "generalPasteboard";
+    if (clsName == "NSCharacterSet") {
+        return sel == "whitespaceCharacterSet" || sel == "whitespaceAndNewlineCharacterSet" ||
+            sel == "newlineCharacterSet" || sel == "alphanumericCharacterSet" ||
+            sel == "letterCharacterSet" || sel == "decimalDigitCharacterSet" ||
+            sel == "URLQueryAllowedCharacterSet" || sel == "characterSetWithCharactersInString:";
+    }
+    if (clsName == "NSJSONSerialization") return sel == "isValidJSONObject:";
     return false;
 }
 
@@ -3110,16 +3208,94 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (rxBindCls == "NSLocale") {
-            if (selStr == "currentLocale" || selStr == "autoupdatingCurrentLocale") {
+            if (selStr == "currentLocale" || selStr == "autoupdatingCurrentLocale" || selStr == "systemLocale") {
                 const uint64_t h = ctx.runtime.getOrCreateSingleton("NSLocale");
                 logHle(ctx, "HLE [NSLocale " + selStr + "] -> en_US");
                 ctx.cpu.resumeFromShim(h);
                 return true;
             }
-            if (selStr == "preferredLanguages") {
+            if (selStr == "localeWithLocaleIdentifier:") {
+                std::string ident;
+                readObjcStrOrCFStr(ctx, st.x[2], ident);
+                const uint64_t h = ctx.runtime.createObjectInstance("NSLocale", 0);
+                ctx.runtime.setObjStrProp(h, "identifier", ident.empty() ? "en_US" : ident);
+                logHle(ctx, "HLE [NSLocale localeWithLocaleIdentifier:\"" + ident + "\"]");
+                ctx.cpu.resumeFromShim(h);
+                return true;
+            }
+            if (selStr == "preferredLanguages" || selStr == "preferredLocalizations") {
                 const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
                 ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en-US"));
-                logHle(ctx, "HLE [NSLocale preferredLanguages] -> [\"en-US\"]");
+                logHle(ctx, "HLE [NSLocale " + selStr + "] -> [\"en-US\"]");
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "componentsFromLocaleIdentifier:") {
+                std::string ident;
+                readObjcStrOrCFStr(ctx, st.x[2], ident);
+                if (ident.empty()) ident = "en-US";
+                std::string lang = "en";
+                std::string country = "US";
+                const size_t sep = ident.find_first_of("-_");
+                if (sep != std::string::npos) {
+                    lang = ident.substr(0, sep);
+                    country = ident.substr(sep + 1);
+                    const size_t sep2 = country.find_first_of("-_");
+                    if (sep2 != std::string::npos) country = country.substr(0, sep2);
+                } else {
+                    lang = ident;
+                }
+                const uint64_t dict = ctx.runtime.createObjectInstance("NSDictionary", 0);
+                ctx.runtime.dictSet(dict, "kCFLocaleLanguageCodeKey", ctx.runtime.createStringObject(lang));
+                ctx.runtime.dictSet(dict, "kCFLocaleCountryCodeKey", ctx.runtime.createStringObject(country));
+                ctx.runtime.dictSet(dict, "kCFLocaleIdentifierKey", ctx.runtime.createStringObject(ident));
+                ctx.runtime.dictSet(dict, "kCFLocaleCurrencyCodeKey", ctx.runtime.createStringObject("USD"));
+                ctx.runtime.dictSet(dict, "kCFLocaleCurrencySymbolKey", ctx.runtime.createStringObject("$"));
+                ctx.runtime.dictSet(dict, "kCFLocaleDecimalSeparatorKey", ctx.runtime.createStringObject("."));
+                ctx.runtime.dictSet(dict, "kCFLocaleGroupingSeparatorKey", ctx.runtime.createStringObject(","));
+                logHle(ctx, "HLE [NSLocale componentsFromLocaleIdentifier:\"" + ident + "\"] -> {lang=\"" + lang + "\", country=\"" + country + "\"}");
+                ctx.cpu.resumeFromShim(dict);
+                return true;
+            }
+            if (selStr == "canonicalLocaleIdentifierFromString:" ||
+                selStr == "canonicalLanguageIdentifierFromString:") {
+                std::string ident;
+                readObjcStrOrCFStr(ctx, st.x[2], ident);
+                if (ident.empty()) ident = "en_US";
+                std::replace(ident.begin(), ident.end(), '-', '_');
+                ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ident));
+                return true;
+            }
+            if (selStr == "localeIdentifierFromComponents:") {
+                std::string lang = "en";
+                std::string country = "US";
+                uint64_t lv = 0, cv = 0;
+                if (ctx.runtime.dictGet(st.x[2], "kCFLocaleLanguageCodeKey", lv)) readObjcStrOrCFStr(ctx, lv, lang);
+                if (ctx.runtime.dictGet(st.x[2], "kCFLocaleCountryCodeKey", cv)) readObjcStrOrCFStr(ctx, cv, country);
+                ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(country.empty() ? lang : (lang + "_" + country)));
+                return true;
+            }
+            if (selStr == "availableLocaleIdentifiers") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en_US"));
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "ISOLanguageCodes") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en"));
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "ISOCountryCodes") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("US"));
+                ctx.cpu.resumeFromShim(arr);
+                return true;
+            }
+            if (selStr == "ISOCurrencyCodes" || selStr == "commonISOCurrencyCodes") {
+                const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+                ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("USD"));
                 ctx.cpu.resumeFromShim(arr);
                 return true;
             }
@@ -3492,6 +3668,61 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.cpu.resumeFromShim(0);
                 return true;
             }
+        }
+        if (rxBindCls == "NSCalendar") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSCalendar");
+            logHle(ctx, "HLE [NSCalendar " + selStr + "] -> gregorian");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSTimeZone") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSTimeZone");
+            logHle(ctx, "HLE [NSTimeZone " + selStr + "] -> UTC");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "GKLocalPlayer" && selStr == "localPlayer") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("GKLocalPlayer");
+            logHle(ctx, "HLE [GKLocalPlayer localPlayer] -> unauthenticated offline singleton");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "SKPaymentQueue") {
+            if (selStr == "defaultQueue") {
+                const uint64_t h = ctx.runtime.getOrCreateSingleton("SKPaymentQueue");
+                ctx.cpu.resumeFromShim(h);
+                return true;
+            }
+            if (selStr == "canMakePayments") {
+                ctx.cpu.resumeFromShim(0ULL);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSURLSession") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSURLSession");
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSURLSessionConfiguration") {
+            const uint64_t h = ctx.runtime.createObjectInstance("NSURLSessionConfiguration", 0);
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSHTTPCookieStorage" && selStr == "sharedHTTPCookieStorage") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSHTTPCookieStorage"));
+            return true;
+        }
+        if (rxBindCls == "UIPasteboard" && selStr == "generalPasteboard") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("UIPasteboard"));
+            return true;
+        }
+        if (rxBindCls == "NSCharacterSet") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSCharacterSet"));
+            return true;
+        }
+        if (rxBindCls == "NSJSONSerialization" && selStr == "isValidJSONObject:") {
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
         }
     }
 
@@ -4407,10 +4638,97 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSLocale") {
-        if (selStr == "localeIdentifier") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en_US")); return true; }
+        if (selStr == "localeIdentifier") {
+            std::string ident;
+            if (!ctx.runtime.getObjStrProp(rx, "identifier", ident) || ident.empty()) ident = "en_US";
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ident));
+            return true;
+        }
         if (selStr == "languageCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en")); return true; }
         if (selStr == "countryCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("US")); return true; }
-        if (selStr == "objectForKey:") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "scriptCode" || selStr == "variantCode") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "currencyCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("USD")); return true; }
+        if (selStr == "currencySymbol") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("$")); return true; }
+        if (selStr == "decimalSeparator") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(".")); return true; }
+        if (selStr == "groupingSeparator") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(",")); return true; }
+        if (selStr == "calendarIdentifier") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("gregorian")); return true; }
+        if (selStr == "usesMetricSystem") { ctx.cpu.resumeFromShim(0ULL); return true; }
+        if (selStr == "objectForKey:") {
+            std::string key;
+            readObjcStrOrCFStr(ctx, st.x[2], key);
+            if (key == "kCFLocaleLanguageCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en")); return true; }
+            if (key == "kCFLocaleCountryCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("US")); return true; }
+            if (key == "kCFLocaleIdentifierKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en_US")); return true; }
+            if (key == "kCFLocaleCurrencyCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("USD")); return true; }
+            if (key == "kCFLocaleCurrencySymbolKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("$")); return true; }
+            if (key == "kCFLocaleDecimalSeparatorKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(".")); return true; }
+            if (key == "kCFLocaleGroupingSeparatorKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(",")); return true; }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+    if (instCls == "NSCalendar") {
+        if (selStr == "calendarIdentifier") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("gregorian")); return true; }
+        if (selStr == "timeZone") { ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSTimeZone")); return true; }
+        if (selStr == "locale") { ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSLocale")); return true; }
+        if (selStr == "firstWeekday") { ctx.cpu.resumeFromShim(1ULL); return true; }
+        if (selStr == "components:fromDate:") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSDateComponents", 0)); return true; }
+        if (selStr == "dateFromComponents:") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSDate", 0)); return true; }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "NSTimeZone") {
+        if (selStr == "name" || selStr == "abbreviation") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("UTC")); return true; }
+        if (selStr == "secondsFromGMT" || selStr == "secondsFromGMTForDate:" || selStr == "isDaylightSavingTime") {
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+    }
+    if (instCls == "GKLocalPlayer") {
+        if (selStr == "isAuthenticated" || selStr == "isUnderage" || selStr == "isMultiplayerGamingRestricted") {
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "SKPaymentQueue") {
+        if (selStr == "transactions") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "NSDateFormatter") {
+        if (selStr == "stringFromDate:" || selStr == "dateFormat") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("2026-12-23"));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "NSNumberFormatter") {
+        if (selStr == "decimalSeparator") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(".")); return true; }
+        if (selStr == "groupingSeparator") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(",")); return true; }
+        if (selStr == "currencyCode") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("USD")); return true; }
+        if (selStr == "currencySymbol") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("$")); return true; }
+        if (selStr == "stringFromNumber:") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("0")); return true; }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "UIPasteboard") {
+        if (selStr == "string") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("")); return true; }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (instCls == "NSHTTPCookieStorage") {
+        if (selStr == "cookies" || selStr == "cookiesForURL:") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
     }
 
     if (instCls == "UIScreen") {

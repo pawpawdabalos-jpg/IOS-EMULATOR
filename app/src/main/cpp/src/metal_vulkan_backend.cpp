@@ -198,8 +198,119 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                     if (vkCreateShaderModule(logicalDevice, &fsCi, nullptr, &fsMod) == VK_SUCCESS &&
                         fsMod != VK_NULL_HANDLE) {
                         cached.spirvFragmentModuleOk = true;
-                        vkDestroyShaderModule(logicalDevice, fsMod, nullptr);
                     }
+
+                    // Validate real offscreen Vulkan RenderPass + GraphicsPipeline creation
+                    if (cached.spirvVertexModuleOk && cached.spirvFragmentModuleOk) {
+                        VkAttachmentDescription colorAtt{};
+                        colorAtt.format = VK_FORMAT_R8G8B8A8_UNORM;
+                        colorAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+                        colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                        colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                        colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                        colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                        colorAtt.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                        colorAtt.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+                        VkAttachmentReference colorRef{};
+                        colorRef.attachment = 0;
+                        colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+                        VkSubpassDescription subpass{};
+                        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+                        subpass.colorAttachmentCount = 1;
+                        subpass.pColorAttachments = &colorRef;
+
+                        VkRenderPassCreateInfo rpCi{};
+                        rpCi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+                        rpCi.attachmentCount = 1;
+                        rpCi.pAttachments = &colorAtt;
+                        rpCi.subpassCount = 1;
+                        rpCi.pSubpasses = &subpass;
+
+                        VkRenderPass rp = VK_NULL_HANDLE;
+                        if (vkCreateRenderPass(logicalDevice, &rpCi, nullptr, &rp) == VK_SUCCESS &&
+                            rp != VK_NULL_HANDLE) {
+                            cached.renderPassOk = true;
+
+                            VkPipelineLayoutCreateInfo plCi{};
+                            plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+                            VkPipelineLayout layout = VK_NULL_HANDLE;
+                            if (vkCreatePipelineLayout(logicalDevice, &plCi, nullptr, &layout) == VK_SUCCESS &&
+                                layout != VK_NULL_HANDLE) {
+                                VkPipelineShaderStageCreateInfo stages[2]{};
+                                stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                                stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+                                stages[0].module = vsMod;
+                                stages[0].pName = "main";
+                                stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                                stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+                                stages[1].module = fsMod;
+                                stages[1].pName = "main";
+
+                                VkPipelineVertexInputStateCreateInfo vi{};
+                                vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+                                VkPipelineInputAssemblyStateCreateInfo ia{};
+                                ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+                                ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+                                VkViewport vp{0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 1.0f};
+                                VkRect2D scissor{{0, 0}, {1280, 720}};
+                                VkPipelineViewportStateCreateInfo vpState{};
+                                vpState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+                                vpState.viewportCount = 1;
+                                vpState.pViewports = &vp;
+                                vpState.scissorCount = 1;
+                                vpState.pScissors = &scissor;
+
+                                VkPipelineRasterizationStateCreateInfo rs{};
+                                rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+                                rs.polygonMode = VK_POLYGON_MODE_FILL;
+                                rs.cullMode = VK_CULL_MODE_NONE;
+                                rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+                                rs.lineWidth = 1.0f;
+
+                                VkPipelineMultisampleStateCreateInfo ms{};
+                                ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+                                ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+                                VkPipelineColorBlendAttachmentState cba{};
+                                cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+                                VkPipelineColorBlendStateCreateInfo cb{};
+                                cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                                cb.attachmentCount = 1;
+                                cb.pAttachments = &cba;
+
+                                VkGraphicsPipelineCreateInfo gpCi{};
+                                gpCi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+                                gpCi.stageCount = 2;
+                                gpCi.pStages = stages;
+                                gpCi.pVertexInputState = &vi;
+                                gpCi.pInputAssemblyState = &ia;
+                                gpCi.pViewportState = &vpState;
+                                gpCi.pRasterizationState = &rs;
+                                gpCi.pMultisampleState = &ms;
+                                gpCi.pColorBlendState = &cb;
+                                gpCi.layout = layout;
+                                gpCi.renderPass = rp;
+                                gpCi.subpass = 0;
+
+                                VkPipeline pipeline = VK_NULL_HANDLE;
+                                if (vkCreateGraphicsPipelines(logicalDevice, VK_NULL_HANDLE, 1, &gpCi, nullptr, &pipeline) == VK_SUCCESS &&
+                                    pipeline != VK_NULL_HANDLE) {
+                                    cached.gfxPipelineOk = true;
+                                    vkDestroyPipeline(logicalDevice, pipeline, nullptr);
+                                }
+                                vkDestroyPipelineLayout(logicalDevice, layout, nullptr);
+                            }
+                            vkDestroyRenderPass(logicalDevice, rp, nullptr);
+                        }
+                    }
+
+                    if (vsMod != VK_NULL_HANDLE) vkDestroyShaderModule(logicalDevice, vsMod, nullptr);
+                    if (fsMod != VK_NULL_HANDLE) vkDestroyShaderModule(logicalDevice, fsMod, nullptr);
 
                     vkDestroyDevice(logicalDevice, nullptr);
                 } else {

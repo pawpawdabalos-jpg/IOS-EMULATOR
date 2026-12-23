@@ -83,7 +83,7 @@ class IpaInstaller(
             var lastProgressEmitMs = 0L
             val countingStream = CountingInputStream(inputStream)
 
-            BufferedInputStream(countingStream, 64 * 1024).use { bis ->
+            BufferedInputStream(countingStream, 256 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -126,7 +126,7 @@ class IpaInstaller(
                     )
                 )
                 ZipInputStream(bis).use { zis ->
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(256 * 1024)
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         val normalized = entry.name.replace('\\', '/')
@@ -288,45 +288,63 @@ class IpaInstaller(
             val targetAppDir = File(gameRoot, "app/${appBundleDir.name}")
             val stagingAppDir = File(gameRoot, "app/.staging_${appBundleDir.name}")
             if (stagingAppDir.exists()) stagingAppDir.deleteRecursively()
-            stagingAppDir.mkdirs()
 
             val bundleFiles = appBundleDir.walkTopDown().filter { it.isFile }.toList()
             val bundleTotalBytes = bundleFiles.sumOf { it.length() }.coerceAtLeast(1L)
             var bundleCopiedBytes = 0L
             var bundleCopiedCount = 0
-            val copyBuf = ByteArray(64 * 1024)
-            lastProgressEmitMs = 0L
 
-            bundleFiles.forEach { src ->
-                val rel = src.relativeTo(appBundleDir).path
-                val dst = File(stagingAppDir, rel)
-                dst.parentFile?.mkdirs()
-                src.inputStream().use { ins ->
-                    FileOutputStream(dst).use { out ->
-                        while (true) {
-                            val len = ins.read(copyBuf)
-                            if (len <= 0) break
-                            out.write(copyBuf, 0, len)
-                            bundleCopiedBytes += len
-                            val now = System.currentTimeMillis()
-                            if (now - lastProgressEmitMs >= 120L) {
-                                lastProgressEmitMs = now
-                                val copyFrac = (bundleCopiedBytes.toFloat() / bundleTotalBytes.toFloat()).coerceIn(0f, 1f)
-                                onProgress(
-                                    TransferProgress(
-                                        stage = "Installing bundle into LOKO2K storage",
-                                        fraction = 0.82f + copyFrac * 0.12f,
-                                        bytesProcessed = bundleCopiedBytes,
-                                        totalBytes = bundleTotalBytes,
-                                        itemsProcessed = bundleCopiedCount,
-                                        currentFile = src.name
+            // Fast path: O(1) instant rename when tempRoot and managed app dir share the same filesystem
+            val fastMoved = stagingAppDir.parentFile?.mkdirs() != false && appBundleDir.renameTo(stagingAppDir)
+            if (fastMoved) {
+                bundleCopiedBytes = bundleTotalBytes
+                bundleCopiedCount = bundleFiles.size
+                onProgress(
+                    TransferProgress(
+                        stage = "Moved bundle into LOKO2K storage",
+                        fraction = 0.94f,
+                        bytesProcessed = bundleTotalBytes,
+                        totalBytes = bundleTotalBytes,
+                        itemsProcessed = bundleCopiedCount,
+                        currentFile = appBundleDir.name
+                    )
+                )
+            } else {
+                stagingAppDir.mkdirs()
+                val copyBuf = ByteArray(256 * 1024)
+                lastProgressEmitMs = 0L
+
+                bundleFiles.forEach { src ->
+                    val rel = src.relativeTo(appBundleDir).path
+                    val dst = File(stagingAppDir, rel)
+                    dst.parentFile?.mkdirs()
+                    src.inputStream().use { ins ->
+                        FileOutputStream(dst).use { out ->
+                            while (true) {
+                                val len = ins.read(copyBuf)
+                                if (len <= 0) break
+                                out.write(copyBuf, 0, len)
+                                bundleCopiedBytes += len
+                                val now = System.currentTimeMillis()
+                                if (now - lastProgressEmitMs >= 150L) {
+                                    lastProgressEmitMs = now
+                                    val copyFrac = (bundleCopiedBytes.toFloat() / bundleTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                    onProgress(
+                                        TransferProgress(
+                                            stage = "Installing bundle into LOKO2K storage",
+                                            fraction = 0.82f + copyFrac * 0.12f,
+                                            bytesProcessed = bundleCopiedBytes,
+                                            totalBytes = bundleTotalBytes,
+                                            itemsProcessed = bundleCopiedCount,
+                                            currentFile = src.name
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
+                    bundleCopiedCount++
                 }
-                bundleCopiedCount++
             }
 
             fun findExecutableIn(dir: File): File {

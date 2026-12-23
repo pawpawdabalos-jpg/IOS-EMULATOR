@@ -643,7 +643,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " | swapchainExt=" + (vk.hasSwapchainExt ? "YES" : "NO") +
                    " | devSwap=" + (vk.swapchainDeviceEnabled ? "ON" : "OFF") +
                    " | SPIRV_VS=" + (vk.spirvVertexModuleOk ? "OK" : "FAIL") +
-                   " | SPIRV_FS=" + (vk.spirvFragmentModuleOk ? "OK" : "FAIL") + "\n";
+                   " | SPIRV_FS=" + (vk.spirvFragmentModuleOk ? "OK" : "FAIL") +
+                   " | RP=" + (vk.renderPassOk ? "OK" : "FAIL") +
+                   " | PIPE=" + (vk.gfxPipelineOk ? "OK" : "FAIL") + "\n";
             out += "Vulkan Limits: maxTex=" + std::to_string(vk.maxImageDimension2D) +
                    " | colorAtt=" + std::to_string(vk.maxColorAttachments) +
                    " | vtxAttr=" + std::to_string(vk.maxVertexInputAttributes) +
@@ -831,7 +833,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::vector<std::string> tailPcLines;
     size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 16384 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 32768 ? maxSteps : 4096;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
