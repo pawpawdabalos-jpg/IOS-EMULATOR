@@ -765,7 +765,14 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "isUserInteractionEnabled" || sel == "layoutIfNeeded" ||
             sel == "layoutSubviews" || sel == "setNeedsUpdateConstraints" ||
             sel == "bringSubviewToFront:" || sel == "sendSubviewToBack:" ||
-            sel == "removeFromSuperview";
+            sel == "removeFromSuperview" || sel == "addSubview:" ||
+            sel == "insertSubview:atIndex:" || sel == "insertSubview:aboveSubview:" ||
+            sel == "insertSubview:belowSubview:" || sel == "didAddSubview:" ||
+            sel == "willRemoveSubview:" || sel == "setFrame:" || sel == "setBounds:" ||
+            sel == "addGestureRecognizer:" || sel == "removeGestureRecognizer:" ||
+            sel == "gestureRecognizers" || sel == "becomeFirstResponder" ||
+            sel == "resignFirstResponder" || sel == "isFirstResponder" ||
+            sel == "canBecomeFirstResponder" || sel == "setCenter:";
     }
     if (clsName == "CALayer" || clsName == "CAEAGLLayer" || clsName == "CAMetalLayer") {
         return sel == "setContentsScale:" || sel == "contentsScale" ||
@@ -812,16 +819,39 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "UIViewController" || clsName.find("ViewController") != std::string::npos) {
         return sel == "view" || sel == "setView:" || sel == "viewDidLoad" || sel == "loadView" ||
+            sel == "viewWillAppear:" || sel == "viewDidAppear:" ||
+            sel == "viewWillDisappear:" || sel == "viewDidDisappear:" ||
+            sel == "viewWillLayoutSubviews" || sel == "viewDidLayoutSubviews" ||
+            sel == "didReceiveMemoryWarning" ||
             sel == "isViewLoaded" || sel == "supportedInterfaceOrientations" ||
             sel == "interfaceOrientation" || sel == "prefersStatusBarHidden" ||
+            sel == "preferredStatusBarStyle" ||
             sel == "prefersHomeIndicatorAutoHidden" || sel == "preferredScreenEdgesDeferringSystemGestures" ||
             sel == "setNeedsStatusBarAppearanceUpdate" ||
             sel == "setNeedsUpdateOfHomeIndicatorAutoHidden" ||
             sel == "setNeedsUpdateOfScreenEdgesDeferringSystemGestures" ||
             sel == "shouldAutorotate" || sel == "wantsFullScreenLayout" ||
             sel == "setWantsFullScreenLayout:" || sel == "modalPresentationStyle" ||
-            sel == "setModalPresentationStyle:" || sel == "edgesForExtendedLayout" ||
-            sel == "setEdgesForExtendedLayout:" || sel == "childViewControllers" ||
+            sel == "setModalPresentationStyle:" || sel == "modalTransitionStyle" ||
+            sel == "setModalTransitionStyle:" || sel == "edgesForExtendedLayout" ||
+            sel == "setEdgesForExtendedLayout:" ||
+            sel == "extendedLayoutIncludesOpaqueBars" ||
+            sel == "setExtendedLayoutIncludesOpaqueBars:" ||
+            sel == "automaticallyAdjustsScrollViewInsets" ||
+            sel == "setAutomaticallyAdjustsScrollViewInsets:" ||
+            sel == "definesPresentationContext" ||
+            sel == "setDefinesPresentationContext:" ||
+            sel == "providesPresentationContextTransitionStyle" ||
+            sel == "setProvidesPresentationContextTransitionStyle:" ||
+            sel == "preferredContentSize" || sel == "setPreferredContentSize:" ||
+            sel == "title" || sel == "setTitle:" ||
+            sel == "addChildViewController:" || sel == "removeFromParentViewController" ||
+            sel == "willMoveToParentViewController:" || sel == "didMoveToParentViewController:" ||
+            sel == "childViewControllerForStatusBarHidden" ||
+            sel == "childViewControllerForStatusBarStyle" ||
+            sel == "childViewControllerForHomeIndicatorAutoHidden" ||
+            sel == "childViewControllerForScreenEdgesDeferringSystemGestures" ||
+            sel == "childViewControllers" ||
             sel == "parentViewController" || sel == "presentingViewController" ||
             sel == "presentedViewController" || sel == "navigationController" ||
             sel == "tabBarController" || sel == "prefersPointerLocked" ||
@@ -1529,8 +1559,51 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(0);
             return true;
         }
+        if (selStr == "setFrame:" || selStr == "setBounds:") {
+            double x = 0.0, y = 0.0, w = ctx.runtime.displayWidthPt(), h = ctx.runtime.displayHeightPt();
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            const double nx = (selStr == "setBounds:") ? x : ctx.cpu.getDoubleReg(0);
+            const double ny = (selStr == "setBounds:") ? y : ctx.cpu.getDoubleReg(1);
+            ctx.runtime.setWindowFrame(rx, nx, ny, ctx.cpu.getDoubleReg(2), ctx.cpu.getDoubleReg(3));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setCenter:") {
+            double x = 0.0, y = 0.0, w = ctx.runtime.displayWidthPt(), h = ctx.runtime.displayHeightPt();
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            const double cx = ctx.cpu.getDoubleReg(0);
+            const double cy = ctx.cpu.getDoubleReg(1);
+            ctx.runtime.setWindowFrame(rx, cx - w * 0.5, cy - h * 0.5, w, h);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "addSubview:" || selStr == "insertSubview:atIndex:" ||
+            selStr == "insertSubview:aboveSubview:" || selStr == "insertSubview:belowSubview:") {
+            ctx.runtime.addWindowSubview(rx, st.x[2]);
+            logHle(ctx, "HLE [" + rxDesc + " " + selStr + "] (subview tracked)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "gestureRecognizers") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        if (selStr == "becomeFirstResponder" || selStr == "resignFirstResponder" ||
+            selStr == "canBecomeFirstResponder") {
+            ctx.runtime.setObjProp(rx, "firstResponder", selStr == "resignFirstResponder" ? 0ULL : 1ULL);
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "isFirstResponder") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "firstResponder", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
         if (selStr == "layoutIfNeeded" || selStr == "layoutSubviews" || selStr == "setNeedsUpdateConstraints" ||
-            selStr == "bringSubviewToFront:" || selStr == "sendSubviewToBack:" || selStr == "removeFromSuperview") {
+            selStr == "bringSubviewToFront:" || selStr == "sendSubviewToBack:" || selStr == "removeFromSuperview" ||
+            selStr == "didAddSubview:" || selStr == "willRemoveSubview:" ||
+            selStr == "addGestureRecognizer:" || selStr == "removeGestureRecognizer:") {
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -1694,18 +1767,121 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "supportedInterfaceOrientations") { ctx.cpu.resumeFromShim(24); return true; } // Landscape
         if (selStr == "interfaceOrientation") { ctx.cpu.resumeFromShim(3); return true; } // LandscapeLeft
         if (selStr == "prefersStatusBarHidden" || selStr == "prefersHomeIndicatorAutoHidden" ||
-            selStr == "shouldAutorotate" || selStr == "wantsFullScreenLayout" ||
-            selStr == "prefersPointerLocked") {
+            selStr == "shouldAutorotate" || selStr == "prefersPointerLocked") {
             ctx.cpu.resumeFromShim(1);
             return true;
         }
+        if (selStr == "preferredStatusBarStyle") { ctx.cpu.resumeFromShim(1); return true; } // LightContent
         if (selStr == "preferredScreenEdgesDeferringSystemGestures") { ctx.cpu.resumeFromShim(0xF); return true; }
-        if (selStr == "modalPresentationStyle" || selStr == "edgesForExtendedLayout" ||
-            selStr == "parentViewController" || selStr == "presentingViewController" ||
+        if (selStr == "setExtendedLayoutIncludesOpaqueBars:" ||
+            selStr == "setAutomaticallyAdjustsScrollViewInsets:" ||
+            selStr == "setDefinesPresentationContext:" ||
+            selStr == "setProvidesPresentationContextTransitionStyle:" ||
+            selStr == "setWantsFullScreenLayout:") {
+            const std::string key = selStr.substr(3, selStr.size() - 4);
+            const uint64_t val = st.x[2] & 1ULL;
+            ctx.runtime.setObjProp(rx, key, val);
+            logHle(ctx, "HLE [" + rxDesc + " " + selStr + (val ? "YES" : "NO") + "]");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "extendedLayoutIncludesOpaqueBars") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "ExtendedLayoutIncludesOpaqueBars", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "automaticallyAdjustsScrollViewInsets") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "AutomaticallyAdjustsScrollViewInsets", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "definesPresentationContext") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "DefinesPresentationContext", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "providesPresentationContextTransitionStyle") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "ProvidesPresentationContextTransitionStyle", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "wantsFullScreenLayout") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "WantsFullScreenLayout", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "setModalPresentationStyle:" || selStr == "setModalTransitionStyle:" ||
+            selStr == "setEdgesForExtendedLayout:") {
+            const std::string key = selStr.substr(3, selStr.size() - 4);
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "modalPresentationStyle") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "ModalPresentationStyle", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "modalTransitionStyle") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "ModalTransitionStyle", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "edgesForExtendedLayout") {
+            uint64_t v = 0xF;
+            ctx.runtime.getObjProp(rx, "EdgesForExtendedLayout", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "setPreferredContentSize:") {
+            ctx.runtime.setObjDoubleProp(rx, "pcsW", ctx.cpu.getDoubleReg(0));
+            ctx.runtime.setObjDoubleProp(rx, "pcsH", ctx.cpu.getDoubleReg(1));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "preferredContentSize") {
+            double w = 0.0, h = 0.0;
+            ctx.runtime.getObjDoubleProp(rx, "pcsW", w);
+            ctx.runtime.getObjDoubleProp(rx, "pcsH", h);
+            ctx.cpu.resumeFromShim(0);
+            ctx.cpu.setDoubleReg(0, w);
+            ctx.cpu.setDoubleReg(1, h);
+            return true;
+        }
+        if (selStr == "setTitle:") {
+            std::string t;
+            readObjcStrOrCFStr(ctx, st.x[2], t);
+            ctx.runtime.setObjStrProp(rx, "title", t);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "title") {
+            std::string t;
+            ctx.runtime.getObjStrProp(rx, "title", t);
+            ctx.cpu.resumeFromShim(t.empty() ? 0ULL : ctx.runtime.createStringObject(t));
+            return true;
+        }
+        if (selStr == "parentViewController" || selStr == "presentingViewController" ||
             selStr == "presentedViewController" || selStr == "navigationController" ||
-            selStr == "tabBarController" || selStr == "viewDidLoad" || selStr == "loadView" ||
-            selStr == "setWantsFullScreenLayout:" || selStr == "setModalPresentationStyle:" ||
-            selStr == "setEdgesForExtendedLayout:" || selStr == "setNeedsStatusBarAppearanceUpdate" ||
+            selStr == "tabBarController" || selStr == "childViewControllerForStatusBarHidden" ||
+            selStr == "childViewControllerForStatusBarStyle" ||
+            selStr == "childViewControllerForHomeIndicatorAutoHidden" ||
+            selStr == "childViewControllerForScreenEdgesDeferringSystemGestures" ||
+            selStr == "viewDidLoad" || selStr == "loadView" ||
+            selStr == "viewWillAppear:" || selStr == "viewDidAppear:" ||
+            selStr == "viewWillDisappear:" || selStr == "viewDidDisappear:" ||
+            selStr == "viewWillLayoutSubviews" || selStr == "viewDidLayoutSubviews" ||
+            selStr == "didReceiveMemoryWarning" ||
+            selStr == "addChildViewController:" || selStr == "removeFromParentViewController" ||
+            selStr == "willMoveToParentViewController:" || selStr == "didMoveToParentViewController:" ||
+            selStr == "setNeedsStatusBarAppearanceUpdate" ||
             selStr == "setNeedsUpdateOfHomeIndicatorAutoHidden" ||
             selStr == "setNeedsUpdateOfScreenEdgesDeferringSystemGestures" ||
             selStr == "setNeedsUpdateOfPrefersPointerLocked") {
