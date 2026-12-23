@@ -1,5 +1,6 @@
 #include "loko2k_subsystems.h"
 #include <algorithm>
+#include <cstring>
 #include <sstream>
 #include <vector>
 
@@ -9,6 +10,17 @@
 
 namespace loko2k {
 
+namespace {
+#ifdef LOKO2K_HAS_VULKAN
+bool hasExt(const std::vector<VkExtensionProperties>& exts, const char* target) {
+    for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, target) == 0) return true;
+    }
+    return false;
+}
+#endif
+} // namespace
+
 VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
     static VulkanDeviceInfo cached{};
     static bool probed = false;
@@ -16,6 +28,16 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
     probed = true;
 
 #ifdef LOKO2K_HAS_VULKAN
+    // Enumerate instance extensions for Android surface / swapchain readiness
+    uint32_t instExtCount = 0;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &instExtCount, nullptr) == VK_SUCCESS && instExtCount > 0) {
+        std::vector<VkExtensionProperties> instExts(instExtCount);
+        if (vkEnumerateInstanceExtensionProperties(nullptr, &instExtCount, instExts.data()) == VK_SUCCESS) {
+            cached.hasSurfaceExt = hasExt(instExts, VK_KHR_SURFACE_EXTENSION_NAME);
+            cached.hasAndroidSurfaceExt = hasExt(instExts, "VK_KHR_android_surface");
+        }
+    }
+
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "LOKO2K";
@@ -24,9 +46,17 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.apiVersion = VK_API_VERSION_1_0;
 
+    std::vector<const char*> enabledInstExts;
+    if (cached.hasSurfaceExt && cached.hasAndroidSurfaceExt) {
+        enabledInstExts.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+        enabledInstExts.push_back("VK_KHR_android_surface");
+    }
+
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ci.pApplicationInfo = &appInfo;
+    ci.enabledExtensionCount = static_cast<uint32_t>(enabledInstExts.size());
+    ci.ppEnabledExtensionNames = enabledInstExts.empty() ? nullptr : enabledInstExts.data();
 
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS || instance == VK_NULL_HANDLE) {
@@ -62,6 +92,15 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
             VkPhysicalDeviceFeatures feats{};
             vkGetPhysicalDeviceFeatures(chosen, &feats);
 
+            uint32_t devExtCount = 0;
+            if (vkEnumerateDeviceExtensionProperties(chosen, nullptr, &devExtCount, nullptr) == VK_SUCCESS &&
+                devExtCount > 0) {
+                std::vector<VkExtensionProperties> devExts(devExtCount);
+                if (vkEnumerateDeviceExtensionProperties(chosen, nullptr, &devExtCount, devExts.data()) == VK_SUCCESS) {
+                    cached.hasSwapchainExt = hasExt(devExts, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+                }
+            }
+
             uint32_t qCount = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(chosen, &qCount, nullptr);
             bool hasGfx = false;
@@ -89,6 +128,7 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
             cached.maxBoundDescriptorSets = chosenProps.limits.maxBoundDescriptorSets;
             cached.maxVertexInputAttributes = chosenProps.limits.maxVertexInputAttributes;
             cached.maxColorAttachments = chosenProps.limits.maxColorAttachments;
+            cached.maxSampledImages = chosenProps.limits.maxPerStageDescriptorSampledImages;
             cached.graphicsQueueFamilyIndex = gfxFamilyIdx;
             cached.hasGraphicsQueue = hasGfx;
             cached.samplerAnisotropy = (feats.samplerAnisotropy == VK_TRUE);
@@ -103,15 +143,23 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                 qci.queueCount = 1;
                 qci.pQueuePriorities = &queuePriority;
 
+                std::vector<const char*> enabledDevExts;
+                if (cached.hasSwapchainExt) {
+                    enabledDevExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+                }
+
                 VkDeviceCreateInfo dci{};
                 dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
                 dci.queueCreateInfoCount = 1;
                 dci.pQueueCreateInfos = &qci;
+                dci.enabledExtensionCount = static_cast<uint32_t>(enabledDevExts.size());
+                dci.ppEnabledExtensionNames = enabledDevExts.empty() ? nullptr : enabledDevExts.data();
 
                 VkDevice logicalDevice = VK_NULL_HANDLE;
                 const VkResult devRes = vkCreateDevice(chosen, &dci, nullptr, &logicalDevice);
                 if (devRes == VK_SUCCESS && logicalDevice != VK_NULL_HANDLE) {
                     cached.logicalDeviceCreated = true;
+                    cached.swapchainDeviceEnabled = cached.hasSwapchainExt;
                     VkQueue gfxQueue = VK_NULL_HANDLE;
                     vkGetDeviceQueue(logicalDevice, gfxFamilyIdx, 0, &gfxQueue);
 
@@ -127,6 +175,32 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                     } else {
                         cached.error = "vkCreateCommandPool failed";
                     }
+
+                    // Validate real SPIR-V 1.0 shader module compilation on driver
+                    const auto vsWords = buildSpirvPassThroughVertexModule();
+                    VkShaderModuleCreateInfo vsCi{};
+                    vsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                    vsCi.codeSize = vsWords.size() * sizeof(uint32_t);
+                    vsCi.pCode = vsWords.data();
+                    VkShaderModule vsMod = VK_NULL_HANDLE;
+                    if (vkCreateShaderModule(logicalDevice, &vsCi, nullptr, &vsMod) == VK_SUCCESS &&
+                        vsMod != VK_NULL_HANDLE) {
+                        cached.spirvVertexModuleOk = true;
+                        vkDestroyShaderModule(logicalDevice, vsMod, nullptr);
+                    }
+
+                    const auto fsWords = buildSpirvSolidColorFragmentModule();
+                    VkShaderModuleCreateInfo fsCi{};
+                    fsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                    fsCi.codeSize = fsWords.size() * sizeof(uint32_t);
+                    fsCi.pCode = fsWords.data();
+                    VkShaderModule fsMod = VK_NULL_HANDLE;
+                    if (vkCreateShaderModule(logicalDevice, &fsCi, nullptr, &fsMod) == VK_SUCCESS &&
+                        fsMod != VK_NULL_HANDLE) {
+                        cached.spirvFragmentModuleOk = true;
+                        vkDestroyShaderModule(logicalDevice, fsMod, nullptr);
+                    }
+
                     vkDestroyDevice(logicalDevice, nullptr);
                 } else {
                     cached.error = "vkCreateDevice failed (VkResult=" + std::to_string(static_cast<int>(devRes)) + ")";

@@ -207,8 +207,16 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
 
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles) {
     std::vector<std::string> paths;
-    scanDirRecursive(bundleDir, 0, 5, maxFiles, paths);
+    scanDirRecursive(bundleDir, 0, 7, maxFiles, paths);
+    if (paths.empty()) {
+        const size_t slash = bundleDir.find_last_of("/\\");
+        if (slash != std::string::npos && slash > 0) {
+            const std::string parent = bundleDir.substr(0, slash);
+            scanDirRecursive(parent, 0, 4, maxFiles, paths);
+        }
+    }
     std::sort(paths.begin(), paths.end());
+    paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
 
     std::vector<MetalLibrarySummary> results;
     results.reserve(paths.size());
@@ -216,6 +224,69 @@ std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bun
         results.push_back(inspectMetalLibraryFile(p));
     }
     return results;
+}
+
+std::vector<uint32_t> buildSpirvPassThroughVertexModule() {
+    // Clean-room SPIR-V 1.0 vertex shader (strict Vulkan 1.1 gl_PerVertex Block):
+    // out gl_PerVertex { vec4 gl_Position; };
+    // void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }
+    return {
+        0x07230203u, 0x00010000u, 0x00000000u, 0x00000011u, 0x00000000u,
+        0x00020011u, 0x00000001u,
+        0x0003000Eu, 0x00000000u, 0x00000001u,
+        0x0006000Fu, 0x00000000u, 0x00000001u, 0x6E69616Du, 0x00000000u, 0x00000008u,
+        0x00030047u, 0x00000006u, 0x00000002u,
+        0x00050048u, 0x00000006u, 0x00000000u, 0x0000000Bu, 0x00000000u,
+        0x00020013u, 0x00000002u,
+        0x00030021u, 0x00000003u, 0x00000002u,
+        0x00030016u, 0x00000004u, 0x00000020u,
+        0x00040017u, 0x00000005u, 0x00000004u, 0x00000004u,
+        0x0003001Eu, 0x00000006u, 0x00000005u,
+        0x00040020u, 0x00000007u, 0x00000003u, 0x00000006u,
+        0x0004003Bu, 0x00000007u, 0x00000008u, 0x00000003u,
+        0x00040015u, 0x00000009u, 0x00000020u, 0x00000001u,
+        0x0004002Bu, 0x00000009u, 0x0000000Au, 0x00000000u,
+        0x00040020u, 0x0000000Bu, 0x00000003u, 0x00000005u,
+        0x0004002Bu, 0x00000004u, 0x0000000Cu, 0x00000000u,
+        0x0004002Bu, 0x00000004u, 0x0000000Du, 0x3F800000u,
+        0x0007002Cu, 0x00000005u, 0x0000000Eu, 0x0000000Cu, 0x0000000Cu, 0x0000000Cu, 0x0000000Du,
+        0x00050036u, 0x00000002u, 0x00000001u, 0x00000000u, 0x00000003u,
+        0x000200F8u, 0x0000000Fu,
+        0x00050041u, 0x0000000Bu, 0x00000010u, 0x00000008u, 0x0000000Au,
+        0x0003003Eu, 0x00000010u, 0x0000000Eu,
+        0x000100FDu,
+        0x00010038u
+    };
+}
+
+std::vector<uint32_t> buildSpirvSolidColorFragmentModule() {
+    // Clean-room SPIR-V 1.0 fragment shader:
+    // layout(location = 0) out vec4 outColor;
+    // void main() { outColor = vec4(0.95, 0.62, 0.04, 1.0); }
+    return {
+        0x07230203u, 0x00010000u, 0x00000000u, 0x0000000Eu, 0x00000000u,
+        0x00020011u, 0x00000001u,
+        0x0003000Eu, 0x00000000u, 0x00000001u,
+        0x0006000Fu, 0x00000004u, 0x00000001u, 0x6E69616Du, 0x00000000u, 0x00000007u,
+        0x00030010u, 0x00000001u, 0x00000007u,
+        0x00040047u, 0x00000007u, 0x0000001Eu, 0x00000000u,
+        0x00020013u, 0x00000002u,
+        0x00030021u, 0x00000003u, 0x00000002u,
+        0x00030016u, 0x00000004u, 0x00000020u,
+        0x00040017u, 0x00000005u, 0x00000004u, 0x00000004u,
+        0x00040020u, 0x00000006u, 0x00000003u, 0x00000005u,
+        0x0004003Bu, 0x00000006u, 0x00000007u, 0x00000003u,
+        0x0004002Bu, 0x00000004u, 0x00000008u, 0x3F733333u,
+        0x0004002Bu, 0x00000004u, 0x00000009u, 0x3F1EB852u,
+        0x0004002Bu, 0x00000004u, 0x0000000Au, 0x3D23D70Au,
+        0x0004002Bu, 0x00000004u, 0x0000000Bu, 0x3F800000u,
+        0x0007002Cu, 0x00000005u, 0x0000000Cu, 0x00000008u, 0x00000009u, 0x0000000Au, 0x0000000Bu,
+        0x00050036u, 0x00000002u, 0x00000001u, 0x00000000u, 0x00000003u,
+        0x000200F8u, 0x0000000Du,
+        0x0003003Eu, 0x00000007u, 0x0000000Cu,
+        0x000100FDu,
+        0x00010038u
+    };
 }
 
 } // namespace loko2k

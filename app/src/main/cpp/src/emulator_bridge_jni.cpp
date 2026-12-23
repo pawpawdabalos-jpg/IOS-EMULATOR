@@ -638,6 +638,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " | VkDevice=" + (vk.logicalDeviceCreated ? "OK" : "FAIL") +
                    " | CmdPool=" + (vk.commandPoolCreated ? "OK" : "FAIL") +
                    (vk.error.empty() ? "" : " (" + vk.error + ")") + "\n";
+            out += "Vulkan Swapchain/SPIR-V: surface=" + std::string(vk.hasSurfaceExt ? "YES" : "NO") +
+                   " | androidSurf=" + (vk.hasAndroidSurfaceExt ? "YES" : "NO") +
+                   " | swapchainExt=" + (vk.hasSwapchainExt ? "YES" : "NO") +
+                   " | devSwap=" + (vk.swapchainDeviceEnabled ? "ON" : "OFF") +
+                   " | SPIRV_VS=" + (vk.spirvVertexModuleOk ? "OK" : "FAIL") +
+                   " | SPIRV_FS=" + (vk.spirvFragmentModuleOk ? "OK" : "FAIL") + "\n";
             out += "Vulkan Limits: maxTex=" + std::to_string(vk.maxImageDimension2D) +
                    " | colorAtt=" + std::to_string(vk.maxColorAttachments) +
                    " | vtxAttr=" + std::to_string(vk.maxVertexInputAttributes) +
@@ -647,9 +653,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         } else {
             out += "Vulkan GPU: physical device probe failed.\n";
         }
-        const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 6);
+        const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 8);
         if (libs.empty()) {
-            out += "Metal Libraries (.metallib): none found within bundle depth<=5 (" + gRuntime.appBundlePath() + ")\n";
+            out += "Metal Libraries (.metallib): none found within bundle depth<=7 or game parent dir (" + gRuntime.appBundlePath() + ")\n";
         } else {
             out += "Metal Libraries (.metallib): " + std::to_string(libs.size()) + " found\n";
             for (const auto& lib : libs) {

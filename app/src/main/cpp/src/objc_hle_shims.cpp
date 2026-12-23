@@ -387,6 +387,57 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
         ctx.cpu.completeDataBindLoad(destReg, p);
         return true;
     }
+    if (symName == "_kCMTimeZero" || symName == "_CMTimeZero" || symName == "_kCMTimeInvalid") {
+        const uint64_t p = allocGuestHeap(ctx, 24ULL, true);
+        if (p != 0 && p + 24 <= ctx.cpu.memorySize()) {
+            const int32_t timescale = (symName == "_kCMTimeInvalid") ? 0 : 1;
+            const uint32_t flags = (symName == "_kCMTimeInvalid") ? 0u : 1u; // kCMTimeFlags_Valid
+            std::memcpy(ctx.cpu.memoryBase() + p + 8, &timescale, 4);
+            std::memcpy(ctx.cpu.memoryBase() + p + 12, &flags, 4);
+        }
+        ctx.cpu.completeDataBindLoad(destReg, p);
+        return true;
+    }
+    const char* extraStrConst = nullptr;
+    if (symName == "_kCGColorSpaceSRGB") extraStrConst = "kCGColorSpaceSRGB";
+    else if (symName == "_kCGColorSpaceGenericRGB") extraStrConst = "kCGColorSpaceGenericRGB";
+    else if (symName == "_kCGColorSpaceDisplayP3") extraStrConst = "kCGColorSpaceDisplayP3";
+    else if (symName == "_kCFBundleIdentifierKey") extraStrConst = "CFBundleIdentifier";
+    else if (symName == "_kCFBundleVersionKey") extraStrConst = "CFBundleVersion";
+    else if (symName == "_kCFBundleShortVersionStringKey") extraStrConst = "CFBundleShortVersionString";
+    else if (symName == "_kCFBundleNameKey") extraStrConst = "CFBundleName";
+    else if (symName == "_kCFBundleExecutableKey") extraStrConst = "CFBundleExecutable";
+    else if (symName == "_kSecClass") extraStrConst = "class";
+    else if (symName == "_kSecClassGenericPassword") extraStrConst = "genp";
+    else if (symName == "_kSecAttrAccount") extraStrConst = "acct";
+    else if (symName == "_kSecAttrService") extraStrConst = "svce";
+    else if (symName == "_kSecValueData") extraStrConst = "v_Data";
+    else if (symName == "_kSecReturnData") extraStrConst = "r_Data";
+    else if (symName == "_kSecMatchLimit") extraStrConst = "m_Limit";
+    else if (symName == "_kSecMatchLimitOne") extraStrConst = "m_LimitOne";
+    else if (symName == "_kCFStreamPropertyShouldCloseNativeSocket") extraStrConst = "kCFStreamPropertyShouldCloseNativeSocket";
+    else if (symName == "_AVAudioSessionModeDefault") extraStrConst = "AVAudioSessionModeDefault";
+    else if (symName == "_AVAudioSessionModeGameChat") extraStrConst = "AVAudioSessionModeGameChat";
+    else if (symName == "_AVAudioSessionModeVideoRecording") extraStrConst = "AVAudioSessionModeVideoRecording";
+    else if (symName == "_AVAudioSessionPortHeadphones") extraStrConst = "Headphones";
+    else if (symName == "_AVAudioSessionPortBuiltInSpeaker") extraStrConst = "Speaker";
+    else if (symName == "_NSHTTPCookieName") extraStrConst = "Name";
+    else if (symName == "_NSOSStatusErrorDomain") extraStrConst = "NSOSStatusErrorDomain";
+    else if (symName == "_NSPOSIXErrorDomain") extraStrConst = "NSPOSIXErrorDomain";
+    else if (symName == "_NSURLErrorDomain") extraStrConst = "NSURLErrorDomain";
+    else if (symName == "_UIApplicationLaunchOptionsURLKey") extraStrConst = "UIApplicationLaunchOptionsURLKey";
+    else if (symName == "_UIApplicationLaunchOptionsSourceApplicationKey") extraStrConst = "UIApplicationLaunchOptionsSourceApplicationKey";
+    else if (symName == "_UIWindowDidBecomeKeyNotification") extraStrConst = "UIWindowDidBecomeKeyNotification";
+    else if (symName == "_UIWindowDidResignKeyNotification") extraStrConst = "UIWindowDidResignKeyNotification";
+    else if (symName == "_UIAccessibilityVoiceOverStatusDidChangeNotification") extraStrConst = "UIAccessibilityVoiceOverStatusDidChangeNotification";
+    else if (symName == "_UIAccessibilityReduceMotionStatusDidChangeNotification") extraStrConst = "UIAccessibilityReduceMotionStatusDidChangeNotification";
+    else if (symName == "_NSSystemTimeZoneDidChangeNotification") extraStrConst = "NSSystemTimeZoneDidChangeNotification";
+    else if (symName == "_NSCurrentLocaleDidChangeNotification") extraStrConst = "NSCurrentLocaleDidChangeNotification";
+    if (extraStrConst != nullptr) {
+        const uint64_t h = ctx.runtime.createStringObject(extraStrConst);
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
     return false;
 }
 
@@ -2099,6 +2150,464 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_CFHash") {
         ctx.cpu.resumeFromShim(st.x[0] ^ (st.x[0] >> 16));
+        return true;
+    }
+
+    // === Extended pthread Mutex/RWLock/Cond/Attr/Cancel/OS Lock Shims ===
+    if (symName == "_pthread_mutexattr_setprotocol" || symName == "_pthread_mutexattr_getprotocol" ||
+        symName == "_pthread_mutexattr_setprioceiling" || symName == "_pthread_mutexattr_getprioceiling" ||
+        symName == "_pthread_mutexattr_gettype" || symName == "_pthread_mutexattr_getpshared" ||
+        symName == "_pthread_mutexattr_setpolicy_np" || symName == "_pthread_rwlockattr_init" ||
+        symName == "_pthread_rwlockattr_destroy" || symName == "_pthread_rwlockattr_setpshared" ||
+        symName == "_pthread_condattr_setpshared" || symName == "_pthread_condattr_setclock" ||
+        symName == "_pthread_setcancelstate" || symName == "_pthread_setcanceltype" ||
+        symName == "_pthread_testcancel" || symName == "_pthread_cancel" ||
+        symName == "_pthread_exit" || symName == "_pthread_attr_getdetachstate" ||
+        symName == "_pthread_attr_getschedparam" || symName == "_pthread_attr_getschedpolicy" ||
+        symName == "_pthread_attr_setinheritsched" || symName == "_pthread_attr_getinheritsched" ||
+        symName == "_pthread_attr_setscope" || symName == "_pthread_attr_getscope" ||
+        symName == "_pthread_attr_setguardsize" || symName == "_pthread_attr_getguardsize" ||
+        symName == "_pthread_cpu_number_np" || symName == "_pthread_atfork" ||
+        symName == "_pthread_override_qos_class_end_np" ||
+        symName == "_os_unfair_lock_assert_owner" || symName == "_os_unfair_lock_assert_not_owner" ||
+        symName == "_os_unfair_recursive_lock_lock_with_options" ||
+        symName == "_os_unfair_recursive_lock_unlock" || symName == "_os_activity_initiate") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_pthread_threadid_np") {
+        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+            const uint64_t tid = 0x102ULL;
+            std::memcpy(mem + st.x[1], &tid, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_pthread_override_qos_class_start_np") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("LOKO2K_QosOverride"));
+        return true;
+    }
+    if (symName == "_os_signpost_enabled") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    // === AudioToolbox Clean-Room Stubs (no-op / safe status for boot progression) ===
+    if (symName == "_AudioComponentFindNext") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("AudioComponent"));
+        return true;
+    }
+    if (symName == "_AudioComponentInstanceNew") {
+        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+            const uint64_t inst = ctx.runtime.createObjectInstance("AudioComponentInstance", 0);
+            std::memcpy(mem + st.x[1], &inst, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_AudioComponentInstanceDispose" || symName == "_AudioComponentGetDescription" ||
+        symName == "_AudioComponentCopyName" || symName == "_AudioFileClose" ||
+        symName == "_AudioFileGetProperty" || symName == "_AudioFileGetPropertyInfo" ||
+        symName == "_AudioFileReadBytes" || symName == "_AudioFileReadPacketData" ||
+        symName == "_AudioOutputUnitStart" || symName == "_AudioOutputUnitStop" ||
+        symName == "_AudioUnitInitialize" || symName == "_AudioUnitUninitialize" ||
+        symName == "_AudioUnitSetProperty" || symName == "_AudioUnitGetProperty" ||
+        symName == "_AudioUnitGetPropertyInfo" || symName == "_AudioUnitRender" ||
+        symName == "_AudioUnitReset" || symName == "_AudioQueueDispose" ||
+        symName == "_AudioQueueStart" || symName == "_AudioQueueStop" ||
+        symName == "_AudioQueuePause" || symName == "_AudioQueueReset" ||
+        symName == "_AudioQueueFlush" || symName == "_AudioQueueFreeBuffer" ||
+        symName == "_AudioQueueEnqueueBuffer" || symName == "_AudioQueueSetParameter" ||
+        symName == "_AudioQueueGetParameter" || symName == "_AudioQueueGetCurrentTime" ||
+        symName == "_AudioQueueDisposeTimeline" || symName == "_AudioQueueAddPropertyListener" ||
+        symName == "_AudioQueueSetProperty" || symName == "_AudioQueueGetProperty" ||
+        symName == "_AudioServicesPlaySystemSound" || symName == "_AudioServicesPlayAlertSound" ||
+        symName == "_AudioServicesCreateSystemSoundID" || symName == "_AudioServicesDisposeSystemSoundID" ||
+        symName == "_AudioSessionInitialize" || symName == "_AudioSessionSetActive" ||
+        symName == "_AudioSessionSetProperty" || symName == "_AudioSessionGetProperty" ||
+        symName == "_AudioConverterDispose" || symName == "_AudioConverterFillComplexBuffer" ||
+        symName == "_AudioConverterGetProperty" || symName == "_AudioConverterSetProperty") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_AudioFileOpenURL" || symName == "_AudioFileOpenWithCallbacks") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(-43))); // fnfErr
+        return true;
+    }
+    if (symName == "_AudioQueueNewOutput") {
+        if (st.x[5] != 0 && st.x[5] + 8 <= memSize) {
+            const uint64_t q = ctx.runtime.createObjectInstance("AudioQueue", 0);
+            std::memcpy(mem + st.x[5], &q, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_AudioQueueCreateTimeline") {
+        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+            const uint64_t tl = ctx.runtime.createObjectInstance("AudioQueueTimeline", 0);
+            std::memcpy(mem + st.x[1], &tl, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_AudioQueueAllocateBuffer") {
+        const uint64_t cap = std::min<uint64_t>(st.x[1], 65536ULL);
+        const uint64_t hdr = allocGuestHeap(ctx, 48ULL, true);
+        const uint64_t audioData = allocGuestHeap(ctx, cap == 0 ? 1024ULL : cap, true);
+        if (hdr != 0 && hdr + 48 <= memSize) {
+            const uint32_t cap32 = static_cast<uint32_t>(cap);
+            std::memcpy(mem + hdr + 0, &cap32, 4);     // mAudioDataBytesCapacity
+            std::memcpy(mem + hdr + 8, &audioData, 8); // mAudioData
+        }
+        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+            std::memcpy(mem + st.x[2], &hdr, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_AudioConverterNew") {
+        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+            const uint64_t c = ctx.runtime.createObjectInstance("AudioConverter", 0);
+            std::memcpy(mem + st.x[2], &c, 8);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    // === CoreGraphics / CoreVideo / CoreMedia / CoreText / ImageIO / QuartzCore ===
+    if (symName == "_CGRectGetWidth") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(2));
+        return true;
+    }
+    if (symName == "_CGRectGetHeight") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(3));
+        return true;
+    }
+    if (symName == "_CGRectGetMinX") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(0));
+        return true;
+    }
+    if (symName == "_CGRectGetMinY") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(1));
+        return true;
+    }
+    if (symName == "_CGRectGetMaxX") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(0) + ctx.cpu.getDoubleReg(2));
+        return true;
+    }
+    if (symName == "_CGRectGetMaxY") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(1) + ctx.cpu.getDoubleReg(3));
+        return true;
+    }
+    if (symName == "_CGRectGetMidX") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(0) + ctx.cpu.getDoubleReg(2) * 0.5);
+        return true;
+    }
+    if (symName == "_CGRectGetMidY") {
+        setDoubleRet(ctx, ctx.cpu.getDoubleReg(1) + ctx.cpu.getDoubleReg(3) * 0.5);
+        return true;
+    }
+    if (symName == "_CGRectIsEmpty" || symName == "_CGRectIsNull") {
+        const double w = ctx.cpu.getDoubleReg(2);
+        const double h = ctx.cpu.getDoubleReg(3);
+        ctx.cpu.resumeFromShim((w <= 0.0 || h <= 0.0) ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CGRectEqualToRect") {
+        const bool eq = (ctx.cpu.getDoubleReg(0) == ctx.cpu.getDoubleReg(4)) &&
+                        (ctx.cpu.getDoubleReg(1) == ctx.cpu.getDoubleReg(5)) &&
+                        (ctx.cpu.getDoubleReg(2) == ctx.cpu.getDoubleReg(6)) &&
+                        (ctx.cpu.getDoubleReg(3) == ctx.cpu.getDoubleReg(7));
+        ctx.cpu.resumeFromShim(eq ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CGSizeEqualToSize" || symName == "_CGPointEqualToPoint") {
+        const bool eq = (ctx.cpu.getDoubleReg(0) == ctx.cpu.getDoubleReg(2)) &&
+                        (ctx.cpu.getDoubleReg(1) == ctx.cpu.getDoubleReg(3));
+        ctx.cpu.resumeFromShim(eq ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CGAffineTransformIsIdentity") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_CGColorSpaceCreateWithName") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("CGColorSpaceRGB"));
+        return true;
+    }
+    if (symName == "_CGColorSpaceGetModel") {
+        ctx.cpu.resumeFromShim(1ULL); // kCGColorSpaceModelRGB
+        return true;
+    }
+    if (symName == "_CGColorSpaceGetNumberOfComponents") {
+        ctx.cpu.resumeFromShim(3ULL);
+        return true;
+    }
+    if (symName == "_CGColorCreate" || symName == "_CGColorCreateCopy" || symName == "_CGColorRetain") {
+        ctx.cpu.resumeFromShim(symName == "_CGColorRetain" ? st.x[0] : ctx.runtime.createObjectInstance("CGColor", 0));
+        return true;
+    }
+    if (symName == "_CGColorGetNumberOfComponents") {
+        ctx.cpu.resumeFromShim(4ULL);
+        return true;
+    }
+    if (symName == "_CGColorGetColorSpace") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("CGColorSpaceRGB"));
+        return true;
+    }
+    if (symName == "_CGColorGetComponents") {
+        const uint64_t comps = allocGuestHeap(ctx, 32ULL, true);
+        if (comps != 0 && comps + 32 <= memSize) {
+            const double one = 1.0;
+            std::memcpy(mem + comps + 24, &one, 8);
+        }
+        ctx.cpu.resumeFromShim(comps);
+        return true;
+    }
+    if (symName == "_CGBitmapContextCreate") {
+        const uint64_t c = ctx.runtime.createObjectInstance("CGContext", 0);
+        ctx.runtime.setObjProp(c, "data", st.x[0]);
+        ctx.runtime.setObjProp(c, "width", st.x[1]);
+        ctx.runtime.setObjProp(c, "height", st.x[2]);
+        ctx.runtime.setObjProp(c, "bpr", st.x[4]);
+        ctx.cpu.resumeFromShim(c);
+        return true;
+    }
+    if (symName == "_CGBitmapContextCreateImage") {
+        const uint64_t img = ctx.runtime.createObjectInstance("CGImage", 0);
+        uint64_t w = 0, h = 0, bpr = 0;
+        ctx.runtime.getObjProp(st.x[0], "width", w);
+        ctx.runtime.getObjProp(st.x[0], "height", h);
+        ctx.runtime.getObjProp(st.x[0], "bpr", bpr);
+        ctx.runtime.setObjProp(img, "width", w);
+        ctx.runtime.setObjProp(img, "height", h);
+        ctx.runtime.setObjProp(img, "bpr", bpr);
+        ctx.cpu.resumeFromShim(img);
+        return true;
+    }
+    if (symName == "_CGBitmapContextGetData") {
+        uint64_t d = 0;
+        ctx.runtime.getObjProp(st.x[0], "data", d);
+        ctx.cpu.resumeFromShim(d);
+        return true;
+    }
+    if (symName == "_CGBitmapContextGetWidth" || symName == "_CGImageGetWidth" ||
+        symName == "_CVPixelBufferGetWidth") {
+        uint64_t w = 0;
+        ctx.runtime.getObjProp(st.x[0], "width", w);
+        ctx.cpu.resumeFromShim(w);
+        return true;
+    }
+    if (symName == "_CGBitmapContextGetHeight" || symName == "_CGImageGetHeight" ||
+        symName == "_CVPixelBufferGetHeight") {
+        uint64_t h = 0;
+        ctx.runtime.getObjProp(st.x[0], "height", h);
+        ctx.cpu.resumeFromShim(h);
+        return true;
+    }
+    if (symName == "_CGBitmapContextGetBytesPerRow" || symName == "_CGImageGetBytesPerRow" ||
+        symName == "_CVPixelBufferGetBytesPerRow") {
+        uint64_t bpr = 0;
+        ctx.runtime.getObjProp(st.x[0], "bpr", bpr);
+        ctx.cpu.resumeFromShim(bpr);
+        return true;
+    }
+    if (symName == "_CGImageGetBitsPerPixel") { ctx.cpu.resumeFromShim(32ULL); return true; }
+    if (symName == "_CGImageGetBitsPerComponent") { ctx.cpu.resumeFromShim(8ULL); return true; }
+    if (symName == "_CGImageGetAlphaInfo") { ctx.cpu.resumeFromShim(1ULL); return true; }
+    if (symName == "_CGImageGetColorSpace") { ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("CGColorSpaceRGB")); return true; }
+    if (symName == "_CGImageGetDataProvider") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("CGDataProvider", 0)); return true; }
+    if (symName == "_CGDataProviderCopyData") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSData", 0)); return true; }
+    if (symName == "_CGDataProviderCreateWithData" || symName == "_CGDataProviderCreateWithCFData") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("CGDataProvider", 0));
+        return true;
+    }
+    if (symName == "_CGImageRetain" || symName == "_CGContextRetain") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_CGColorRelease" || symName == "_CGContextSaveGState" ||
+        symName == "_CGContextRestoreGState" || symName == "_CGContextRelease" ||
+        symName == "_CGContextClearRect" || symName == "_CGContextFillRect" ||
+        symName == "_CGContextSetFillColorWithColor" || symName == "_CGContextSetRGBFillColor" ||
+        symName == "_CGContextScaleCTM" || symName == "_CGContextTranslateCTM" ||
+        symName == "_CGContextConcatCTM" || symName == "_CGContextDrawImage" ||
+        symName == "_CGImageRelease" || symName == "_CGDataProviderRelease" ||
+        symName == "_CVDisplayLinkRelease" || symName == "_CVBufferRelease" ||
+        symName == "_CVPixelBufferLockBaseAddress" || symName == "_CVPixelBufferUnlockBaseAddress") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CVPixelBufferGetBaseAddress" || symName == "_CGImageSourceCreateWithData" ||
+        symName == "_CGImageSourceCreateImageAtIndex") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CGImageSourceGetCount") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CMClockGetHostTimeClock") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("CMClockHost"));
+        return true;
+    }
+    if (symName == "_CMTimeGetSeconds") {
+        setDoubleRet(ctx, 0.0);
+        return true;
+    }
+    if (symName == "_CMTimeCompare") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CTFontCreateWithName") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("UIFont", 0));
+        return true;
+    }
+    if (symName == "_CTFontGetSize") {
+        setDoubleRet(ctx, 14.0);
+        return true;
+    }
+
+    // === Security / SystemConfiguration / CFNetwork / libz ===
+    if (symName == "_SecRandomCopyBytes") {
+        const size_t cnt = static_cast<size_t>(st.x[1]);
+        const uint64_t dst = st.x[2];
+        if (dst != 0 && cnt <= 4096 && dst + cnt <= memSize) {
+            static uint32_t s = 0x5A3C91E7u;
+            for (size_t i = 0; i < cnt; ++i) {
+                s = s * 1664525u + 1013904223u;
+                mem[dst + i] = static_cast<uint8_t>(s >> 24);
+            }
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_SecItemCopyMatching") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(-25300))); // errSecItemNotFound
+        return true;
+    }
+    if (symName == "_SecItemAdd" || symName == "_SecItemUpdate" || symName == "_SecItemDelete") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_SecTrustEvaluate") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(-9807))); // errSecAuthFailed honest
+        return true;
+    }
+    if (symName == "_SecTrustEvaluateWithError" || symName == "_CFNetworkCopySystemProxySettings") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_SCNetworkReachabilityCreateWithName" ||
+        symName == "_SCNetworkReachabilityCreateWithAddress") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("SCNetworkReachability", 0));
+        return true;
+    }
+    if (symName == "_SCNetworkReachabilityGetFlags") {
+        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+            const uint32_t reachable = 0u; // honest offline flag in HLE sandbox
+            std::memcpy(mem + st.x[1], &reachable, 4);
+        }
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_SCNetworkReachabilitySetCallback" ||
+        symName == "_SCNetworkReachabilityScheduleWithRunLoop" ||
+        symName == "_SCNetworkReachabilityUnscheduleFromRunLoop") {
+        ctx.cpu.resumeFromShim(1ULL);
+        return true;
+    }
+    if (symName == "_zlibVersion") {
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, "1.2.12"));
+        return true;
+    }
+
+    // === Standard C String/Error/Char/WideChar/Locale/BSD Socket Shims ===
+    if (symName == "_strerror") {
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, "ok"));
+        return true;
+    }
+    if (symName == "_strerror_r") {
+        const uint64_t buf = st.x[1];
+        const size_t sz = static_cast<size_t>(st.x[2]);
+        if (buf != 0 && sz >= 3 && buf + sz <= memSize) {
+            std::memcpy(mem + buf, "ok", 3);
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_perror") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_snprintf" || symName == "_vsnprintf" || symName == "_sprintf" ||
+        symName == "_vsprintf") {
+        const uint64_t dst = st.x[0];
+        if (dst != 0 && dst < memSize) mem[dst] = 0;
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_sscanf" || symName == "_vsscanf" || symName == "_swprintf") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_toupper") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(std::toupper(static_cast<unsigned char>(st.x[0]))));
+        return true;
+    }
+    if (symName == "_tolower") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(std::tolower(static_cast<unsigned char>(st.x[0]))));
+        return true;
+    }
+    if (symName == "_isalnum") { ctx.cpu.resumeFromShim(std::isalnum(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isalpha") { ctx.cpu.resumeFromShim(std::isalpha(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isdigit") { ctx.cpu.resumeFromShim(std::isdigit(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isspace") { ctx.cpu.resumeFromShim(std::isspace(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isxdigit") { ctx.cpu.resumeFromShim(std::isxdigit(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isprint") { ctx.cpu.resumeFromShim(std::isprint(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_ispunct") { ctx.cpu.resumeFromShim(std::ispunct(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_islower") { ctx.cpu.resumeFromShim(std::islower(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_isupper") { ctx.cpu.resumeFromShim(std::isupper(static_cast<unsigned char>(st.x[0])) ? 1ULL : 0ULL); return true; }
+    if (symName == "_wcslen" || symName == "_wcsnlen" || symName == "_wcscmp" ||
+        symName == "_wcsncmp" || symName == "_mbrtowc" || symName == "_wcrtomb" ||
+        symName == "_iswspace" || symName == "_iswdigit" || symName == "_iswalpha") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_towlower" || symName == "_towupper" || symName == "_wcscpy") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_localeconv" || symName == "_nl_langinfo") {
+        ctx.cpu.resumeFromShim(symName == "_nl_langinfo" ? allocGuestCStr(ctx, "UTF-8") : allocGuestHeap(ctx, 128ULL, true));
+        return true;
+    }
+    if (symName == "_socket" || symName == "_connect" || symName == "_bind" ||
+        symName == "_listen" || symName == "_accept" || symName == "_send" ||
+        symName == "_sendto" || symName == "_recv" || symName == "_recvfrom" ||
+        symName == "_setsockopt" || symName == "_getsockopt" || symName == "_getsockname" ||
+        symName == "_getpeername" || symName == "_shutdown" || symName == "_poll" ||
+        symName == "_select" || symName == "_getaddrinfo" || symName == "_getifaddrs" ||
+        symName == "_res_9_query") {
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1)); // offline sandbox
+        return true;
+    }
+    if (symName == "_freeaddrinfo" || symName == "_freeifaddrs" || symName == "_res_9_init" ||
+        symName == "_if_nametoindex") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_gai_strerror") {
+        ctx.cpu.resumeFromShim(allocGuestCStr(ctx, "offline"));
+        return true;
+    }
+    if (symName == "_inet_pton" || symName == "_inet_ntop" || symName == "_if_indextoname" ||
+        symName == "_gethostbyname") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_inet_addr") {
+        ctx.cpu.resumeFromShim(0xFFFFFFFFULL);
         return true;
     }
 

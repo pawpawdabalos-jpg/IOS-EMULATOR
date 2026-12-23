@@ -245,6 +245,13 @@ struct VulkanDeviceInfo {
     uint32_t maxColorAttachments = 0;
     uint32_t graphicsQueueFamilyIndex = 0;
     bool hasGraphicsQueue = false;
+    bool hasSurfaceExt = false;
+    bool hasAndroidSurfaceExt = false;
+    bool hasSwapchainExt = false;
+    bool swapchainDeviceEnabled = false;
+    bool spirvVertexModuleOk = false;
+    bool spirvFragmentModuleOk = false;
+    uint32_t maxSampledImages = 0;
     bool samplerAnisotropy = false;
     bool astcLdr = false;
     bool logicOp = false;
@@ -272,6 +279,8 @@ struct MetalLibrarySummary {
 
 MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath);
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles = 8);
+std::vector<uint32_t> buildSpirvPassThroughVertexModule();
+std::vector<uint32_t> buildSpirvSolidColorFragmentModule();
 
 class MetalVulkanBackend {
 public:
