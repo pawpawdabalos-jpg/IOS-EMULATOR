@@ -304,18 +304,77 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
-    // MOVI Dd / Vd.2D, #imm (byte-mask splat, commonly #0 for struct zeroing)
-    if ((insn & 0xBFF8FC00u) == 0x2F00E400u) {
+    // SIMD modified immediate: MOVI / MVNI / ORR / BIC / FMOV (8B/16B/4H/8H/2S/4S/2D; fixes 0x4F00E400)
+    if ((insn & 0x9FF80C00u) == 0x0F000400u) {
         const bool isQ = (insn & 0x40000000u) != 0;
+        const bool op = (insn & 0x20000000u) != 0;
+        const uint32_t cmode = (insn >> 12) & 0xFu;
         const uint32_t imm8 = (((insn >> 16) & 0x7u) << 5) | ((insn >> 5) & 0x1Fu);
-        uint64_t val = 0;
-        for (int b = 0; b < 8; ++b) {
-            if ((imm8 >> b) & 1u) val |= (0xFFULL << (b * 8));
-        }
         const uint32_t rd = insn & 0x1Fu;
-        state_.v[rd].lo = val;
-        state_.v[rd].hi = isQ ? val : 0;
-        tr << "MOVI " << (isQ ? "V" : "D") << rd << (isQ ? ".2D" : "") << ", #0x" << std::hex << val;
+        auto splat32 = [](uint32_t v) -> uint64_t {
+            return static_cast<uint64_t>(v) | (static_cast<uint64_t>(v) << 32);
+        };
+        auto splat16 = [](uint16_t v) -> uint64_t {
+            const uint64_t u = v;
+            return u | (u << 16) | (u << 32) | (u << 48);
+        };
+        uint64_t val = 0;
+        bool isOrr = false;
+        bool isBic = false;
+        if (cmode == 0xEu) {
+            if (op) {
+                for (int b = 0; b < 8; ++b) {
+                    if ((imm8 >> b) & 1u) val |= (0xFFULL << (b * 8));
+                }
+            } else {
+                const uint64_t byte = imm8 & 0xFFu;
+                for (int b = 0; b < 8; ++b) val |= (byte << (b * 8));
+            }
+        } else if (cmode == 0xFu) {
+            if (!op) {
+                val = splat32(expandVfpImm32(imm8));
+            } else if (isQ) {
+                val = expandVfpImm64(imm8);
+            } else {
+                val = 0;
+            }
+        } else if ((cmode & 0x9u) == 0x0u) { // 32-bit MOVI / MVNI LSL
+            const uint32_t shift = ((cmode >> 1) & 0x3u) * 8u;
+            uint32_t w = imm8 << shift;
+            if (op) w = ~w;
+            val = splat32(w);
+        } else if ((cmode & 0x9u) == 0x1u) { // 32-bit ORR / BIC LSL
+            const uint32_t shift = ((cmode >> 1) & 0x3u) * 8u;
+            val = splat32(imm8 << shift);
+            isOrr = !op;
+            isBic = op;
+        } else if ((cmode & 0xDu) == 0x8u) { // 16-bit MOVI / MVNI LSL
+            const uint32_t shift = (cmode & 0x2u) ? 8u : 0u;
+            uint16_t h = static_cast<uint16_t>(imm8 << shift);
+            if (op) h = static_cast<uint16_t>(~h);
+            val = splat16(h);
+        } else if ((cmode & 0xDu) == 0x9u) { // 16-bit ORR / BIC LSL
+            const uint32_t shift = (cmode & 0x2u) ? 8u : 0u;
+            val = splat16(static_cast<uint16_t>(imm8 << shift));
+            isOrr = !op;
+            isBic = op;
+        } else if (cmode == 0xCu || cmode == 0xDu) { // 32-bit MSL #8 / #16
+            uint32_t w = (cmode == 0xCu) ? ((imm8 << 8) | 0xFFu) : ((imm8 << 16) | 0xFFFFu);
+            if (op) w = ~w;
+            val = splat32(w);
+        }
+        if (isOrr) {
+            state_.v[rd].lo |= val;
+            state_.v[rd].hi = isQ ? (state_.v[rd].hi | val) : 0;
+        } else if (isBic) {
+            state_.v[rd].lo &= ~val;
+            state_.v[rd].hi = isQ ? (state_.v[rd].hi & ~val) : 0;
+        } else {
+            state_.v[rd].lo = val;
+            state_.v[rd].hi = isQ ? val : 0;
+        }
+        tr << (isOrr ? "ORR" : (isBic ? "BIC" : (cmode == 0xFu ? "FMOV" : (op && cmode != 0xEu ? "MVNI" : "MOVI"))))
+           << " V" << rd << (isQ ? ".16B" : ".8B") << ", #0x" << std::hex << val;
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -2221,6 +2280,84 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         state_.v[rd].lo = laneOp(state_.v[rn].lo, state_.v[rm].lo);
         state_.v[rd].hi = isQ ? laneOp(state_.v[rn].hi, state_.v[rm].hi) : 0;
         tr << (isSub ? "SUB" : "ADD") << "(vec sz=" << (size_t{1} << size) << ") V" << rd;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // NEON INS Vd.T[idx], Rn (insert GPR into vector lane)
+    if ((insn & 0xFFE0FC00u) == 0x4E001C00u) {
+        const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (imm5 != 0u) {
+            const uint32_t tz = static_cast<uint32_t>(__builtin_ctz(imm5));
+            if (tz <= 3u) {
+                const size_t elemBytes = size_t{1} << tz;
+                const size_t idx = static_cast<size_t>(imm5 >> (tz + 1u));
+                const size_t byteOff = idx * elemBytes;
+                if (byteOff + elemBytes <= 16u) {
+                    uint8_t laneBuf[16]{};
+                    std::memcpy(laneBuf, &state_.v[rd].lo, 8);
+                    std::memcpy(laneBuf + 8, &state_.v[rd].hi, 8);
+                    const uint64_t src = (rn < 31) ? state_.x[rn] : 0;
+                    std::memcpy(laneBuf + byteOff, &src, elemBytes);
+                    std::memcpy(&state_.v[rd].lo, laneBuf, 8);
+                    std::memcpy(&state_.v[rd].hi, laneBuf + 8, 8);
+                    tr << "INS V" << rd << "[" << idx << "], X" << rn;
+                    outTrace = tr.str();
+                    state_.pc += 4;
+                    state_.instructionsExecuted++;
+                    return EngineStatus::Ok;
+                }
+            }
+        }
+    }
+
+    // NEON UMOV Rd, Vn.T[idx] (extract vector lane to GPR)
+    if ((insn & 0xBFE0FC00u) == 0x0E003C00u) {
+        const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (imm5 != 0u) {
+            const uint32_t tz = static_cast<uint32_t>(__builtin_ctz(imm5));
+            if (tz <= 3u) {
+                const size_t elemBytes = size_t{1} << tz;
+                const size_t idx = static_cast<size_t>(imm5 >> (tz + 1u));
+                const size_t byteOff = idx * elemBytes;
+                if (byteOff + elemBytes <= 16u) {
+                    uint8_t laneBuf[16]{};
+                    std::memcpy(laneBuf, &state_.v[rn].lo, 8);
+                    std::memcpy(laneBuf + 8, &state_.v[rn].hi, 8);
+                    uint64_t out = 0;
+                    std::memcpy(&out, laneBuf + byteOff, elemBytes);
+                    if (rd < 31) state_.x[rd] = out;
+                    tr << "UMOV X" << rd << ", V" << rn << "[" << idx << "]";
+                    outTrace = tr.str();
+                    state_.pc += 4;
+                    state_.instructionsExecuted++;
+                    return EngineStatus::Ok;
+                }
+            }
+        }
+    }
+
+    // NEON BSL / BIT / BIF (8B / 16B)
+    if ((insn & 0xBF20FC00u) == 0x2E201C00u && ((insn >> 22) & 0x3u) != 0u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const uint32_t sel = (insn >> 22) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        auto mix = [sel](uint64_t d, uint64_t n, uint64_t m) -> uint64_t {
+            if (sel == 1u) return (n & d) | (m & ~d);      // BSL
+            if (sel == 2u) return d ^ ((d ^ n) & m);       // BIT
+            return d ^ ((d ^ n) & ~m);                     // BIF
+        };
+        state_.v[rd].lo = mix(state_.v[rd].lo, state_.v[rn].lo, state_.v[rm].lo);
+        state_.v[rd].hi = isQ ? mix(state_.v[rd].hi, state_.v[rn].hi, state_.v[rm].hi) : 0;
+        tr << (sel == 1u ? "BSL" : (sel == 2u ? "BIT" : "BIF")) << " V" << rd;
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
