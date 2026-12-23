@@ -184,7 +184,7 @@ class SystemDiagnostics(
                     else -> CheckStatus.PASS
                 },
                 summary = when {
-                    !execFile.exists() -> "Executable '${game.executableName}' missing"
+                    !execFile.exists() -> "Executable '${game.executableName}' missing (${StorageLayout.formatBytes(game.totalSizeBytes)} on disk — re-import full IPA)"
                     !game.isValidMachO -> "Invalid Mach-O header (${game.machOFormat})"
                     !game.hasArm64 -> "No ARM64 slice (${game.architectures})"
                     game.isFairPlayEncrypted -> "ARM64 valid, FairPlay encrypted (cryptid=${game.cryptId})"

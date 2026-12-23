@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Single source of truth connecting Room persistence, genuine IPA/data installers,
@@ -313,29 +314,55 @@ class EmulatorRepository(
             game.id
         )
 
+        var effectiveGame = game
+        val execFileOnDisk = File(game.appBundlePath, game.executableName)
+        if (!game.isValidMachO && execFileOnDisk.exists() && execFileOnDisk.length() > 0L) {
+            val reAudit = com.example.core.parser.MachOParser.inspectExecutable(execFileOnDisk)
+            if (reAudit.isValidMachO) {
+                effectiveGame = game.copy(
+                    isValidMachO = true,
+                    hasArm64 = reAudit.hasArm64,
+                    isFairPlayEncrypted = reAudit.isFairPlayEncrypted,
+                    cryptId = reAudit.cryptId,
+                    machOFormat = reAudit.fileFormatLabel,
+                    architectures = reAudit.architectures.joinToString(", "),
+                    linkedDylibsJoined = reAudit.linkedDylibs.joinToString("\n"),
+                    executableSha256 = reAudit.sha256,
+                    totalSizeBytes = storageLayout.dirSize(File(game.rootPath))
+                )
+                db.installedGameDao().update(effectiveGame)
+            }
+        }
+
         val outcome = when {
-            !game.isValidMachO -> NativeLaunchOutcome(
+            !effectiveGame.isValidMachO -> NativeLaunchOutcome(
                 executed = false,
                 exitCode = -10,
                 statusLabel = "Invalid Mach-O Binary",
-                report = "Executable '${game.executableName}' failed Mach-O 64-bit header validation (${game.machOFormat})."
+                report = if (!execFileOnDisk.exists()) {
+                    "Executable '${effectiveGame.executableName}' is missing inside ${effectiveGame.appBundlePath} " +
+                        "(bundle on disk is only ${StorageLayout.formatBytes(effectiveGame.totalSizeBytes)}). " +
+                        "Please re-import the full IPA and wait until installation reaches 100%."
+                } else {
+                    "Executable '${effectiveGame.executableName}' failed Mach-O 64-bit header validation (${effectiveGame.machOFormat})."
+                }
             )
-            !game.hasArm64 -> NativeLaunchOutcome(
+            !effectiveGame.hasArm64 -> NativeLaunchOutcome(
                 executed = false,
                 exitCode = -11,
                 statusLabel = "Architecture Unsupported",
-                report = "Found architectures [${game.architectures}]. ARM64 slice is required for LOKO2K execution."
+                report = "Found architectures [${effectiveGame.architectures}]. ARM64 slice is required for LOKO2K execution."
             )
-            game.isFairPlayEncrypted -> NativeLaunchOutcome(
+            effectiveGame.isFairPlayEncrypted -> NativeLaunchOutcome(
                 executed = false,
                 exitCode = -12,
                 statusLabel = "Blocked: FairPlay DRM",
-                report = "Mach-O load command LC_ENCRYPTION_INFO_64 reports cryptid=${game.cryptId}. Encrypted App Store/Arcade binaries cannot be executed by an emulator without decryption."
+                report = "Mach-O load command LC_ENCRYPTION_INFO_64 reports cryptid=${effectiveGame.cryptId}. Encrypted App Store/Arcade binaries cannot be executed by an emulator without decryption."
             )
             else -> EmulatorBridge.attemptNativeLaunch(
-                appBundlePath = game.appBundlePath,
-                executableName = game.executableName,
-                gameRootPath = game.rootPath,
+                appBundlePath = effectiveGame.appBundlePath,
+                executableName = effectiveGame.executableName,
+                gameRootPath = effectiveGame.rootPath,
                 cpuThreads = cfg.cpuThreadCount,
                 memoryMb = cfg.memoryAllocationMb,
                 resolutionScale = cfg.resolutionScale,

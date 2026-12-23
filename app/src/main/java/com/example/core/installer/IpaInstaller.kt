@@ -286,8 +286,9 @@ class IpaInstaller(
             )
             val gameRoot = storageLayout.ensureGameDirectories(folderSlug)
             val targetAppDir = File(gameRoot, "app/${appBundleDir.name}")
-            if (targetAppDir.exists()) targetAppDir.deleteRecursively()
-            targetAppDir.mkdirs()
+            val stagingAppDir = File(gameRoot, "app/.staging_${appBundleDir.name}")
+            if (stagingAppDir.exists()) stagingAppDir.deleteRecursively()
+            stagingAppDir.mkdirs()
 
             val bundleFiles = appBundleDir.walkTopDown().filter { it.isFile }.toList()
             val bundleTotalBytes = bundleFiles.sumOf { it.length() }.coerceAtLeast(1L)
@@ -298,7 +299,7 @@ class IpaInstaller(
 
             bundleFiles.forEach { src ->
                 val rel = src.relativeTo(appBundleDir).path
-                val dst = File(targetAppDir, rel)
+                val dst = File(stagingAppDir, rel)
                 dst.parentFile?.mkdirs()
                 src.inputStream().use { ins ->
                     FileOutputStream(dst).use { out ->
@@ -328,12 +329,64 @@ class IpaInstaller(
                 bundleCopiedCount++
             }
 
+            fun findExecutableIn(dir: File): File {
+                val exact = File(dir, executableName)
+                if (exact.exists() && exact.length() > 0L) return exact
+                val trimmed = executableName.trim()
+                val topFiles = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                val match = topFiles.firstOrNull {
+                    it.name.equals(trimmed, ignoreCase = true) ||
+                        it.name.equals(dir.nameWithoutExtension, ignoreCase = true)
+                }
+                return match ?: exact
+            }
+
+            val stagedExecFile = findExecutableIn(stagingAppDir)
+            val stagedMachO = MachOParser.inspectExecutable(stagedExecFile)
+            val existingValidExec = if (targetAppDir.exists()) {
+                val ex = findExecutableIn(targetAppDir)
+                ex.exists() && MachOParser.inspectExecutable(ex).isValidMachO
+            } else {
+                false
+            }
+            if (!stagedMachO.isValidMachO && existingValidExec) {
+                stagingAppDir.deleteRecursively()
+                steps.add(
+                    InstallStepResult(
+                        5,
+                        "Preserve Existing Install",
+                        CheckStatus.FAIL,
+                        "New import was incomplete (${StorageLayout.formatBytes(bundleCopiedBytes)}, $bundleCopiedCount files) and missing valid '$executableName'. Kept previous working install."
+                    )
+                )
+                return@withContext failReport(
+                    fileName,
+                    steps,
+                    "Incomplete IPA import (${StorageLayout.formatBytes(bundleCopiedBytes)}). Previous working bundle was preserved."
+                )
+            }
+
+            val backupDir = File(gameRoot, "app/.bak_${appBundleDir.name}")
+            if (backupDir.exists()) backupDir.deleteRecursively()
+            val movedOld = if (targetAppDir.exists()) targetAppDir.renameTo(backupDir) else true
+            if (!movedOld) {
+                targetAppDir.deleteRecursively()
+            }
+            if (stagingAppDir.renameTo(targetAppDir)) {
+                if (backupDir.exists()) backupDir.deleteRecursively()
+            } else {
+                targetAppDir.mkdirs()
+                stagingAppDir.copyRecursively(targetAppDir, overwrite = true)
+                stagingAppDir.deleteRecursively()
+                if (backupDir.exists()) backupDir.deleteRecursively()
+            }
+
             steps.add(
                 InstallStepResult(
                     5,
                     "Create Directory Layout",
                     CheckStatus.PASS,
-                    "Installed into LOKO2K/games/${gameRoot.name}/{app,data,documents,library,cache,saves,resources,config,logs}/"
+                    "Installed into LOKO2K/games/${gameRoot.name}/{app,data,documents,library,cache,saves,resources,config,logs}/ (${StorageLayout.formatBytes(bundleCopiedBytes)}, $bundleCopiedCount files)"
                 )
             )
 
@@ -348,7 +401,8 @@ class IpaInstaller(
                     currentFile = executableName
                 )
             )
-            val execFile = File(targetAppDir, executableName)
+            val execFile = findExecutableIn(targetAppDir)
+            val resolvedExecutableName = execFile.name
             val machO = MachOParser.inspectExecutable(execFile)
             val execStepStatus = when {
                 !machO.isValidMachO -> CheckStatus.FAIL
@@ -357,7 +411,7 @@ class IpaInstaller(
                 else -> CheckStatus.PASS
             }
             val execSummary = when {
-                !machO.isValidMachO -> machO.parseError ?: "Executable invalid or missing."
+                !machO.isValidMachO -> machO.parseError ?: "Executable '$resolvedExecutableName' invalid or missing (${StorageLayout.formatBytes(bundleCopiedBytes)} extracted across $bundleCopiedCount files)."
                 !machO.hasArm64 -> "Architectures: ${machO.architectures.joinToString()} (ARM64 missing)"
                 machO.isFairPlayEncrypted -> "ARM64 valid, but FairPlay encrypted (LC_ENCRYPTION_INFO_64 cryptid=${machO.cryptId}). Cannot execute without decrypted binary."
                 else -> "${machO.fileFormatLabel} · ${machO.cpuSubtypeLabel} · ${machO.linkedDylibs.size} dylibs · ${StorageLayout.formatBytes(machO.fileSizeBytes)}"
@@ -404,7 +458,7 @@ class IpaInstaller(
                     appendLine("Title: $title")
                     appendLine("BundleID: $bundleId")
                     appendLine("Version: $version")
-                    appendLine("Executable: $executableName")
+                    appendLine("Executable: $resolvedExecutableName")
                     appendLine("MachOFormat: ${machO.fileFormatLabel}")
                     appendLine("Architectures: ${machO.architectures.joinToString()}")
                     appendLine("CryptID: ${machO.cryptId}")
@@ -431,7 +485,7 @@ class IpaInstaller(
                 displayTitle = title,
                 bundleId = bundleId,
                 version = version,
-                executableName = executableName,
+                executableName = resolvedExecutableName,
                 rootPath = gameRoot.absolutePath,
                 appBundlePath = targetAppDir.absolutePath,
                 iconPath = iconPath,
