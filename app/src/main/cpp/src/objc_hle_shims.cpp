@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <strings.h>
 #include <sys/stat.h>
@@ -244,6 +245,11 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
         std::memcpy(&bits, &kCfVer, 8);
         logHle(ctx, "HLE GOT data bind _kCFCoreFoundationVersionNumber -> 2048.121");
         ctx.cpu.completeDataBindLoad(destReg, bits);
+        return true;
+    }
+    if (symName == "_UIBackgroundTaskInvalid") {
+        logHle(ctx, "HLE GOT data bind _UIBackgroundTaskInvalid -> 0");
+        ctx.cpu.completeDataBindLoad(destReg, 0ULL);
         return true;
     }
     const char* strConst = nullptr;
@@ -778,7 +784,14 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "applicationState" || sel == "statusBarOrientation" ||
             sel == "isStatusBarHidden" || sel == "isIdleTimerDisabled" ||
             sel == "setIdleTimerDisabled:" || sel == "userInterfaceLayoutDirection" ||
-            sel == "canOpenURL:";
+            sel == "canOpenURL:" ||
+            sel == "beginBackgroundTaskWithExpirationHandler:" ||
+            sel == "beginBackgroundTaskWithName:expirationHandler:" ||
+            sel == "endBackgroundTask:" || sel == "backgroundTimeRemaining" ||
+            sel == "applicationIconBadgeNumber" || sel == "setApplicationIconBadgeNumber:" ||
+            sel == "isProtectedDataAvailable" ||
+            sel == "beginIgnoringInteractionEvents" || sel == "endIgnoringInteractionEvents" ||
+            sel == "isIgnoringInteractionEvents";
     }
     if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
         return sel == "initWithFrame:" || sel == "initWithCoder:" ||
@@ -1608,6 +1621,61 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "keyWindow" || selStr == "delegate") {
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "beginBackgroundTaskWithExpirationHandler:" ||
+            selStr == "beginBackgroundTaskWithName:expirationHandler:") {
+            uint64_t nextId = 0;
+            ctx.runtime.getObjProp(rx, "nextBgTaskId", nextId);
+            nextId += 1ULL;
+            ctx.runtime.setObjProp(rx, "nextBgTaskId", nextId);
+            logHle(ctx, "HLE [UIApplication " + selStr + "] -> " + std::to_string(nextId));
+            ctx.cpu.resumeFromShim(nextId);
+            return true;
+        }
+        if (selStr == "endBackgroundTask:") {
+            logHle(ctx, "HLE [UIApplication endBackgroundTask:" + std::to_string(st.x[2]) + "]");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "backgroundTimeRemaining") {
+            setDoubleRet(ctx, std::numeric_limits<double>::max());
+            return true;
+        }
+        if (selStr == "setApplicationIconBadgeNumber:") {
+            ctx.runtime.setObjProp(rx, "badgeNumber", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "applicationIconBadgeNumber") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "badgeNumber", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "isProtectedDataAvailable") {
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "beginIgnoringInteractionEvents") {
+            uint64_t cnt = 0;
+            ctx.runtime.getObjProp(rx, "ignoreInteractionCount", cnt);
+            ctx.runtime.setObjProp(rx, "ignoreInteractionCount", cnt + 1ULL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "endIgnoringInteractionEvents") {
+            uint64_t cnt = 0;
+            ctx.runtime.getObjProp(rx, "ignoreInteractionCount", cnt);
+            if (cnt > 0) cnt -= 1ULL;
+            ctx.runtime.setObjProp(rx, "ignoreInteractionCount", cnt);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "isIgnoringInteractionEvents") {
+            uint64_t cnt = 0;
+            ctx.runtime.getObjProp(rx, "ignoreInteractionCount", cnt);
+            ctx.cpu.resumeFromShim(cnt > 0 ? 1ULL : 0ULL);
             return true;
         }
     }

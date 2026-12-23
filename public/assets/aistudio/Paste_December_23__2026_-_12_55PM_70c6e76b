@@ -1,0 +1,460 @@
+Graphics Backend (-41): Vulkan probe OK, but Metal compatibility layer (MTLDevice, MTLCommandQueue, MTLRenderPipelineState, and Metal AIR -> SPIR-V translation) is not implemented yet.
+Mach-O / Runtime (-20): Missing iOS runtime frameworks/libraries (28): /System/Library/Frameworks/CoreGraphics.framework/CoreGraphics, /System/Library/Frameworks/AVFoundation.framework/AVFoundation, /System/Library/Frameworks/GameController.framework/GameController, /System/Library/Frameworks/AudioToolbox.framework/AudioToolbox, /System/Library/Frameworks/UIKit.framework/UIKit, /System/Library/Frameworks/StoreKit.framework/StoreKit, /System/Library/Frameworks/GameKit.framework/GameKit, /System/Library/Frameworks/QuartzCore.framework/QuartzCore (+ 20 more). Requires Objective-C runtime (objc_msgSend), Foundation, UIKit, Metal, AVFoundation, and GameKit/Arcade shims.
+
+=== LOKO2K Native Segment Map & ARM64 Entry Trace ===
+Segments mapped: 4 (212 MB)
+BaseVM=0x100000000 | __TEXT(183877632B) __DATA_CONST(4964352B) __DATA(11796480B) __LINKEDIT(21764464B) | Rebases=604865 Binds=58329 
+Symbols (LC_SYMTAB): 30376 | ChainedFixups: YES (imports=30372, fmt=PTR_64_OFFSET/6)
+Sample imports: _AVAudioSessionCategoryAmbient, _AVAudioSessionCategoryPlayAndRecord, _AVAudioSessionCategorySoloAmbient, _AVAudioSessionInterruptionNotification, _AVAudioSessionInterruptionTypeKey, _AVLayerVideoGravityResize, _AVPlayerItemDidPlayToEndTimeNotification, _AudioComponentFindNext, _AudioComponentInstanceDispose, _AudioComponentInstanceNew, _AudioFileClose, _AudioFileGetProperty
+Missing iOS system dylibs: 28
+--- Executing real A64 instructions at LC_MAIN ---
+  PC=0x7b54 [0x14001a87] B +27164
+  PC=0xe570 [0xa9bd57f6] STP X22, X21, [SP, #-48]!
+  PC=0xe574 [0xa9014ff4] STP X20, X19, [SP, #16]
+  PC=0xe578 [0xa9027bfd] STP X29, X30, [SP, #32]
+  PC=0xe57c [0x910083fd] ADD X29, SP, #0x20
+  PC=0xe580 [0xaa0103f3] MOV X19, X1
+  PC=0xe584 [0xaa0003f4] MOV X20, X0
+  PC=0xe588 [0x94f83e70] BL +65075648
+  PC=0x3e1df48 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1df4c [0xf9411a10] LDR X16, [X16, #0x230]
+  PC=0x3e1df50 [0xd61f0200] BR X16 -> 0x8010000000007411
+  -> HLE shim _objc_autoreleasePoolPush() -> pool=0x100001 (depth=1)
+  PC=0xe58c [0xaa0003f5] MOV X21, X0
+  PC=0xe590 [0xf005a068] ADRP X8, 0xb41d000
+  PC=0xe594 [0xf947c900] LDR X0, [X8, #0xf90]
+  PC=0xe598 [0x94f84362] BL +65080712
+  PC=0x3e1f320 [0xb003afe1] ADRP X1, 0xb41c000
+  PC=0x3e1f324 [0xf9419421] LDR X1, [X1, #0x328]
+  PC=0x3e1f328 [0xf0038c10] ADRP X16, 0xafa2000
+  PC=0x3e1f32c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e1f330 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Class(VCBoot_AppDelegate) class]) -> 0xb41e5a8
+  PC=0xe59c [0x94f83c1f] BL +65073276
+  PC=0x3e1d618 [0xf00389f0] ADRP X16, 0xaf5c000
+  PC=0x3e1d61c [0xf9416e10] LDR X16, [X16, #0x2d8]
+  PC=0x3e1d620 [0xd61f0200] BR X16 -> 0x801000000000005b
+  -> HLE _NSStringFromClass(VCBoot_AppDelegate) -> NSString handle=0x1f800000
+  PC=0xe5a0 [0xaa0003e3] MOV X3, X0
+  PC=0xe5a4 [0xaa1403e0] MOV X0, X20
+  PC=0xe5a8 [0xaa1303e1] MOV X1, X19
+  PC=0xe5ac [0xd2800002] MOVZ X2, #0x0
+  PC=0xe5b0 [0x94f83c4a] BL +65073448
+  PC=0x3e1d6d8 [0xf00389f0] ADRP X16, 0xaf5c000
+  PC=0x3e1d6dc [0xf941be10] LDR X16, [X16, #0x378]
+  PC=0x3e1d6e0 [0xd61f0200] BR X16 -> 0x801000000000006f
+=== UIApplicationMain -> dispatching -[VCBoot_AppDelegate application:didFinishLaunchingWithOptions:] @ IMP=0xcbe8 ===
+  self (X0)=0x1f800410 | app (X2)=0x1f800010 | options (X3)=nil
+  PC=0xcbe8 [0x6dba2beb] STP D11, D10, [SP, #-96]!
+  PC=0xcbec [0x6d0123e9] STP D9, D8, [SP, #16]
+  PC=0xcbf0 [0xa9025ff8] STP X24, X23, [SP, #32]
+  PC=0xcbf4 [0xa90357f6] STP X22, X21, [SP, #48]
+  PC=0xcbf8 [0xa9044ff4] STP X20, X19, [SP, #64]
+  PC=0xcbfc [0xa9057bfd] STP X29, X30, [SP, #80]
+  PC=0xcc00 [0x910143fd] ADD X29, SP, #0x50
+  PC=0xcc04 [0xaa0303f4] MOV X20, X3
+  PC=0xcc08 [0xaa0003f3] MOV X19, X0
+  PC=0xcc0c [0xb005a088] ADRP X8, 0xb41d000
+  PC=0xcc10 [0xf947a500] LDR X0, [X8, #0xf48]
+  PC=0xcc14 [0x94f844c4] BL +65082128
+  PC=0x3e1df24 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1df28 [0xf9410e10] LDR X16, [X16, #0x218]
+  PC=0x3e1df2c [0xd61f0200] BR X16 -> 0x801000000000740e
+  -> HLE _objc_alloc(UIWindow) -> Instance(UIWindow) handle=0x1f800810
+  PC=0xcc18 [0xaa0003f5] MOV X21, X0
+  PC=0xcc1c [0xd005a096] ADRP X22, 0xb41e000
+  PC=0xcc20 [0xf9400ac0] LDR X0, [X22, #0x10]
+  PC=0xcc24 [0x94f851cf] BL +65095484
+  PC=0x3e21360 [0xf003afc1] ADRP X1, 0xb41c000
+  PC=0x3e21364 [0xf9462021] LDR X1, [X1, #0xc40]
+  PC=0x3e21368 [0xb0038c10] ADRP X16, 0xafa2000
+  PC=0x3e2136c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e21370 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x1f800c10
+  PC=0xcc28 [0x94f84906] BL +65086488
+  PC=0x3e1f040 [0xb003afe1] ADRP X1, 0xb41c000
+  PC=0x3e1f044 [0xf9412c21] LDR X1, [X1, #0x258]
+  PC=0x3e1f048 [0xf0038c10] ADRP X16, 0xafa2000
+  PC=0x3e1f04c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e1f050 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(UIScreen) bounds]) -> CGRect{{0, 0}, {803.333, 400}} (D0..D3)
+  PC=0xcc2c [0xaa1503e0] MOV X0, X21
+  PC=0xcc30 [0x94f84f54] BL +65092944
+  PC=0x3e20980 [0x9003afe1] ADRP X1, 0xb41c000
+  PC=0x3e20984 [0xf944b821] LDR X1, [X1, #0x970]
+  PC=0x3e20988 [0xd0038c10] ADRP X16, 0xafa2000
+  PC=0x3e2098c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e20990 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(UIWindow) initWithFrame:{{0, 0}, {803.333, 400}}]) -> 0x1f800810
+  PC=0xcc34 [0xaa0003e2] MOV X2, X0
+  PC=0xcc38 [0xaa1303e0] MOV X0, X19
+  PC=0xcc3c [0x94f85f51] BL +65109316
+  PC=0x3e24980 [0xb003afc1] ADRP X1, 0xb41d000
+  PC=0x3e24984 [0xf9459021] LDR X1, [X1, #0xb20]
+  PC=0x3e24988 [0xd0038bf0] ADRP X16, 0xafa2000
+  PC=0x3e2498c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e24990 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> dispatching -[VCBoot_AppDelegate setWindow:] @ IMP=0xd4cc (depth=1)
+  PC=0xd4cc [0x52800203] MOVZ W3, #0x10
+  PC=0xd4d0 [0x14f842b9] B +65080036
+  PC=0x3e1dfb4 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1dfb8 [0xf9414210] LDR X16, [X16, #0x280]
+  PC=0x3e1dfbc [0xd61f0200] BR X16 -> 0x801000000000741b
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x10) = 0x1f800810 [Instance(UIWindow)])
+  <- returned (tail-shim) to PC=0xcc40 (depth=0)
+  PC=0xcc40 [0xb005a088] ADRP X8, 0xb41d000
+  PC=0xcc44 [0xf947a900] LDR X0, [X8, #0xf50]
+  PC=0xcc48 [0x94f844b7] BL +65082076
+  PC=0x3e1df24 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1df28 [0xf9410e10] LDR X16, [X16, #0x218]
+  PC=0x3e1df2c [0xd61f0200] BR X16 -> 0x801000000000740e
+  -> HLE _objc_alloc(VCBoot_GlView) -> Instance(VCBoot_GlView) handle=0x1f801010
+  PC=0xcc4c [0xaa0003f5] MOV X21, X0
+  PC=0xcc50 [0xaa1303e0] MOV X0, X19
+  PC=0xcc54 [0x94f862cb] BL +65112876
+  PC=0x3e25780 [0x9003afc1] ADRP X1, 0xb41d000
+  PC=0x3e25784 [0xf9477c21] LDR X1, [X1, #0xef8]
+  PC=0x3e25788 [0xb0038bf0] ADRP X16, 0xafa2000
+  PC=0x3e2578c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e25790 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> dispatching -[VCBoot_AppDelegate window] @ IMP=0xd4c4 (depth=1)
+  PC=0xd4c4 [0xf9400800] LDR X0, [X0, #0x10]
+  PC=0xd4c8 [0xd65f03c0] RET X30
+  <- returned to PC=0xcc58 (depth=0)
+  PC=0xcc58 [0x94f848fa] BL +65086440
+  PC=0x3e1f040 [0xb003afe1] ADRP X1, 0xb41c000
+  PC=0x3e1f044 [0xf9412c21] LDR X1, [X1, #0x258]
+  PC=0x3e1f048 [0xf0038c10] ADRP X16, 0xafa2000
+  PC=0x3e1f04c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e1f050 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(UIWindow) bounds]) -> CGRect{{0, 0}, {803.333, 400}} (D0..D3)
+  PC=0xcc5c [0xaa1503e0] MOV X0, X21
+  PC=0xcc60 [0x94f84f48] BL +65092896
+  PC=0x3e20980 [0x9003afe1] ADRP X1, 0xb41c000
+  PC=0x3e20984 [0xf944b821] LDR X1, [X1, #0x970]
+  PC=0x3e20988 [0xd0038c10] ADRP X16, 0xafa2000
+  PC=0x3e2098c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e20990 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> dispatching -[VCBoot_GlView initWithFrame:] @ IMP=0xdbdc (depth=1)
+  PC=0xdbdc [0xd100c3ff] SUB XSP, SP, #0x30
+  PC=0xdbe0 [0xa9014ff4] STP X20, X19, [SP, #16]
+  PC=0xdbe4 [0xa9027bfd] STP X29, X30, [SP, #32]
+  PC=0xdbe8 [0x910083fd] ADD X29, SP, #0x20
+  PC=0xdbec [0xb005a088] ADRP X8, 0xb41e000
+  PC=0xdbf0 [0xf9416108] LDR X8, [X8, #0x2c0]
+  PC=0xdbf4 [0xa90023e0] STP X0, X8, [SP, #0]
+  PC=0xdbf8 [0xf005a068] ADRP X8, 0xb41c000
+  PC=0xdbfc [0xf944b901] LDR X1, [X8, #0x970]
+  PC=0xdc00 [0x910003e0] ADD X0, SP, #0x0
+  PC=0xdc04 [0x94f840e0] BL +65078144
+  PC=0x3e1df84 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1df88 [0xf9413210] LDR X16, [X16, #0x260]
+  PC=0x3e1df8c [0xd61f0200] BR X16 -> 0x8010000000007417
+  -> HLE _objc_msgSendSuper2([super(Instance(VCBoot_GlView)) initWithFrame:{{0, 0}, {803.333, 400}}]) -> 0x1f801010
+  PC=0xdc08 [0xaa0003f3] MOV X19, X0
+  PC=0xdc0c [0xb4000060] CBZ X0, +12 [not taken]
+  PC=0xdc10 [0xaa1303e0] MOV X0, X19
+  PC=0xdc14 [0x94f84b0b] BL +65088556
+  PC=0x3e20840 [0x9003afe1] ADRP X1, 0xb41c000
+  PC=0x3e20844 [0xf9448c21] LDR X1, [X1, #0x918]
+  PC=0x3e20848 [0xd0038c10] ADRP X16, 0xafa2000
+  PC=0x3e2084c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e20850 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> dispatching -[VCBoot_GlView initCommon] @ IMP=0xda00 (depth=2)
+  PC=0xda00 [0x6dba2beb] STP D11, D10, [SP, #-96]!
+  PC=0xda04 [0x6d0123e9] STP D9, D8, [SP, #16]
+  PC=0xda08 [0xa9026ffc] STP X28, X27, [SP, #32]
+  PC=0xda0c [0xa90357f6] STP X22, X21, [SP, #48]
+  PC=0xda10 [0xa9044ff4] STP X20, X19, [SP, #64]
+  PC=0xda14 [0xa9057bfd] STP X29, X30, [SP, #80]
+  PC=0xda18 [0x910143fd] ADD X29, SP, #0x50
+  PC=0xda1c [0xd11443ff] SUB XSP, SP, #0x510
+  PC=0xda20 [0xaa0003f3] MOV X19, X0
+  PC=0xda24 [0x90057ca8] ADRP X8, 0xafa1000
+  PC=0xda28 [0xf9479508] LDR X8, [X8, #0xf28]
+  PC=0xda2c [0xf9400108] LDR X8, [X8, #0x0] -> data bind 0x80100000000073b0
+  -> HLE GOT data bind ___stack_chk_guard -> X8=0x4c4f4b4f3200
+  PC=0xda30 [0xf81a83a8] STUR X8, [X29, #-88]
+  PC=0xda34 [0x52800022] MOVZ W2, #0x1
+  PC=0xda38 [0x94f8584a] BL +65102120
+  PC=0x3e23b60 [0xd003afc1] ADRP X1, 0xb41d000
+  PC=0x3e23b64 [0xf943cc21] LDR X1, [X1, #0x798]
+  PC=0x3e23b68 [0xf0038bf0] ADRP X16, 0xafa2000
+  PC=0x3e23b6c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e23b70 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(VCBoot_GlView) setOpaque:YES])
+  PC=0xda3c [0xaa1303e0] MOV X0, X19
+  PC=0xda40 [0xd2800002] MOVZ X2, #0x0
+  PC=0xda44 [0x94f8544f] BL +65098044
+  PC=0x3e22b80 [0xf003afc1] ADRP X1, 0xb41d000
+  PC=0x3e22b84 [0xf941c021] LDR X1, [X1, #0x380]
+  PC=0x3e22b88 [0x90038c10] ADRP X16, 0xafa2000
+  PC=0x3e22b8c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e22b90 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(VCBoot_GlView) setBackgroundColor:nil (0x0)])
+  PC=0xda48 [0x910023f4] ADD X20, SP, #0x8
+  PC=0xda4c [0x910023e0] ADD X0, SP, #0x8
+  PC=0xda50 [0x94f84288] BL +65079840
+  PC=0x3e1e470 [0x90038c30] ADRP X16, 0xafa2000
+  PC=0x3e1e474 [0xf942d610] LDR X16, [X16, #0x5a8]
+  PC=0x3e1e478 [0xd61f0200] BR X16 -> 0x8010000000007480
+  -> HLE _uname(0x1fffe9d8) -> Darwin/arm64 (node=localhost, rel=5.10.209-android12-9-00016-g7c6bbcca33e1-ab12029497)
+  PC=0xda54 [0xb005a088] ADRP X8, 0xb41e000
+  PC=0xda58 [0xf940dd00] LDR X0, [X8, #0x1b8]
+  PC=0xda5c [0x91100282] ADD X2, X20, #0x400
+  PC=0xda60 [0x52800083] MOVZ W3, #0x4
+  PC=0xda64 [0x94f85dbf] BL +65107708
+  PC=0x3e25160 [0x9003afc1] ADRP X1, 0xb41d000
+  PC=0x3e25164 [0xf9469021] LDR X1, [X1, #0xd20]
+  PC=0x3e25168 [0xb0038bf0] ADRP X16, 0xafa2000
+  PC=0x3e2516c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e25170 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([NSString stringWithCString:encoding: "arm64"]) -> NSString handle=0x1f801410
+  PC=0xda68 [0xaa0003f4] MOV X20, X0
+  PC=0xda6c [0x9005a088] ADRP X8, 0xb41d000
+  PC=0xda70 [0xf9421502] LDR X2, [X8, #0x428]
+  PC=0xda74 [0xaa1303e0] MOV X0, X19
+  PC=0xda78 [0x94f852ea] BL +65096616
+  PC=0x3e22620 [0xf003afc1] ADRP X1, 0xb41d000
+  PC=0x3e22624 [0xf9410c21] LDR X1, [X1, #0x218]
+  PC=0x3e22628 [0x90038c10] ADRP X16, 0xafa2000
+  PC=0x3e2262c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e22630 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([Instance(VCBoot_GlView) respondsToSelector:"setContentScaleFactor:"]) -> YES (HLE_VCBoot_GlView)
+  PC=0xda7c [0xb005a095] ADRP X21, 0xb41e000
+  PC=0xda80 [0x340006c0] CBZ W0, +216 [not taken]
+  PC=0xda84 [0xb005a088] ADRP X8, 0xb41e000
+  PC=0xda88 [0xf9407900] LDR X0, [X8, #0xf0]
+  PC=0xda8c [0x94f85145] BL +65094932
+  PC=0x3e21fa0 [0x9003afe1] ADRP X1, 0xb41d000
+  PC=0x3e21fa4 [0xf9401821] LDR X1, [X1, #0x30]
+  PC=0x3e21fa8 [0xb0038c10] ADRP X16, 0xafa2000
+  PC=0x3e21fac [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e21fb0 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE [NSProcessInfo processInfo] -> singleton
+  PC=0xda90 [0x94f85034] BL +65093840
+  PC=0x3e21b60 [0xf003afc1] ADRP X1, 0xb41c000
+  PC=0x3e21b64 [0xf9476021] LDR X1, [X1, #0xec0]
+  PC=0x3e21b68 [0xb0038c10] ADRP X16, 0xafa2000
+  PC=0x3e21b6c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e21b70 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE [NSProcessInfo physicalMemory] -> 11516 MB
+  PC=0xda94 [0x320107e8] ORR W8, X31, #0x80000001
+  PC=0xda98 [0xeb08001f] SUBS X31, X0, X8
+  PC=0xda9c [0x529999a8] MOVZ W8, #0xcccd
+  PC=0xdaa0 [0x72a7e988] MOVK W8, #0x3f4c LSL #16
+  PC=0xdaa4 [0x1e270100] FMOV S0, W8
+  PC=0xdaa8 [0x1e2e1001] FMOV S1, #imm(0x70)
+  PC=0xdaac [0x1e213c0b] FCSEL S11, S0, S1, cond=3
+  PC=0xdab0 [0xb005a096] ADRP X22, 0xb41e000
+  PC=0xdab4 [0xf9400ac0] LDR X0, [X22, #0x10]
+  PC=0xdab8 [0x94f84e2a] BL +65091752
+  PC=0x3e21360 [0xf003afc1] ADRP X1, 0xb41c000
+  PC=0x3e21364 [0xf9462021] LDR X1, [X1, #0xc40]
+  PC=0x3e21368 [0xb0038c10] ADRP X16, 0xafa2000
+  PC=0x3e2136c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e21370 [0xd61f0200] BR X16 -> 0x8010000000007416
+  -> HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x1f800c10
+  PC=0xdabc [0x94f84eb1] BL +65092292
+  -> HLE objc_msgSend([Instance(UIScreen) nativeScale]) -> 2.7 (D0)
+  -> HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x1f800c10
+  -> HLE objc_msgSend([Instance(UIScreen) bounds]) -> CGRect{{0, 0}, {803.333, 400}} (D0..D3)
+  -> HLE objc_msgSend([NSString("arm64") isEqualToString: "iPhone7,1"]) -> NO
+  -> HLE objc_msgSend([NSString("arm64") isEqualToString: "iPhone7,1*"]) -> NO
+  -> HLE objc_msgSend([nil setDrawableSize:]) -> 0 (Obj-C nil no-op)
+  -> HLE objc_msgSend([Instance(VCBoot_GlView) setContentScaleFactor:2.7])
+  -> HLE [Instance(VCBoot_GlView) layer] -> Instance(CALayer)
+  -> HLE _bzero(0xc66c468, 32)
+  -> HLE _MTLCreateSystemDefaultDevice() -> nil (Metal AIR->SPIR-V backend not implemented yet)
+  -> HLE [Instance(VCBoot_GlView) layer] -> Instance(CALayer)
+  -> HLE GOT data bind ___stack_chk_guard -> X9=0x4c4f4b4f3200
+  <- returned to PC=0xdc18 (depth=1)
+  <- returned to PC=0xcc64 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setGlView:] @ IMP=0xd4dc (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x18) = 0x1f801010 [Instance(VCBoot_GlView)])
+  <- returned (tail-shim) to PC=0xcc70 (depth=0)
+  -> HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x1f800c10
+  -> HLE objc_msgSend([Instance(UIScreen) nativeScale]) -> 2.7 (D0)
+  -> HLE objc_msgSend([UIScreen mainScreen]) -> Instance(UIScreen) handle=0x1f800c10
+  -> HLE objc_msgSend([Instance(UIScreen) bounds]) -> CGRect{{0, 0}, {803.333, 400}} (D0..D3)
+  -> HLE _objc_alloc(VCBoot_MainViewController) -> Instance(VCBoot_MainViewController) handle=0x1f801c20
+  -> dispatching -[VCBoot_MainViewController initWithNibName:bundle:] @ IMP=0xe60c (depth=1)
+  -> HLE _objc_msgSendSuper2([super(Instance(VCBoot_MainViewController)) initWithNibName:bundle:]) -> 0x1f801c20
+  <- returned to PC=0xccc0 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setMainViewController:] @ IMP=0xd4ec (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x20) = 0x1f801c20 [Instance(VCBoot_MainViewController)])
+  <- returned (tail-shim) to PC=0xcccc (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xccd4 (depth=0)
+  -> HLE [Instance(VCBoot_MainViewController) setExtendedLayoutIncludesOpaqueBars:YES]
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcce4 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate glView] @ IMP=0xd4d4 (depth=1)
+  <- returned to PC=0xccf4 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcd00 (depth=0)
+  -> dispatching -[VCBoot_MainViewController setGlView:] @ IMP=0xe824 (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f801c20 + 0x8) = 0x1f801010 [Instance(VCBoot_GlView)])
+  <- returned (tail-shim) to PC=0xcd08 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcd10 (depth=0)
+  -> HLE objc_msgSend([Instance(UIView) setMultipleTouchEnabled:]) (UIView property tracked)
+  -> HLE _objc_alloc(VCTextViewController) -> Instance(VCTextViewController) handle=0x1f802420
+  -> HLE [Instance(VCTextViewController) initWithNibName:bundle:] -> self
+  -> dispatching -[VCBoot_AppDelegate setTextViewController:] @ IMP=0xd4fc (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x28) = 0x1f802420 [Instance(VCTextViewController)])
+  <- returned (tail-shim) to PC=0xcd40 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcd48 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate textViewController] @ IMP=0xd4f4 (depth=1)
+  <- returned to PC=0xcd54 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcd68 (depth=0)
+  -> HLE objc_msgSend([Instance(UIView) frame]) -> CGRect{{0, 0}, {803.333, 400}} (D0..D3)
+  -> dispatching -[VCBoot_AppDelegate textViewController] @ IMP=0xd4f4 (depth=1)
+  <- returned to PC=0xcd88 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcda8 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate textViewController] @ IMP=0xd4f4 (depth=1)
+  <- returned to PC=0xcdb8 (depth=0)
+  -> HLE [Instance(UIView) addSubview:] (subview tracked)
+  -> dispatching -[VCBoot_AppDelegate textViewController] @ IMP=0xd4f4 (depth=1)
+  <- returned to PC=0xcdd0 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcddc (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setUpThreadingSupport] @ IMP=0xc774 (depth=1)
+  -> dispatching -[VCBoot_AppDelegate notifications] @ IMP=0xd538 (depth=2)
+  -> HLE _objc_getProperty(*(0x1f800410 + 0x48)) -> 0x0 [nil (0x0)]
+  <- returned (tail-shim) to PC=0xc788 (depth=1)
+  -> HLE _objc_alloc(NSMutableArray) -> Instance(NSMutableArray) handle=0x1f802c20
+  -> HLE objc_msgSend([Instance(NSMutableArray) init]) -> 0x1f802c20
+  -> dispatching -[VCBoot_AppDelegate setNotifications:] @ IMP=0xd544 (depth=2)
+  -> HLE _objc_setProperty_atomic(*(0x1f800410 + 0x48) = 0x1f802c20 [Instance(NSMutableArray)])
+  <- returned (tail-shim) to PC=0xc7b4 (depth=1)
+  -> HLE _objc_alloc(NSLock) -> Instance(NSLock) handle=0x1f803020
+  -> HLE objc_msgSend([Instance(NSLock) init]) -> 0x1f803020
+  -> dispatching -[VCBoot_AppDelegate setNotificationLock:] @ IMP=0xd56c (depth=2)
+  -> HLE _objc_setProperty_atomic(*(0x1f800410 + 0x58) = 0x1f803020 [Instance(NSLock)])
+  <- returned (tail-shim) to PC=0xc7d0 (depth=1)
+  -> HLE [NSThread currentThread] -> main singleton
+  -> dispatching -[VCBoot_AppDelegate setNotificationThread:] @ IMP=0xd558 (tail-call, depth=1)
+  -> HLE _objc_setProperty_atomic(*(0x1f800410 + 0x50) = 0x1f803420 [Instance(NSThread)])
+  <- returned (tail-shim) to PC=0xcdf0 (depth=0)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> HLE [NSNotificationCenter defaultCenter] -> singleton
+  -> HLE [NSNotificationCenter addObserver:selector:name:object:] (tracked)
+  -> dispatching -[VCBoot_AppDelegate window] @ IMP=0xd4c4 (depth=1)
+  <- returned to PC=0xced4 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate mainViewController] @ IMP=0xd4e4 (depth=1)
+  <- returned to PC=0xcee0 (depth=0)
+  -> HLE objc_msgSend([Instance(UIWindow) setRootViewController:Instance(VCBoot_MainViewController)])
+  -> dispatching -[VCBoot_AppDelegate window] @ IMP=0xd4c4 (depth=1)
+  <- returned to PC=0xcef4 (depth=0)
+  -> HLE objc_msgSend([Instance(UIWindow) makeKeyAndVisible]) (state tracked)
+  -> dispatching -[VCBoot_AppDelegate glView] @ IMP=0xd4d4 (depth=1)
+  <- returned to PC=0xcf00 (depth=0)
+  -> dispatching -[VCBoot_GlView startAnimation] @ IMP=0xe3ec (depth=1)
+  -> HLE _NSClassFromString("CADisplayLink") -> Class(CADisplayLink) handle=0x1f803c20
+  -> HLE [UIApplication sharedApplication] -> singleton
+  -> HLE [CADisplayLink displayLinkWithTarget:0x0 selector:"VCDisplaySync:"] -> instance
+  -> HLE [NSRunLoop currentRunLoop] -> singleton
+  -> HLE GOT data bind _NSDefaultRunLoopMode -> NSString("kCFRunLoopDefaultMode")
+  -> HLE [CADisplayLink addToRunLoop:forMode:] (tracked)
+  -> HLE [CADisplayLink setPreferredFramesPerSecond:0]
+  -> HLE [CADisplayLink setPaused:NO]
+  <- returned to PC=0xcf04 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setMovieView:] @ IMP=0xd50c (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x30) = 0x0 [nil (0x0)])
+  <- returned (tail-shim) to PC=0xcf20 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setMovieViewController:] @ IMP=0xd51c (depth=1)
+  -> HLE _objc_setProperty_nonatomic(*(0x1f800410 + 0x38) = 0x0 [nil (0x0)])
+  <- returned (tail-shim) to PC=0xcf2c (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setDeviceToken:] @ IMP=0xd590 (depth=1)
+  -> HLE _objc_setProperty_atomic(*(0x1f800410 + 0x68) = 0x0 [nil (0x0)])
+  <- returned (tail-shim) to PC=0xcf38 (depth=0)
+  -> dispatching -[VCBoot_AppDelegate setLaunchRemoteNotification:] @ IMP=0xd5a4 (depth=1)
+  -> HLE _objc_setProperty_atomic(*(0x1f800410 + 0x70) = 0x0 [nil (0x0)])
+  <- returned (tail-shim) to PC=0xcfa4 (depth=0)
+=== UIApplicationMain -> dispatching -[VCBoot_AppDelegate applicationDidBecomeActive:] @ IMP=0xd3b0 ===
+  -> dispatching -[VCBoot_AppDelegate backgroundTaskIdentifier] @ IMP=0xd574 (depth=1)
+  <- returned to PC=0xd3c8 (depth=0)
+TRAP: LDR dereferenced unresolved chained data bind (requires runtime data shim).
+CHAINED BIND DECODE:
+  Pointer : 0x8010000000000070 (bind=1, next=2, ordinal=112 / 0x70)
+  Symbol  : _UIBackgroundTaskInvalid
+  Dylib   : /System/Library/Frameworks/UIKit.framework/UIKit (lib#5, weak=NO)
+--- Recent tail instructions (60 of 1236 post-head steps) ---
+  PC=0x3e1dfac [0xf9413e10] LDR X16, [X16, #0x278]
+  PC=0x3e1dfb0 [0xd61f0200] BR X16 -> 0x801000000000741a
+  PC=0xcf38 [0xb4000314] CBZ X20, +96 [taken]
+  PC=0xcf98 [0xaa1303e0] MOV X0, X19
+  PC=0xcf9c [0xd2800002] MOVZ X2, #0x0
+  PC=0xcfa0 [0x94f859c0] BL +65103616
+  PC=0x3e236a0 [0xd003afc1] ADRP X1, 0xb41d000
+  PC=0x3e236a4 [0xf9433421] LDR X1, [X1, #0x668]
+  PC=0x3e236a8 [0xf0038bf0] ADRP X16, 0xafa2000
+  PC=0x3e236ac [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e236b0 [0xd61f0200] BR X16 -> 0x8010000000007416
+  PC=0xd5a4 [0x52800e03] MOVZ W3, #0x70
+  PC=0xd5a8 [0x14f84280] B +65079808
+  PC=0x3e1dfa8 [0xb0038c30] ADRP X16, 0xafa2000
+  PC=0x3e1dfac [0xf9413e10] LDR X16, [X16, #0x278]
+  PC=0x3e1dfb0 [0xd61f0200] BR X16 -> 0x801000000000741a
+  PC=0xcfa4 [0x52800000] MOVZ W0, #0x0
+  PC=0xcfa8 [0x9406074f] BL +1580348
+  PC=0x18ece4 [0xf0022328] ADRP X8, 0x45f5000
+  PC=0x18ece8 [0x912dd108] ADD X8, X8, #0xb74
+  PC=0x18ecec [0xb860d900] LDR W0, [X8, X0 LSL #2]
+  PC=0x18ecf0 [0xd2800001] MOVZ X1, #0x0
+  PC=0x18ecf4 [0x140141f1] B +329668
+  PC=0x1df4b8 [0xa9bd57f6] STP X22, X21, [SP, #-48]!
+  PC=0x1df4bc [0xa9014ff4] STP X20, X19, [SP, #16]
+  PC=0x1df4c0 [0xa9027bfd] STP X29, X30, [SP, #32]
+  PC=0x1df4c4 [0x910083fd] ADD X29, SP, #0x20
+  PC=0x1df4c8 [0x90059216] ADRP X22, 0xb41f000
+  PC=0x1df4cc [0x9120a2d6] ADD X22, X22, #0x828
+  PC=0x1df4d0 [0xf9400ad5] LDR X21, [X22, #0x10]
+  PC=0x1df4d4 [0xeb1602bf] SUBS X31, X21, X22
+  PC=0x1df4d8 [0x540001c0] B.cond(0) +56 [taken]
+  PC=0x1df510 [0xa9427bfd] LDP X29, X30, [SP, #32]
+  PC=0x1df514 [0xa9414ff4] LDP X20, X19, [SP, #16]
+  PC=0x1df518 [0xa8c357f6] LDP X22, X21, [SP, #48] (post)
+  PC=0x1df51c [0xd65f03c0] RET X30
+  PC=0xcfac [0x52800020] MOVZ W0, #0x1
+  PC=0xcfb0 [0xa9457bfd] LDP X29, X30, [SP, #80]
+  PC=0xcfb4 [0xa9444ff4] LDP X20, X19, [SP, #64]
+  PC=0xcfb8 [0xa94357f6] LDP X22, X21, [SP, #48]
+  PC=0xcfbc [0xa9425ff8] LDP X24, X23, [SP, #32]
+  PC=0xcfc0 [0x6d4123e9] LDP D9, D8, [SP, #16]
+  PC=0xcfc4 [0x6cc62beb] LDP D11, D10, [SP, #96] (post)
+  PC=0xcfc8 [0xd65f03c0] RET X30
+  PC=0xd3b0 [0xa9bd57f6] STP X22, X21, [SP, #-48]!
+  PC=0xd3b4 [0xa9014ff4] STP X20, X19, [SP, #16]
+  PC=0xd3b8 [0xa9027bfd] STP X29, X30, [SP, #32]
+  PC=0xd3bc [0x910083fd] ADD X29, SP, #0x20
+  PC=0xd3c0 [0xaa0003f3] MOV X19, X0
+  PC=0xd3c4 [0x94f846e7] BL +65084316
+  PC=0x3e1ef60 [0xd003afe1] ADRP X1, 0xb41c000
+  PC=0x3e1ef64 [0xf9411021] LDR X1, [X1, #0x220]
+  PC=0x3e1ef68 [0x90038c30] ADRP X16, 0xafa2000
+  PC=0x3e1ef6c [0xf9412e10] LDR X16, [X16, #0x258]
+  PC=0x3e1ef70 [0xd61f0200] BR X16 -> 0x8010000000007416
+  PC=0xd574 [0xf9403000] LDR X0, [X0, #0x60]
+  PC=0xd578 [0xd65f03c0] RET X30
+  PC=0xd3c8 [0xf0057a68] ADRP X8, 0xaf5c000
+  PC=0xd3cc [0xf941c108] LDR X8, [X8, #0x380]
+  PC=0xd3d0 [0xf9400114] LDR X20, [X8, #0x0] -> data bind 0x8010000000000070
+--- Registers ---
+PC=0xd3d0 SP=0x1fffefa0 FP=0x1fffefc0 LR=0x0
+X0=0x0  X1=0x3e2b5e3  X2=0x1f800010  X3=0x0  
+X4=0xb413ee0  X5=0x0  X6=0x0  X7=0x0  
+X16=0x8010000000007416  PSTATE=0x60000000  Executed=1417
