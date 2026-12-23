@@ -677,10 +677,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         out += lc.str();
                         gCpu.enterMethod(tickImp, dlTarget, gRuntime.displayLinkSelectorPtr(), gRuntime.displayLinkHandle(), 0);
                         return true;
+                    } else {
+                        out += "  -> CADisplayLink registered (\"-[" + tgtCls + " " + dlSel + "]\") but IMP not found on guest class.\n";
                     }
                 }
             } else if (dlTarget != 0 && !dlSel.empty()) {
                 out += "  -> CADisplayLink registered (\"" + dlSel + "\") but currently paused.\n";
+            } else if (!dlSel.empty()) {
+                out += "  -> CADisplayLink registered (\"" + dlSel + "\") with target=nil (0x0) — cannot dispatch tick.\n";
             }
         }
         lifecycleStage = 3;
@@ -1645,6 +1649,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         }
                                         if (selStr == "makeKeyAndVisible") {
                                             gRuntime.setWindowKeyAndVisible(rx, true);
+                                            const uint64_t appSingleton = gRuntime.getOrCreateSingleton("UIApplication");
+                                            gRuntime.setObjProp(appSingleton, "keyWindow", rx);
                                             out += "  -> HLE objc_msgSend([" + rxDesc + " makeKeyAndVisible]) (state tracked)\n";
                                             gCpu.resumeFromShim(0);
                                             continue;
@@ -1825,8 +1831,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             );
                             if (launchImp != 0 && launchImp + 4 <= gCpu.memorySize()) {
                                 enteredAppDelegate = true;
-                                uiAppHandle = gRuntime.createObjectInstance("UIApplication", 0);
+                                uiAppHandle = gRuntime.getOrCreateSingleton("UIApplication");
                                 appDelegateHandle = gRuntime.createObjectInstance(delName, lastInspectedClassPtr);
+                                gRuntime.setObjProp(uiAppHandle, "delegate", appDelegateHandle);
                                 appDelegateClassPtr = lastInspectedClassPtr;
                                 appDelegateClassName = delName;
                                 std::ostringstream ui;

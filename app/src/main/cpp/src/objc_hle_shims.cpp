@@ -780,7 +780,7 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
         return sel == "size" || sel == "pixelAspectRatio";
     }
     if (clsName == "UIApplication") {
-        return sel == "keyWindow" || sel == "windows" || sel == "delegate" ||
+        return sel == "keyWindow" || sel == "windows" || sel == "delegate" || sel == "setDelegate:" ||
             sel == "applicationState" || sel == "statusBarOrientation" ||
             sel == "isStatusBarHidden" || sel == "isIdleTimerDisabled" ||
             sel == "setIdleTimerDisabled:" || sel == "userInterfaceLayoutDirection" ||
@@ -1619,8 +1619,21 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(v);
             return true;
         }
-        if (selStr == "keyWindow" || selStr == "delegate") {
+        if (selStr == "setDelegate:") {
+            ctx.runtime.setObjProp(rx, "delegate", st.x[2]);
+            std::ostringstream dn;
+            dn << "HLE [UIApplication setDelegate:0x" << std::hex << st.x[2] << "]";
+            logHle(ctx, dn.str());
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "keyWindow" || selStr == "delegate") {
+            uint64_t val = 0;
+            ctx.runtime.getObjProp(rx, selStr, val);
+            std::ostringstream dn;
+            dn << "HLE [UIApplication " << selStr << "] -> 0x" << std::hex << val;
+            logHle(ctx, dn.str());
+            ctx.cpu.resumeFromShim(val);
             return true;
         }
         if (selStr == "beginBackgroundTaskWithExpirationHandler:" ||
