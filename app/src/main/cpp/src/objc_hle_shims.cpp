@@ -779,6 +779,27 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "setColorspace:" || sel == "setPresentsWithTransaction:" ||
             sel == "setAllowsNextDrawableTimeout:";
     }
+    if (clsName == "CADisplayLink") {
+        return sel == "setPaused:" || sel == "isPaused" ||
+            sel == "setPreferredFramesPerSecond:" || sel == "setFrameInterval:" ||
+            sel == "preferredFramesPerSecond" || sel == "timestamp" ||
+            sel == "targetTimestamp" || sel == "duration" ||
+            sel == "addToRunLoop:forMode:" || sel == "removeFromRunLoop:forMode:" ||
+            sel == "invalidate";
+    }
+    if (clsName == "NSRunLoop") {
+        return sel == "addTimer:forMode:" || sel == "performSelector:target:argument:order:modes:";
+    }
+    if (clsName == "EAGLContext") {
+        return sel == "initWithAPI:" || sel == "initWithAPI:sharegroup:";
+    }
+    if (clsName.find("GestureRecognizer") != std::string::npos) {
+        return sel == "initWithTarget:action:" || sel == "setDelegate:" ||
+            sel == "setNumberOfTapsRequired:" || sel == "setNumberOfTouchesRequired:" ||
+            sel == "setMinimumNumberOfTouches:" || sel == "setMaximumNumberOfTouches:" ||
+            sel == "setCancelsTouchesInView:" || sel == "setDelaysTouchesBegan:" ||
+            sel == "setDelaysTouchesEnded:" || sel == "setEnabled:";
+    }
     return false;
 }
 
@@ -809,6 +830,9 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     }
     if (clsName == "NSString") return sel == "stringWithFormat:";
     if (clsName == "UIView" || clsName == "VCBoot_GlView") return sel == "layerClass";
+    if (clsName == "CADisplayLink") return sel == "displayLinkWithTarget:selector:";
+    if (clsName == "NSRunLoop") return sel == "mainRunLoop" || sel == "currentRunLoop";
+    if (clsName == "EAGLContext") return sel == "setCurrentContext:";
     return false;
 }
 
@@ -987,6 +1011,26 @@ bool tryHandleExtendedObjcMsgSend(
             const uint64_t h = ctx.runtime.createStringObject(formatted);
             logHle(ctx, "HLE [NSString stringWithFormat:] -> \"" + formatted + "\"");
             ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "CADisplayLink" && selStr == "displayLinkWithTarget:selector:") {
+            const uint64_t dl = ctx.runtime.createObjectInstance("CADisplayLink", 0);
+            ctx.runtime.setObjProp(dl, "target", st.x[2]);
+            ctx.runtime.setObjProp(dl, "selector", st.x[3]);
+            ctx.runtime.setObjProp(dl, "fps", 60);
+            logHle(ctx, "HLE [CADisplayLink displayLinkWithTarget:selector:] -> instance");
+            ctx.cpu.resumeFromShim(dl);
+            return true;
+        }
+        if (rxBindCls == "NSRunLoop" && (selStr == "mainRunLoop" || selStr == "currentRunLoop")) {
+            const uint64_t rl = ctx.runtime.getOrCreateSingleton("NSRunLoop");
+            logHle(ctx, "HLE [NSRunLoop " + selStr + "] -> singleton");
+            ctx.cpu.resumeFromShim(rl);
+            return true;
+        }
+        if (rxBindCls == "EAGLContext" && selStr == "setCurrentContext:") {
+            logHle(ctx, "HLE [EAGLContext setCurrentContext:] -> NO (OpenGL ES/Metal backend unimplemented)");
+            ctx.cpu.resumeFromShim(0);
             return true;
         }
     }
@@ -1513,6 +1557,50 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "setDevice:" || selStr == "setColorspace:" ||
             selStr == "setPresentsWithTransaction:" || selStr == "setAllowsNextDrawableTimeout:") {
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "CADisplayLink") {
+        if (selStr == "setPaused:") { ctx.runtime.setObjProp(rx, "paused", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "isPaused") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "paused", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "setPreferredFramesPerSecond:" || selStr == "setFrameInterval:") {
+            ctx.runtime.setObjProp(rx, selStr == "setFrameInterval:" ? "interval" : "fps", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "preferredFramesPerSecond") { uint64_t v = 60; ctx.runtime.getObjProp(rx, "fps", v); ctx.cpu.resumeFromShim(v); return true; }
+        if (selStr == "timestamp" || selStr == "targetTimestamp") { setDoubleRet(ctx, getRealUptimeSeconds()); return true; }
+        if (selStr == "duration") { setDoubleRet(ctx, 1.0 / 60.0); return true; }
+        if (selStr == "addToRunLoop:forMode:" || selStr == "removeFromRunLoop:forMode:" || selStr == "invalidate") {
+            logHle(ctx, "HLE [CADisplayLink " + selStr + "] (tracked)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "NSRunLoop") {
+        if (selStr == "addTimer:forMode:" || selStr == "performSelector:target:argument:order:modes:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "EAGLContext") {
+        if (selStr == "initWithAPI:" || selStr == "initWithAPI:sharegroup:") {
+            logHle(ctx, "HLE [EAGLContext " + selStr + "] -> nil (OpenGL ES/Metal backend unimplemented)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls.find("GestureRecognizer") != std::string::npos) {
+        if (selStr == "initWithTarget:action:" || selStr == "setDelegate:" ||
+            selStr == "setNumberOfTapsRequired:" || selStr == "setNumberOfTouchesRequired:" ||
+            selStr == "setMinimumNumberOfTouches:" || selStr == "setMaximumNumberOfTouches:" ||
+            selStr == "setCancelsTouchesInView:" || selStr == "setDelaysTouchesBegan:" ||
+            selStr == "setDelaysTouchesEnded:" || selStr == "setEnabled:") {
+            ctx.cpu.resumeFromShim(selStr == "initWithTarget:action:" ? rx : 0);
             return true;
         }
     }
