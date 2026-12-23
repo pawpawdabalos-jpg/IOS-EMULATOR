@@ -581,7 +581,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 uint64_t invokeFn = 0;
                 std::memcpy(&invokeFn, mem + blockPtr + 16, 8);
                 if (invokeFn != 0 && (invokeFn & (1ULL << 63)) == 0 && invokeFn + 4 <= memSize) {
-                    ctx.callReturnStack.push_back(st.x[30]);
+                    if (st.x[30] != 0) {
+                        ctx.callReturnStack.push_back(st.x[30]);
+                    }
                     std::ostringstream dn;
                     dn << "HLE _dispatch_once() -> invoking real block @ 0x" << std::hex << invokeFn
                        << std::dec << " (depth=" << ctx.callReturnStack.size() << ")";

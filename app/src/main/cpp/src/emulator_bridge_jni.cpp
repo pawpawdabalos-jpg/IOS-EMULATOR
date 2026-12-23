@@ -647,6 +647,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (!callReturnStack.empty()) {
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
+                if (resumePc == 0) {
+                    out += "  -> Method returned cleanly to sentinel LR=0.\n";
+                    break;
+                }
                 std::ostringstream rt;
                 rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
                    << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -671,6 +675,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (!callReturnStack.empty()) {
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
+                if (resumePc == 0) {
+                    out += "  -> Method returned cleanly to sentinel LR=0.\n";
+                    break;
+                }
                 std::ostringstream rt;
                 rt << "  <- returned to PC=0x" << std::hex << resumePc
                    << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -1699,11 +1707,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, selStr
                                     );
                                     if (methodImp != 0 && methodImp + 4 <= gCpu.memorySize()) {
-                                        callReturnStack.push_back(gCpu.state().x[30]);
+                                        const bool isTailCall = (gCpu.state().x[30] == 0);
+                                        if (!isTailCall) {
+                                            callReturnStack.push_back(gCpu.state().x[30]);
+                                        }
                                         std::ostringstream dn;
                                         dn << "-> dispatching -[" << instCls << " " << selStr
                                            << "] @ IMP=0x" << std::hex << methodImp
-                                           << std::dec << " (depth=" << callReturnStack.size() << ")";
+                                           << std::dec << (isTailCall ? " (tail-call, " : " (")
+                                           << "depth=" << callReturnStack.size() << ")";
                                         out += "  " + dn.str() + "\n";
                                         gCpu.enterMethod(
                                             methodImp,
@@ -1724,11 +1736,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         gCpu.memoryBase(), gCpu.memorySize(), metaCls, selStr
                                     );
                                     if (clsMethodImp != 0 && clsMethodImp + 4 <= gCpu.memorySize()) {
-                                        callReturnStack.push_back(gCpu.state().x[30]);
+                                        const bool isTailCall = (gCpu.state().x[30] == 0);
+                                        if (!isTailCall) {
+                                            callReturnStack.push_back(gCpu.state().x[30]);
+                                        }
                                         std::ostringstream dn;
                                         dn << "-> dispatching +[" << directClsName << " " << selStr
                                            << "] @ IMP=0x" << std::hex << clsMethodImp
-                                           << std::dec << " (depth=" << callReturnStack.size() << ")";
+                                           << std::dec << (isTailCall ? " (tail-call, " : " (")
+                                           << "depth=" << callReturnStack.size() << ")";
                                         out += "  " + dn.str() + "\n";
                                         gCpu.enterMethod(
                                             clsMethodImp,
