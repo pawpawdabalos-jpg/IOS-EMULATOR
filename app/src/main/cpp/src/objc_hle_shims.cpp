@@ -1112,12 +1112,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const std::string s = readGuestCStr(mem, memSize, st.x[0], 128);
         const double v = std::strtod(s.c_str(), nullptr);
         if (symName == "_strtof") {
-            const float f = static_cast<float>(v);
-            uint32_t bits = 0;
-            std::memcpy(&bits, &f, 4);
-            st.v[0].lo = static_cast<uint64_t>(bits);
-            st.v[0].hi = 0;
-            ctx.cpu.resumeFromShim(0);
+            setFloatRet(ctx, static_cast<float>(v));
         } else {
             setDoubleRet(ctx, v);
         }
