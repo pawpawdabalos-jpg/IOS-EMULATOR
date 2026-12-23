@@ -758,7 +758,9 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "canOpenURL:";
     }
     if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
-        return sel == "layer" || sel == "window" || sel == "superview" || sel == "subviews" ||
+        return sel == "initWithFrame:" || sel == "initWithCoder:" ||
+            sel == "frame" || sel == "bounds" ||
+            sel == "layer" || sel == "window" || sel == "superview" || sel == "subviews" ||
             sel == "center" || sel == "safeAreaInsets" || sel == "layoutMargins" ||
             sel == "alpha" || sel == "isHidden" || sel == "tag" || sel == "contentMode" ||
             sel == "setContentMode:" || sel == "isMultipleTouchEnabled" ||
@@ -1528,6 +1530,34 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") {
+        if (selStr == "initWithFrame:") {
+            const double x = ctx.cpu.getDoubleReg(0);
+            const double y = ctx.cpu.getDoubleReg(1);
+            const double w = ctx.cpu.getDoubleReg(2);
+            const double h = ctx.cpu.getDoubleReg(3);
+            ctx.runtime.setWindowFrame(rx, x, y, w, h);
+            std::ostringstream fn;
+            fn << "HLE [" << rxDesc << " initWithFrame:{{" << x << ", " << y << "}, {" << w << ", " << h << "}}] -> self";
+            logHle(ctx, fn.str());
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "initWithCoder:") {
+            logHle(ctx, "HLE [" + rxDesc + " initWithCoder:] -> self");
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "frame" || selStr == "bounds") {
+            double x = 0.0, y = 0.0, w = ctx.runtime.displayWidthPt(), h = ctx.runtime.displayHeightPt();
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            const double outX = (selStr == "bounds") ? 0.0 : x;
+            const double outY = (selStr == "bounds") ? 0.0 : y;
+            setRectRet(ctx, outX, outY, w, h);
+            std::ostringstream fn;
+            fn << "HLE [" << rxDesc << " " << selStr << "] -> CGRect{{" << outX << ", " << outY << "}, {" << w << ", " << h << "}} (D0..D3)";
+            logHle(ctx, fn.str());
+            return true;
+        }
         if (selStr == "layer") {
             const uint64_t lh = ctx.runtime.getOrCreateViewLayer(rx, "CALayer");
             logHle(ctx, "HLE [" + rxDesc + " layer] -> Instance(CALayer)");
@@ -1764,6 +1794,7 @@ bool tryHandleExtendedObjcMsgSend(
             uint64_t v = 0;
             if (!ctx.runtime.getObjProp(rx, "view", v) || v == 0) {
                 v = ctx.runtime.createObjectInstance("UIView", 0);
+                ctx.runtime.setWindowFrame(v, 0.0, 0.0, ctx.runtime.displayWidthPt(), ctx.runtime.displayHeightPt());
                 ctx.runtime.setObjProp(rx, "view", v);
             }
             ctx.cpu.resumeFromShim(v);
