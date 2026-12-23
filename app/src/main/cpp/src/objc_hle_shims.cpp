@@ -2973,10 +2973,34 @@ bool tryHandleExtendedObjcMsgSend(
             selStr == "newRenderPipelineStateWithDescriptor:options:reflection:error:" ||
             selStr == "newComputePipelineStateWithFunction:error:") {
             std::string detail;
-            if (selStr == "newLibraryWithFile:error:") readObjcStrOrCFStr(ctx, st.x[2], detail);
+            std::string libAudit;
+            if (selStr == "newLibraryWithFile:error:") {
+                readObjcStrOrCFStr(ctx, st.x[2], detail);
+            } else if (selStr == "newDefaultLibrary" || selStr == "newDefaultLibraryWithBundle:error:") {
+                const std::string& bundleDir = ctx.runtime.appBundlePath();
+                if (!bundleDir.empty()) {
+                    detail = bundleDir + (bundleDir.back() == '/' ? "" : "/") + "default.metallib";
+                }
+            }
+            if (!detail.empty() &&
+                (selStr == "newDefaultLibrary" || selStr == "newDefaultLibraryWithBundle:error:" ||
+                 selStr == "newLibraryWithFile:error:")) {
+                const MetalLibrarySummary lib = inspectMetalLibraryFile(detail);
+                if (lib.valid) {
+                    libAudit = " [MTLB v" + std::to_string(lib.versionMajor) + "." +
+                               std::to_string(lib.versionMinor) +
+                               ", funcs=" + std::to_string(lib.functionCount) +
+                               " (V=" + std::to_string(lib.vertexCount) +
+                               " F=" + std::to_string(lib.fragmentCount) +
+                               " K=" + std::to_string(lib.kernelCount) + ")" +
+                               ", AIR=" + (lib.hasAirBitcodeMagic ? "YES" : "NO") + "]";
+                } else {
+                    libAudit = " [metallib: " + lib.error + "]";
+                }
+            }
             logHle(ctx, "HLE [MTLDevice " + selStr +
                    (detail.empty() ? "" : " \"" + detail + "\"") +
-                   "] -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+                   "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
             ctx.cpu.resumeFromShim(0);
             return true;
         }

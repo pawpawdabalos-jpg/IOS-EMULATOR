@@ -220,6 +220,8 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
 // D. Metal to Vulkan Graphics Backend
 struct VulkanDeviceInfo {
     bool ok = false;
+    bool logicalDeviceCreated = false;
+    bool commandPoolCreated = false;
     std::string deviceName;
     uint32_t vendorId = 0;
     uint32_t deviceId = 0;
@@ -227,8 +229,38 @@ struct VulkanDeviceInfo {
     uint32_t apiMinor = 0;
     uint64_t deviceLocalMemBytes = 0;
     uint32_t maxImageDimension2D = 0;
+    uint32_t maxBoundDescriptorSets = 0;
+    uint32_t maxVertexInputAttributes = 0;
+    uint32_t maxColorAttachments = 0;
+    uint32_t graphicsQueueFamilyIndex = 0;
     bool hasGraphicsQueue = false;
+    bool samplerAnisotropy = false;
+    bool astcLdr = false;
+    bool logicOp = false;
+    std::string error;
 };
+
+struct MetalLibrarySummary {
+    bool valid = false;
+    std::string path;
+    std::string fileName;
+    uint64_t fileSizeBytes = 0;
+    uint16_t versionMajor = 0;
+    uint16_t versionMinor = 0;
+    uint8_t fileType = 0;
+    uint64_t bitcodeSizeBytes = 0;
+    bool hasAirBitcodeMagic = false;
+    uint32_t functionCount = 0;
+    uint32_t vertexCount = 0;
+    uint32_t fragmentCount = 0;
+    uint32_t kernelCount = 0;
+    uint32_t otherCount = 0;
+    std::vector<std::string> sampleFunctions;
+    std::string error;
+};
+
+MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath);
+std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles = 8);
 
 class MetalVulkanBackend {
 public:

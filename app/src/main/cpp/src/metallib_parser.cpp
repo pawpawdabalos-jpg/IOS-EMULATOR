@@ -1,0 +1,221 @@
+#include "loko2k_subsystems.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <dirent.h>
+#include <fstream>
+#include <sys/stat.h>
+
+namespace loko2k {
+
+namespace {
+
+uint16_t readU16LE(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t readU32LE(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint64_t readU64LE(const uint8_t* p) {
+    return static_cast<uint64_t>(readU32LE(p)) |
+           (static_cast<uint64_t>(readU32LE(p + 4)) << 32);
+}
+
+bool hasSuffixCaseInsensitive(const std::string& name, const std::string& suffix) {
+    if (name.size() < suffix.size()) return false;
+    const size_t offset = name.size() - suffix.size();
+    for (size_t i = 0; i < suffix.size(); ++i) {
+        char a = name[offset + i];
+        char b = suffix[i];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+std::string baseNameOf(const std::string& path) {
+    const size_t pos = path.find_last_of("/\\");
+    return (pos == std::string::npos) ? path : path.substr(pos + 1);
+}
+
+void scanDirRecursive(
+    const std::string& dir,
+    int depth,
+    int maxDepth,
+    size_t maxFiles,
+    std::vector<std::string>& outPaths
+) {
+    if (depth > maxDepth || outPaths.size() >= maxFiles || dir.empty()) return;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+
+    std::vector<std::string> subDirs;
+    struct dirent* ent = nullptr;
+    while ((ent = readdir(d)) != nullptr && outPaths.size() < maxFiles) {
+        const std::string name = ent->d_name;
+        if (name == "." || name == "..") continue;
+        const std::string full = dir + (dir.back() == '/' ? "" : "/") + name;
+        struct stat st{};
+        if (stat(full.c_str(), &st) != 0) continue;
+        if (S_ISREG(st.st_mode)) {
+            if (hasSuffixCaseInsensitive(name, ".metallib")) {
+                outPaths.push_back(full);
+            }
+        } else if (S_ISDIR(st.st_mode) && depth < maxDepth) {
+            subDirs.push_back(full);
+        }
+    }
+    closedir(d);
+
+    std::sort(subDirs.begin(), subDirs.end());
+    for (const auto& sub : subDirs) {
+        if (outPaths.size() >= maxFiles) break;
+        scanDirRecursive(sub, depth + 1, maxDepth, maxFiles, outPaths);
+    }
+}
+
+} // namespace
+
+MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
+    MetalLibrarySummary out;
+    out.path = filePath;
+    out.fileName = baseNameOf(filePath);
+
+    struct stat st{};
+    if (stat(filePath.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        out.error = "File not found";
+        return out;
+    }
+    out.fileSizeBytes = static_cast<uint64_t>(st.st_size);
+    if (out.fileSizeBytes < 88) {
+        out.error = "File too small for MTLB header (" + std::to_string(out.fileSizeBytes) + " B)";
+        return out;
+    }
+
+    std::ifstream ifs(filePath, std::ios::binary);
+    if (!ifs.is_open()) {
+        out.error = "Unable to open file";
+        return out;
+    }
+
+    uint8_t hdr[88]{};
+    ifs.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+    if (ifs.gcount() != static_cast<std::streamsize>(sizeof(hdr))) {
+        out.error = "Short read on MTLB header";
+        return out;
+    }
+
+    if (std::memcmp(hdr, "MTLB", 4) != 0) {
+        out.error = "Invalid magic (expected MTLB)";
+        return out;
+    }
+
+    out.valid = true;
+    out.versionMajor = readU16LE(hdr + 0x06);
+    out.versionMinor = readU16LE(hdr + 0x08);
+    out.fileType = hdr[0x0A];
+
+    const uint64_t funcListOffset = readU64LE(hdr + 0x18);
+    const uint64_t funcListSize = readU64LE(hdr + 0x20);
+    const uint64_t bitcodeOffset = readU64LE(hdr + 0x48);
+    const uint64_t bitcodeSize = readU64LE(hdr + 0x50);
+    out.bitcodeSizeBytes = bitcodeSize;
+
+    // Inspect LLVM/AIR bitcode header magic without reading the whole shader payload.
+    if (bitcodeSize >= 4 && bitcodeOffset < out.fileSizeBytes &&
+        out.fileSizeBytes - bitcodeOffset >= 4) {
+        uint8_t magic[4]{};
+        ifs.seekg(static_cast<std::streamoff>(bitcodeOffset), std::ios::beg);
+        ifs.read(reinterpret_cast<char*>(magic), sizeof(magic));
+        if (ifs.gcount() == 4) {
+            const bool isRawBitcode = (magic[0] == 'B' && magic[1] == 'C' && magic[2] == 0xC0 && magic[3] == 0xDE);
+            const bool isBitcodeWrapper = (magic[0] == 0xDE && magic[1] == 0xC0 && magic[2] == 0x17 && magic[3] == 0x0B);
+            out.hasAirBitcodeMagic = isRawBitcode || isBitcodeWrapper;
+        }
+    }
+
+    // Parse function list TLV directory (capped at 16 MB for safe mobile memory usage).
+    constexpr uint64_t kMaxFuncListBytes = 16ULL * 1024ULL * 1024ULL;
+    if (funcListSize >= 4 && funcListSize <= kMaxFuncListBytes &&
+        funcListOffset < out.fileSizeBytes &&
+        out.fileSizeBytes - funcListOffset >= funcListSize) {
+        std::vector<uint8_t> buf(static_cast<size_t>(funcListSize));
+        ifs.seekg(static_cast<std::streamoff>(funcListOffset), std::ios::beg);
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(funcListSize));
+        if (static_cast<uint64_t>(ifs.gcount()) == funcListSize) {
+            const uint32_t declaredCount = std::min<uint32_t>(readU32LE(buf.data()), 200000U);
+            size_t pos = 4;
+            for (uint32_t i = 0; i < declaredCount && pos + 4 <= buf.size(); ++i) {
+                const uint32_t entryLen = readU32LE(buf.data() + pos);
+                if (entryLen < 4 || pos + entryLen > buf.size()) break;
+                const size_t entryEnd = pos + entryLen;
+                size_t cur = pos + 4;
+                std::string fnName;
+                bool hasType = false;
+                uint8_t fnType = 0xFF;
+
+                while (cur + 4 <= entryEnd) {
+                    const char* tag = reinterpret_cast<const char*>(buf.data() + cur);
+                    cur += 4;
+                    if (std::memcmp(tag, "ENDT", 4) == 0) break;
+                    if (cur + 2 > entryEnd) break;
+                    const uint16_t tagLen = readU16LE(buf.data() + cur);
+                    cur += 2;
+                    if (cur + tagLen > entryEnd) break;
+                    if (std::memcmp(tag, "NAME", 4) == 0 && tagLen > 0) {
+                        const char* raw = reinterpret_cast<const char*>(buf.data() + cur);
+                        size_t sLen = tagLen;
+                        if (raw[sLen - 1] == '\0') sLen -= 1;
+                        fnName.assign(raw, sLen);
+                    } else if (std::memcmp(tag, "TYPE", 4) == 0 && tagLen >= 1) {
+                        hasType = true;
+                        fnType = buf[cur];
+                    }
+                    cur += tagLen;
+                }
+
+                out.functionCount++;
+                if (hasType) {
+                    switch (fnType) {
+                        case 0: out.vertexCount++; break;
+                        case 1: out.fragmentCount++; break;
+                        case 2: out.kernelCount++; break;
+                        default: out.otherCount++; break;
+                    }
+                } else {
+                    out.otherCount++;
+                }
+
+                if (!fnName.empty() && out.sampleFunctions.size() < 10) {
+                    out.sampleFunctions.push_back(fnName);
+                }
+
+                pos = entryEnd;
+            }
+        }
+    }
+
+    return out;
+}
+
+std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles) {
+    std::vector<std::string> paths;
+    scanDirRecursive(bundleDir, 0, 2, maxFiles, paths);
+    std::sort(paths.begin(), paths.end());
+
+    std::vector<MetalLibrarySummary> results;
+    results.reserve(paths.size());
+    for (const auto& p : paths) {
+        results.push_back(inspectMetalLibraryFile(p));
+    }
+    return results;
+}
+
+} // namespace loko2k

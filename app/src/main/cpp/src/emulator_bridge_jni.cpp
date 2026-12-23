@@ -627,6 +627,57 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     gRuntime.resetShimState();
     gRuntime.setAppBundlePaths(path);
+    {
+        const auto vk = loko2k::MetalVulkanBackend::probeDeviceInfo();
+        out += "=== Metal / Vulkan Real Readiness Audit ===\n";
+        if (vk.ok) {
+            out += "Vulkan GPU: " + vk.deviceName +
+                   " | API " + std::to_string(vk.apiMajor) + "." + std::to_string(vk.apiMinor) +
+                   " | VRAM " + std::to_string(vk.deviceLocalMemBytes / (1024ULL * 1024ULL)) + " MB\n";
+            out += "Vulkan Queue/Device: gfxFamily=" + std::to_string(vk.graphicsQueueFamilyIndex) +
+                   " | VkDevice=" + (vk.logicalDeviceCreated ? "OK" : "FAIL") +
+                   " | CmdPool=" + (vk.commandPoolCreated ? "OK" : "FAIL") +
+                   (vk.error.empty() ? "" : " (" + vk.error + ")") + "\n";
+            out += "Vulkan Limits: maxTex=" + std::to_string(vk.maxImageDimension2D) +
+                   " | colorAtt=" + std::to_string(vk.maxColorAttachments) +
+                   " | vtxAttr=" + std::to_string(vk.maxVertexInputAttributes) +
+                   " | descSets=" + std::to_string(vk.maxBoundDescriptorSets) +
+                   " | ASTC=" + (vk.astcLdr ? "YES" : "NO") +
+                   " | aniso=" + (vk.samplerAnisotropy ? "YES" : "NO") + "\n";
+        } else {
+            out += "Vulkan GPU: physical device probe failed.\n";
+        }
+        const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 6);
+        if (libs.empty()) {
+            out += "Metal Libraries (.metallib): none found within bundle depth<=2 (" + gRuntime.appBundlePath() + ")\n";
+        } else {
+            out += "Metal Libraries (.metallib): " + std::to_string(libs.size()) + " found\n";
+            for (const auto& lib : libs) {
+                if (lib.valid) {
+                    out += "  - " + lib.fileName + " (" + std::to_string(lib.fileSizeBytes / 1024ULL) +
+                           " KB) MTLB v" + std::to_string(lib.versionMajor) + "." + std::to_string(lib.versionMinor) +
+                           " | funcs=" + std::to_string(lib.functionCount) +
+                           " (V=" + std::to_string(lib.vertexCount) +
+                           " F=" + std::to_string(lib.fragmentCount) +
+                           " K=" + std::to_string(lib.kernelCount) +
+                           " O=" + std::to_string(lib.otherCount) + ")" +
+                           " | bitcode=" + std::to_string(lib.bitcodeSizeBytes / 1024ULL) + " KB" +
+                           " (AIR=" + (lib.hasAirBitcodeMagic ? "YES" : "NO") + ")\n";
+                    if (!lib.sampleFunctions.empty()) {
+                        std::string sfn;
+                        for (size_t si = 0; si < lib.sampleFunctions.size() && si < 6; ++si) {
+                            if (si > 0) sfn += ", ";
+                            sfn += lib.sampleFunctions[si];
+                        }
+                        out += "    samples: " + sfn + "\n";
+                    }
+                } else {
+                    out += "  - " + lib.fileName + " (" + std::to_string(lib.fileSizeBytes / 1024ULL) +
+                           " KB) invalid: " + lib.error + "\n";
+                }
+            }
+        }
+    }
     uint64_t lastInspectedClassPtr = 0;
     uint64_t nextHeapAddr = 0x1E000000ULL;
     const uint64_t heapArenaEnd = 0x1F6FFF00ULL;

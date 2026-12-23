@@ -59,15 +59,20 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                 }
             }
 
+            VkPhysicalDeviceFeatures feats{};
+            vkGetPhysicalDeviceFeatures(chosen, &feats);
+
             uint32_t qCount = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(chosen, &qCount, nullptr);
             bool hasGfx = false;
+            uint32_t gfxFamilyIdx = 0;
             if (qCount > 0) {
                 std::vector<VkQueueFamilyProperties> qf(qCount);
                 vkGetPhysicalDeviceQueueFamilyProperties(chosen, &qCount, qf.data());
-                for (const auto& q : qf) {
-                    if ((q.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+                for (uint32_t qi = 0; qi < qCount; ++qi) {
+                    if ((qf[qi].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
                         hasGfx = true;
+                        gfxFamilyIdx = qi;
                         break;
                     }
                 }
@@ -81,7 +86,52 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
             cached.apiMinor = VK_VERSION_MINOR(chosenProps.apiVersion);
             cached.deviceLocalMemBytes = localBytes;
             cached.maxImageDimension2D = chosenProps.limits.maxImageDimension2D;
+            cached.maxBoundDescriptorSets = chosenProps.limits.maxBoundDescriptorSets;
+            cached.maxVertexInputAttributes = chosenProps.limits.maxVertexInputAttributes;
+            cached.maxColorAttachments = chosenProps.limits.maxColorAttachments;
+            cached.graphicsQueueFamilyIndex = gfxFamilyIdx;
             cached.hasGraphicsQueue = hasGfx;
+            cached.samplerAnisotropy = (feats.samplerAnisotropy == VK_TRUE);
+            cached.astcLdr = (feats.textureCompressionASTC_LDR == VK_TRUE);
+            cached.logicOp = (feats.logicOp == VK_TRUE);
+
+            if (hasGfx) {
+                const float queuePriority = 1.0f;
+                VkDeviceQueueCreateInfo qci{};
+                qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+                qci.queueFamilyIndex = gfxFamilyIdx;
+                qci.queueCount = 1;
+                qci.pQueuePriorities = &queuePriority;
+
+                VkDeviceCreateInfo dci{};
+                dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+                dci.queueCreateInfoCount = 1;
+                dci.pQueueCreateInfos = &qci;
+
+                VkDevice logicalDevice = VK_NULL_HANDLE;
+                const VkResult devRes = vkCreateDevice(chosen, &dci, nullptr, &logicalDevice);
+                if (devRes == VK_SUCCESS && logicalDevice != VK_NULL_HANDLE) {
+                    cached.logicalDeviceCreated = true;
+                    VkQueue gfxQueue = VK_NULL_HANDLE;
+                    vkGetDeviceQueue(logicalDevice, gfxFamilyIdx, 0, &gfxQueue);
+
+                    VkCommandPoolCreateInfo pci{};
+                    pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                    pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+                    pci.queueFamilyIndex = gfxFamilyIdx;
+                    VkCommandPool cmdPool = VK_NULL_HANDLE;
+                    if (vkCreateCommandPool(logicalDevice, &pci, nullptr, &cmdPool) == VK_SUCCESS &&
+                        cmdPool != VK_NULL_HANDLE) {
+                        cached.commandPoolCreated = true;
+                        vkDestroyCommandPool(logicalDevice, cmdPool, nullptr);
+                    } else {
+                        cached.error = "vkCreateCommandPool failed";
+                    }
+                    vkDestroyDevice(logicalDevice, nullptr);
+                } else {
+                    cached.error = "vkCreateDevice failed (VkResult=" + std::to_string(static_cast<int>(devRes)) + ")";
+                }
+            }
         }
     }
 
@@ -99,7 +149,12 @@ std::string MetalVulkanBackend::probeVulkan() {
             << " (Vulkan " << info.apiMajor << "." << info.apiMinor
             << ", VRAM " << (info.deviceLocalMemBytes / (1024ULL * 1024ULL)) << " MB"
             << ", maxTex " << info.maxImageDimension2D << "px"
-            << (info.hasGraphicsQueue ? ", gfxQueue=OK" : ", gfxQueue=MISSING")
+            << ", VkDevice=" << (info.logicalDeviceCreated ? "OK" : "FAIL")
+            << ", CmdPool=" << (info.commandPoolCreated ? "OK" : "FAIL")
+            << ", ASTC=" << (info.astcLdr ? "YES" : "NO")
+            << ", aniso=" << (info.samplerAnisotropy ? "YES" : "NO")
+            << ", colorAtt=" << info.maxColorAttachments
+            << ", vtxAttr=" << info.maxVertexInputAttributes
             << "). Metal AIR -> SPIR-V shader translator not yet integrated.";
         return oss.str();
     }
@@ -130,6 +185,9 @@ EngineStatus MetalVulkanBackend::initialize(const std::string& resolutionScale, 
     if (info.ok) {
         outReport = "Vulkan GPU probed OK (" + info.deviceName + " · Vulkan " +
                     std::to_string(info.apiMajor) + "." + std::to_string(info.apiMinor) +
+                    " · VkDevice=" + (info.logicalDeviceCreated ? "OK" : "FAIL") +
+                    " · CmdPool=" + (info.commandPoolCreated ? "OK" : "FAIL") +
+                    " · ASTC=" + (info.astcLdr ? "YES" : "NO") +
                     "), but Metal AIR -> SPIR-V shader translation and Vulkan swapchain rendering are not implemented yet.";
     } else {
         outReport = "Vulkan probe OK, but Metal compatibility layer (MTLDevice, MTLCommandQueue, "
