@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -1617,11 +1618,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 if (readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), rx, sVal)) {
                                     if (selStr == "UTF8String" || selStr == "cStringUsingEncoding:") {
                                         const size_t need = sVal.size() + 1u;
-                                        if (nextCStringAddr + need <= cStringArenaEnd &&
-                                            nextCStringAddr + need <= gCpu.memorySize()) {
+                                        const uint64_t step = (static_cast<uint64_t>(need) + 15ULL) & ~15ULL;
+                                        if (nextCStringAddr <= cStringArenaEnd &&
+                                            cStringArenaEnd - nextCStringAddr >= step &&
+                                            nextCStringAddr <= gCpu.memorySize() &&
+                                            gCpu.memorySize() - nextCStringAddr >= need) {
                                             const uint64_t outPtr = nextCStringAddr;
                                             std::memcpy(gCpu.memoryBase() + outPtr, sVal.c_str(), need);
-                                            nextCStringAddr += (need + 15ULL) & ~15ULL;
+                                            nextCStringAddr += step;
                                             std::ostringstream sn;
                                             sn << "HLE objc_msgSend([NSString(\"" << sVal << "\") " << selStr
                                                << "]) -> 0x" << std::hex << outPtr;

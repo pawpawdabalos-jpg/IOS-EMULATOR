@@ -592,7 +592,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_malloc_default_zone" || symName == "_malloc_create_zone") {
-        ctx.cpu.resumeFromShim(ctx.runtime.allocSyntheticObject("NSObject", "malloc_zone"));
+        const uint64_t zone = (symName == "_malloc_default_zone")
+            ? ctx.runtime.getOrCreateSingleton("malloc_zone")
+            : ctx.runtime.createObjectInstance("malloc_zone", 0);
+        ctx.cpu.resumeFromShim(zone);
         return true;
     }
     if (symName == "_malloc_set_zone_name" || symName == "_malloc_zone_check" ||
@@ -608,7 +611,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             const size_t cap = std::min(maxN, memSize - static_cast<size_t>(dst));
             if (symName == "_strncpy") {
                 std::strncpy(reinterpret_cast<char*>(mem + dst), reinterpret_cast<const char*>(mem + src), cap);
-            } else {
+            } else if (cap > 0) {
                 const size_t len = strnlen(reinterpret_cast<const char*>(mem + src), std::min(cap - 1u, memSize - static_cast<size_t>(src)));
                 std::memcpy(mem + dst, mem + src, len);
                 mem[dst + len] = '\0';
