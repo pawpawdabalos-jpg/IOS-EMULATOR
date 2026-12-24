@@ -448,6 +448,8 @@ std::string describeGuestOffset(
             }
         }
     }
+    if (addr >= 0x1F800000ULL && addr < 0x1F900000ULL) return "hleObjcObj";
+    if (addr >= 0x1F900000ULL && addr < 0x1FA00000ULL) return "hleFilePtr";
     if (addr >= 0x20000000ULL && addr < 0x3E000000ULL) return "guestHeap";
     if (addr >= 0x3E700000ULL && addr < 0x3E7FFF00ULL) return "guestCString";
     if (addr >= 0x3F000000ULL && addr < 0x40000000ULL) return "guestStack";
@@ -910,8 +912,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int initStepsUsed = 0;
     int curInitSteps = 0;
     int mainHeadLogged = 0;
-    constexpr int kMaxInitTotalSteps = 1200000;
-    constexpr int kMaxStepsPerInit = 20000;
+    constexpr int kMaxInitTotalSteps = 1800000;
+    constexpr int kMaxStepsPerInit = 45000;
     constexpr size_t kMaxInitTrapLogs = 15u;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
     const loko2k::Arm64CpuState initBaseState = gCpu.state();

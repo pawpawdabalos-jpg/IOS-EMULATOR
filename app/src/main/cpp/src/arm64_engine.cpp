@@ -804,7 +804,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = base + off;
         if (addr + 1u > memorySize_) {
-            outError = std::string(isLoad ? "LDRB" : "STRB") + " memory access out of mapped guest arena bounds.";
+            std::ostringstream eo;
+            eo << (isLoad ? "LDRB" : "STRB") << " OOB addr=0x" << std::hex << addr
+               << " base(" << (rn == 31 ? "SP" : ("X" + std::to_string(rn))) << ")=0x" << base
+               << " off=0x" << off;
+            outError = eo.str();
             state_.halted = true;
             return EngineStatus::MemoryAllocationFailed;
         }

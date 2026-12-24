@@ -805,6 +805,46 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_kCFLocaleCalendar") extraStrConst = "kCFLocaleCalendarKey";
     else if (symName == "_kCFLocaleCollationIdentifier") extraStrConst = "kCFLocaleCollationIdentifierKey";
     else if (symName == "_kCFLocaleUsesMetricSystem") extraStrConst = "kCFLocaleUsesMetricSystemKey";
+    else if (symName == "_NSURLIsExcludedFromBackupKey") extraStrConst = "NSURLIsExcludedFromBackupKey";
+    else if (symName == "_NSURLIsDirectoryKey") extraStrConst = "NSURLIsDirectoryKey";
+    else if (symName == "_NSURLIsRegularFileKey") extraStrConst = "NSURLIsRegularFileKey";
+    else if (symName == "_NSURLIsSymbolicLinkKey") extraStrConst = "NSURLIsSymbolicLinkKey";
+    else if (symName == "_NSURLIsReadableKey") extraStrConst = "NSURLIsReadableKey";
+    else if (symName == "_NSURLIsWritableKey") extraStrConst = "NSURLIsWritableKey";
+    else if (symName == "_NSURLIsExecutableKey") extraStrConst = "NSURLIsExecutableKey";
+    else if (symName == "_NSURLIsHiddenKey") extraStrConst = "NSURLIsHiddenKey";
+    else if (symName == "_NSURLNameKey") extraStrConst = "NSURLNameKey";
+    else if (symName == "_NSURLLocalizedNameKey") extraStrConst = "NSURLLocalizedNameKey";
+    else if (symName == "_NSURLPathKey") extraStrConst = "NSURLPathKey";
+    else if (symName == "_NSURLFileSizeKey") extraStrConst = "NSURLFileSizeKey";
+    else if (symName == "_NSURLTotalFileSizeKey") extraStrConst = "NSURLTotalFileSizeKey";
+    else if (symName == "_NSURLFileAllocatedSizeKey") extraStrConst = "NSURLFileAllocatedSizeKey";
+    else if (symName == "_NSURLContentModificationDateKey") extraStrConst = "NSURLContentModificationDateKey";
+    else if (symName == "_NSURLCreationDateKey") extraStrConst = "NSURLCreationDateKey";
+    else if (symName == "_NSURLContentAccessDateKey") extraStrConst = "NSURLContentAccessDateKey";
+    else if (symName == "_NSURLTypeIdentifierKey") extraStrConst = "NSURLTypeIdentifierKey";
+    else if (symName == "_NSURLFileResourceTypeKey") extraStrConst = "NSURLFileResourceTypeKey";
+    else if (symName == "_NSURLFileResourceTypeRegular") extraStrConst = "NSURLFileResourceTypeRegular";
+    else if (symName == "_NSURLFileResourceTypeDirectory") extraStrConst = "NSURLFileResourceTypeDirectory";
+    else if (symName == "_NSURLVolumeAvailableCapacityKey") extraStrConst = "NSURLVolumeAvailableCapacityKey";
+    else if (symName == "_NSURLVolumeAvailableCapacityForImportantUsageKey") extraStrConst = "NSURLVolumeAvailableCapacityForImportantUsageKey";
+    else if (symName == "_NSURLVolumeTotalCapacityKey") extraStrConst = "NSURLVolumeTotalCapacityKey";
+    else if (symName == "_NSFileCreationDate") extraStrConst = "NSFileCreationDate";
+    else if (symName == "_NSFilePosixPermissions") extraStrConst = "NSFilePosixPermissions";
+    else if (symName == "_NSFileReferenceCount") extraStrConst = "NSFileReferenceCount";
+    else if (symName == "_NSFileOwnerAccountName") extraStrConst = "NSFileOwnerAccountName";
+    else if (symName == "_NSFileGroupOwnerAccountName") extraStrConst = "NSFileGroupOwnerAccountName";
+    else if (symName == "_NSFileSystemNumber") extraStrConst = "NSFileSystemNumber";
+    else if (symName == "_NSFileSystemFileNumber") extraStrConst = "NSFileSystemFileNumber";
+    else if (symName == "_NSFileImmutable") extraStrConst = "NSFileImmutable";
+    else if (symName == "_NSFileAppendOnly") extraStrConst = "NSFileAppendOnly";
+    else if (symName == "_kCFURLIsExcludedFromBackupKey") extraStrConst = "NSURLIsExcludedFromBackupKey";
+    else if (symName == "_kCFURLIsDirectoryKey") extraStrConst = "NSURLIsDirectoryKey";
+    else if (symName == "_kCFURLNameKey") extraStrConst = "NSURLNameKey";
+    else if (symName == "_kCFURLFileSizeKey") extraStrConst = "NSURLFileSizeKey";
+    else if (symName == "_kCFURLPathKey") extraStrConst = "NSURLPathKey";
+    else if (symName == "_kCFURLContentModificationDateKey") extraStrConst = "NSURLContentModificationDateKey";
+    else if (symName == "_kCFURLCreationDateKey") extraStrConst = "NSURLCreationDateKey";
     if (extraStrConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(extraStrConst);
         ctx.cpu.completeDataBindLoad(destReg, h);
@@ -4133,7 +4173,11 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "URLByStandardizingPath" || sel == "URLByResolvingSymlinksInPath" ||
             sel == "absoluteURL" || sel == "fileSystemRepresentation" ||
             sel == "getFileSystemRepresentation:maxLength:" || sel == "isFileURL" ||
-            sel == "checkResourceIsReachableAndReturnError:";
+            sel == "checkResourceIsReachableAndReturnError:" ||
+            sel == "setResourceValue:forKey:error:" ||
+            sel == "setResourceValues:error:" ||
+            sel == "getResourceValue:forKey:error:" ||
+            sel == "resourceValuesForKeys:error:";
     }
     if (clsName == "NSFileManager") {
         return sel == "fileExistsAtPath:" || sel == "fileExistsAtPath:isDirectory:" ||
@@ -5714,7 +5758,120 @@ bool tryHandleExtendedObjcMsgSend(
                 struct stat sb{};
                 exists = (::stat(p.c_str(), &sb) == 0);
             }
+            if (!exists && inGuestRange(st.x[2], 8, memSize)) {
+                const uint64_t errH = ctx.runtime.createObjectInstance("NSError", 0);
+                ctx.runtime.setObjProp(errH, "code", 260ULL); // NSFileReadNoSuchFileError
+                std::memcpy(mem + st.x[2], &errH, 8);
+            } else if (inGuestRange(st.x[2], 8, memSize)) {
+                const uint64_t z = 0;
+                std::memcpy(mem + st.x[2], &z, 8);
+            }
             ctx.cpu.resumeFromShim(exists ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "setResourceValue:forKey:error:") {
+            std::string key;
+            readObjcStrOrCFStr(ctx, st.x[3], key);
+            if (!key.empty()) {
+                ctx.runtime.setObjProp(rx, "res:" + key, st.x[2]);
+            }
+            if (inGuestRange(st.x[4], 8, memSize)) {
+                const uint64_t z = 0;
+                std::memcpy(mem + st.x[4], &z, 8);
+            }
+            logHle(ctx, "HLE [NSURL setResourceValue:forKey:\"" + key + "\"] -> YES");
+            ctx.cpu.resumeFromShim(1ULL);
+            return true;
+        }
+        if (selStr == "setResourceValues:error:") {
+            const auto* dict = ctx.runtime.dictItems(st.x[2]);
+            if (dict) {
+                for (const auto& kv : *dict) {
+                    ctx.runtime.setObjProp(rx, "res:" + kv.first, kv.second);
+                }
+            }
+            if (inGuestRange(st.x[3], 8, memSize)) {
+                const uint64_t z = 0;
+                std::memcpy(mem + st.x[3], &z, 8);
+            }
+            ctx.cpu.resumeFromShim(1ULL);
+            return true;
+        }
+        if (selStr == "getResourceValue:forKey:error:") {
+            std::string key;
+            readObjcStrOrCFStr(ctx, st.x[3], key);
+            uint64_t outVal = 0;
+            bool found = false;
+            if (!key.empty() && ctx.runtime.getObjProp(rx, "res:" + key, outVal)) {
+                found = true;
+            } else if (isFile != 0 && isSafeBundlePath(ctx, p)) {
+                struct stat sb{};
+                if (::stat(p.c_str(), &sb) == 0) {
+                    if (key == "NSURLIsDirectoryKey") {
+                        outVal = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(outVal, "intVal", S_ISDIR(sb.st_mode) ? 1ULL : 0ULL);
+                        found = true;
+                    } else if (key == "NSURLIsRegularFileKey") {
+                        outVal = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(outVal, "intVal", S_ISREG(sb.st_mode) ? 1ULL : 0ULL);
+                        found = true;
+                    } else if (key == "NSURLFileSizeKey") {
+                        outVal = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(outVal, "intVal", static_cast<uint64_t>(sb.st_size));
+                        found = true;
+                    } else if (key == "NSURLPathKey") {
+                        outVal = ctx.runtime.createStringObject(p);
+                        found = true;
+                    } else if (key == "NSURLNameKey") {
+                        const size_t sl = p.find_last_of('/');
+                        outVal = ctx.runtime.createStringObject(sl == std::string::npos ? p : p.substr(sl + 1));
+                        found = true;
+                    } else if (key == "NSURLIsExcludedFromBackupKey") {
+                        outVal = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(outVal, "intVal", 0ULL);
+                        found = true;
+                    }
+                }
+            }
+            if (inGuestRange(st.x[2], 8, memSize)) {
+                std::memcpy(mem + st.x[2], &outVal, 8);
+            }
+            if (inGuestRange(st.x[4], 8, memSize)) {
+                const uint64_t z = 0;
+                std::memcpy(mem + st.x[4], &z, 8);
+            }
+            ctx.cpu.resumeFromShim(found ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "resourceValuesForKeys:error:") {
+            const uint64_t d = ctx.runtime.createObjectInstance("NSMutableDictionary", 0);
+            struct stat sb{};
+            const bool ok = (isFile != 0 && isSafeBundlePath(ctx, p) && ::stat(p.c_str(), &sb) == 0);
+            if (const auto* keys = ctx.runtime.arrayItems(st.x[2])) {
+                for (uint64_t kh : *keys) {
+                    std::string key;
+                    if (!readObjcStrOrCFStr(ctx, kh, key) || key.empty()) continue;
+                    uint64_t val = 0;
+                    if (ctx.runtime.getObjProp(rx, "res:" + key, val)) {
+                        ctx.runtime.dictSet(d, key, val);
+                    } else if (ok && key == "NSURLIsDirectoryKey") {
+                        const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(n, "intVal", S_ISDIR(sb.st_mode) ? 1ULL : 0ULL);
+                        ctx.runtime.dictSet(d, key, n);
+                    } else if (ok && key == "NSURLFileSizeKey") {
+                        const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+                        ctx.runtime.setObjProp(n, "intVal", static_cast<uint64_t>(sb.st_size));
+                        ctx.runtime.dictSet(d, key, n);
+                    } else if (ok && key == "NSURLPathKey") {
+                        ctx.runtime.dictSet(d, key, ctx.runtime.createStringObject(p));
+                    }
+                }
+            }
+            if (inGuestRange(st.x[3], 8, memSize)) {
+                const uint64_t z = 0;
+                std::memcpy(mem + st.x[3], &z, 8);
+            }
+            ctx.cpu.resumeFromShim(d);
             return true;
         }
     }
