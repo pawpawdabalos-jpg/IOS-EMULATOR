@@ -370,10 +370,10 @@ class EmulatorRepository(
             )
         }
 
-        val updated = game.copy(
+        val updated = effectiveGame.copy(
             lastLaunchAttemptMs = System.currentTimeMillis(),
             lastLaunchResult = outcome.statusLabel,
-            installStatus = if (outcome.executed) "Running (Native)" else game.installStatus
+            installStatus = if (outcome.executed) "Running (Native)" else effectiveGame.installStatus
         )
         db.installedGameDao().update(updated)
         log(

@@ -19,6 +19,10 @@ namespace loko2k {
 
 namespace {
 
+inline bool inGuestRange(uint64_t addr, uint64_t len, size_t memSize) {
+    return addr != 0 && addr <= memSize && (memSize - addr) >= len;
+}
+
 std::string readGuestCStr(const uint8_t* mem, size_t memSize, uint64_t addr, size_t maxLen = 256) {
     if (!mem || addr == 0 || addr >= memSize) return "";
     const size_t avail = memSize - static_cast<size_t>(addr);
@@ -64,7 +68,7 @@ bool readObjcStrOrCFStr(HleDispatchContext& ctx, uint64_t handle, std::string& o
     if (ctx.runtime.lookupStringObject(handle, outVal)) return true;
     const uint8_t* mem = ctx.cpu.memoryBase();
     const size_t memSize = ctx.cpu.memorySize();
-    if (!mem || (handle & (1ULL << 63)) != 0 || handle + 32 > memSize) return false;
+    if (!mem || (handle & (1ULL << 63)) != 0 || !inGuestRange(handle, 32, memSize)) return false;
     // Detect CFConstantString layout: { isa, flags, cStrPtr, length }
     uint64_t isa = 0;
     std::memcpy(&isa, mem + handle, 8);
@@ -162,7 +166,7 @@ std::string formatObjcStringWithStackArgs(HleDispatchContext& ctx, const std::st
     auto nextArg64 = [&]() -> uint64_t {
         const uint64_t addr = sp + static_cast<uint64_t>(argIdx) * 8ULL;
         argIdx++;
-        if (addr + 8 <= memSize) {
+        if (inGuestRange(addr, 8, memSize)) {
             uint64_t v = 0;
             std::memcpy(&v, mem + addr, 8);
             return v;
@@ -460,6 +464,18 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_UISceneDidEnterBackgroundNotification") extraStrConst = "UISceneDidEnterBackgroundNotification";
     else if (symName == "_GKErrorDomain") extraStrConst = "GKErrorDomain";
     else if (symName == "_SKErrorDomain") extraStrConst = "SKErrorDomain";
+    else if (symName == "_kCFLocaleLanguageCode") extraStrConst = "kCFLocaleLanguageCodeKey";
+    else if (symName == "_kCFLocaleCountryCode") extraStrConst = "kCFLocaleCountryCodeKey";
+    else if (symName == "_kCFLocaleScriptCode") extraStrConst = "kCFLocaleScriptCodeKey";
+    else if (symName == "_kCFLocaleVariantCode") extraStrConst = "kCFLocaleVariantCodeKey";
+    else if (symName == "_kCFLocaleIdentifier") extraStrConst = "kCFLocaleIdentifierKey";
+    else if (symName == "_kCFLocaleCurrencyCode") extraStrConst = "kCFLocaleCurrencyCodeKey";
+    else if (symName == "_kCFLocaleCurrencySymbol") extraStrConst = "kCFLocaleCurrencySymbolKey";
+    else if (symName == "_kCFLocaleDecimalSeparator") extraStrConst = "kCFLocaleDecimalSeparatorKey";
+    else if (symName == "_kCFLocaleGroupingSeparator") extraStrConst = "kCFLocaleGroupingSeparatorKey";
+    else if (symName == "_kCFLocaleCalendar") extraStrConst = "kCFLocaleCalendarKey";
+    else if (symName == "_kCFLocaleCollationIdentifier") extraStrConst = "kCFLocaleCollationIdentifierKey";
+    else if (symName == "_kCFLocaleUsesMetricSystem") extraStrConst = "kCFLocaleUsesMetricSystemKey";
     if (extraStrConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(extraStrConst);
         ctx.cpu.completeDataBindLoad(destReg, h);
@@ -623,7 +639,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_time") {
         const time_t now = ::time(nullptr);
-        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+        if (inGuestRange(st.x[0], 8, memSize)) {
             const int64_t t = static_cast<int64_t>(now);
             std::memcpy(mem + st.x[0], &t, 8);
         }
@@ -633,7 +649,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_gettimeofday") {
         struct timeval tv{};
         ::gettimeofday(&tv, nullptr);
-        if (st.x[0] != 0 && st.x[0] + 16 <= memSize) {
+        if (inGuestRange(st.x[0], 16, memSize)) {
             const int64_t sec = static_cast<int64_t>(tv.tv_sec);
             const int32_t usec = static_cast<int32_t>(tv.tv_usec);
             const int32_t pad = 0;
@@ -648,7 +664,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         struct timespec ts{};
         const clockid_t clk = (st.x[0] == 0) ? CLOCK_REALTIME : CLOCK_MONOTONIC;
         const int rc = ::clock_gettime(clk, &ts);
-        if (rc == 0 && st.x[1] != 0 && st.x[1] + 16 <= memSize) {
+        if (rc == 0 && inGuestRange(st.x[1], 16, memSize)) {
             const int64_t sec = static_cast<int64_t>(ts.tv_sec);
             const int64_t nsec = static_cast<int64_t>(ts.tv_nsec);
             std::memcpy(mem + st.x[1], &sec, 8);
@@ -665,7 +681,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_mach_timebase_info") {
-        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+        if (inGuestRange(st.x[0], 8, memSize)) {
             const uint32_t one = 1u;
             std::memcpy(mem + st.x[0], &one, 4);
             std::memcpy(mem + st.x[0] + 4, &one, 4);
@@ -1208,7 +1224,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const int base = (symName == "_strtoll") ? static_cast<int>(st.x[2]) : 10;
         char* endp = nullptr;
         const long long v = std::strtoll(s.c_str(), &endp, base);
-        if (symName == "_strtoll" && st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+        if (symName == "_strtoll" && inGuestRange(st.x[1], 8, memSize)) {
             const uint64_t adv = endp ? static_cast<uint64_t>(endp - s.c_str()) : 0ULL;
             const uint64_t outEnd = st.x[0] + adv;
             std::memcpy(mem + st.x[1], &outEnd, 8);
@@ -1221,7 +1237,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const int base = static_cast<int>(st.x[2]);
         char* endp = nullptr;
         const unsigned long long v = std::strtoull(s.c_str(), &endp, base);
-        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+        if (inGuestRange(st.x[1], 8, memSize)) {
             const uint64_t adv = endp ? static_cast<uint64_t>(endp - s.c_str()) : 0ULL;
             const uint64_t outEnd = st.x[0] + adv;
             std::memcpy(mem + st.x[1], &outEnd, 8);
@@ -1607,11 +1623,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_pthread_get_qos_class_np") {
-        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+        if (inGuestRange(st.x[1], 4, memSize)) {
             const uint32_t qosUserInteractive = 0x21u;
             std::memcpy(mem + st.x[1], &qosUserInteractive, 4);
         }
-        if (st.x[2] != 0 && st.x[2] + 4 <= memSize) {
+        if (inGuestRange(st.x[2], 4, memSize)) {
             const int32_t rel = 0;
             std::memcpy(mem + st.x[2], &rel, 4);
         }
@@ -1619,11 +1635,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_pthread_getschedparam") {
-        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+        if (inGuestRange(st.x[1], 4, memSize)) {
             const int32_t pol = 0;
             std::memcpy(mem + st.x[1], &pol, 4);
         }
-        if (st.x[2] != 0 && st.x[2] + 4 <= memSize) {
+        if (inGuestRange(st.x[2], 4, memSize)) {
             const int32_t prio = 31;
             std::memcpy(mem + st.x[2], &prio, 4);
         }
@@ -1743,7 +1759,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const bool isReentrant = (symName == "_gmtime_r" || symName == "_localtime_r");
         const bool isGm = (symName == "_gmtime" || symName == "_gmtime_r");
         time_t tv = 0;
-        if (st.x[0] != 0 && st.x[0] + 8 <= memSize) {
+        if (inGuestRange(st.x[0], 8, memSize)) {
             int64_t raw = 0;
             std::memcpy(&raw, mem + st.x[0], 8);
             tv = static_cast<time_t>(raw);
@@ -1773,7 +1789,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_mktime") {
         struct tm hostTm{};
-        if (st.x[0] != 0 && st.x[0] + 36 <= memSize) {
+        if (inGuestRange(st.x[0], 36, memSize)) {
             int32_t fields[9]{};
             std::memcpy(fields, mem + st.x[0], sizeof(fields));
             hostTm.tm_sec = fields[0];
@@ -1795,7 +1811,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const size_t maxSz = static_cast<size_t>(st.x[1]);
         const std::string fmt = readGuestCStr(mem, memSize, st.x[2], 256);
         struct tm hostTm{};
-        if (st.x[3] != 0 && st.x[3] + 36 <= memSize) {
+        if (inGuestRange(st.x[3], 36, memSize)) {
             int32_t fields[9]{};
             std::memcpy(fields, mem + st.x[3], sizeof(fields));
             hostTm.tm_sec = fields[0];
@@ -1867,7 +1883,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_readdir_r") {
-        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+        if (inGuestRange(st.x[2], 8, memSize)) {
             const uint64_t z = 0;
             std::memcpy(mem + st.x[2], &z, 8);
         }
@@ -1958,6 +1974,81 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_CFLocaleCopyPreferredLanguages") {
         const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
         ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en-US"));
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_CFLocaleGetIdentifier") {
+        std::string ident;
+        if (!ctx.runtime.getObjStrProp(st.x[0], "identifier", ident) || ident.empty()) ident = "en_US";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ident));
+        return true;
+    }
+    if (symName == "_CFLocaleCreate") {
+        std::string ident;
+        readObjcStrOrCFStr(ctx, st.x[1], ident);
+        const uint64_t h = ctx.runtime.createObjectInstance("NSLocale", 0);
+        ctx.runtime.setObjStrProp(h, "identifier", ident.empty() ? "en_US" : ident);
+        ctx.cpu.resumeFromShim(h);
+        return true;
+    }
+    if (symName == "_CFLocaleGetValue") {
+        std::string key;
+        readObjcStrOrCFStr(ctx, st.x[1], key);
+        if (key == "kCFLocaleLanguageCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en")); return true; }
+        if (key == "kCFLocaleCountryCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("US")); return true; }
+        if (key == "kCFLocaleIdentifierKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("en_US")); return true; }
+        if (key == "kCFLocaleCurrencyCodeKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("USD")); return true; }
+        if (key == "kCFLocaleCurrencySymbolKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("$")); return true; }
+        if (key == "kCFLocaleDecimalSeparatorKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(".")); return true; }
+        if (key == "kCFLocaleGroupingSeparatorKey") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(",")); return true; }
+        if (key == "kCFLocaleCalendarKey") { ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSCalendar")); return true; }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFLocaleCreateComponentsFromLocaleIdentifier") {
+        std::string ident;
+        readObjcStrOrCFStr(ctx, st.x[1], ident);
+        if (ident.empty()) ident = "en-US";
+        std::string lang = "en";
+        std::string country = "US";
+        const size_t sep = ident.find_first_of("-_");
+        if (sep != std::string::npos) {
+            lang = ident.substr(0, sep);
+            country = ident.substr(sep + 1);
+            const size_t sep2 = country.find_first_of("-_");
+            if (sep2 != std::string::npos) country = country.substr(0, sep2);
+        } else {
+            lang = ident;
+        }
+        const uint64_t dict = ctx.runtime.createObjectInstance("NSDictionary", 0);
+        ctx.runtime.dictSet(dict, "kCFLocaleLanguageCodeKey", ctx.runtime.createStringObject(lang));
+        ctx.runtime.dictSet(dict, "kCFLocaleCountryCodeKey", ctx.runtime.createStringObject(country));
+        ctx.runtime.dictSet(dict, "kCFLocaleIdentifierKey", ctx.runtime.createStringObject(ident));
+        ctx.runtime.dictSet(dict, "kCFLocaleCurrencyCodeKey", ctx.runtime.createStringObject("USD"));
+        ctx.runtime.dictSet(dict, "kCFLocaleCurrencySymbolKey", ctx.runtime.createStringObject("$"));
+        ctx.runtime.dictSet(dict, "kCFLocaleDecimalSeparatorKey", ctx.runtime.createStringObject("."));
+        ctx.runtime.dictSet(dict, "kCFLocaleGroupingSeparatorKey", ctx.runtime.createStringObject(","));
+        ctx.cpu.resumeFromShim(dict);
+        return true;
+    }
+    if (symName == "_CFLocaleCreateCanonicalLanguageIdentifierFromString" ||
+        symName == "_CFLocaleCreateCanonicalLocaleIdentifierFromString") {
+        std::string ident;
+        readObjcStrOrCFStr(ctx, st.x[1], ident);
+        if (ident.empty()) ident = "en_US";
+        std::replace(ident.begin(), ident.end(), '-', '_');
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ident));
+        return true;
+    }
+    if (symName == "_CFLocaleCopyISOLanguageCodes") {
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("en"));
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_CFLocaleCopyISOCountryCodes") {
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("US"));
         ctx.cpu.resumeFromShim(arr);
         return true;
     }
@@ -2203,7 +2294,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_pthread_threadid_np") {
-        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+        if (inGuestRange(st.x[1], 8, memSize)) {
             const uint64_t tid = 0x102ULL;
             std::memcpy(mem + st.x[1], &tid, 8);
         }
@@ -2225,7 +2316,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_AudioComponentInstanceNew") {
-        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+        if (inGuestRange(st.x[1], 8, memSize)) {
             const uint64_t inst = ctx.runtime.createObjectInstance("AudioComponentInstance", 0);
             std::memcpy(mem + st.x[1], &inst, 8);
         }
@@ -2262,7 +2353,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_AudioQueueNewOutput") {
-        if (st.x[5] != 0 && st.x[5] + 8 <= memSize) {
+        if (inGuestRange(st.x[5], 8, memSize)) {
             const uint64_t q = ctx.runtime.createObjectInstance("AudioQueue", 0);
             std::memcpy(mem + st.x[5], &q, 8);
         }
@@ -2270,7 +2361,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_AudioQueueCreateTimeline") {
-        if (st.x[1] != 0 && st.x[1] + 8 <= memSize) {
+        if (inGuestRange(st.x[1], 8, memSize)) {
             const uint64_t tl = ctx.runtime.createObjectInstance("AudioQueueTimeline", 0);
             std::memcpy(mem + st.x[1], &tl, 8);
         }
@@ -2286,14 +2377,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             std::memcpy(mem + hdr + 0, &cap32, 4);     // mAudioDataBytesCapacity
             std::memcpy(mem + hdr + 8, &audioData, 8); // mAudioData
         }
-        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+        if (inGuestRange(st.x[2], 8, memSize)) {
             std::memcpy(mem + st.x[2], &hdr, 8);
         }
         ctx.cpu.resumeFromShim(0ULL);
         return true;
     }
     if (symName == "_AudioConverterNew") {
-        if (st.x[2] != 0 && st.x[2] + 8 <= memSize) {
+        if (inGuestRange(st.x[2], 8, memSize)) {
             const uint64_t c = ctx.runtime.createObjectInstance("AudioConverter", 0);
             std::memcpy(mem + st.x[2], &c, 8);
         }
@@ -2531,7 +2622,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_SCNetworkReachabilityGetFlags") {
-        if (st.x[1] != 0 && st.x[1] + 4 <= memSize) {
+        if (inGuestRange(st.x[1], 4, memSize)) {
             const uint32_t reachable = 0u; // honest offline flag in HLE sandbox
             std::memcpy(mem + st.x[1], &reachable, 4);
         }
@@ -3785,7 +3876,7 @@ bool tryHandleExtendedObjcMsgSend(
         constexpr int64_t kMaj = 17, kMin = 0, kPat = 0;
         if (selStr == "operatingSystemVersion") {
             // ARM64 AAPCS64 indirect return for 24-byte struct via X8
-            if (st.x[8] != 0 && st.x[8] + 24 <= memSize) {
+            if (inGuestRange(st.x[8], 24, memSize)) {
                 std::memcpy(mem + st.x[8], &kMaj, 8);
                 std::memcpy(mem + st.x[8] + 8, &kMin, 8);
                 std::memcpy(mem + st.x[8] + 16, &kPat, 8);
@@ -3796,7 +3887,7 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "isOperatingSystemAtLeastVersion:") {
             int64_t reqMaj = 0, reqMin = 0, reqPat = 0;
-            if (st.x[2] >= 0x1000 && st.x[2] + 24 <= memSize) {
+            if (st.x[2] >= 0x1000 && inGuestRange(st.x[2], 24, memSize)) {
                 std::memcpy(&reqMaj, mem + st.x[2], 8);
                 std::memcpy(&reqMin, mem + st.x[2] + 8, 8);
                 std::memcpy(&reqPat, mem + st.x[2] + 16, 8);
@@ -3999,7 +4090,7 @@ bool tryHandleExtendedObjcMsgSend(
                     isDir = S_ISDIR(sb.st_mode) ? 1 : 0;
                 }
             }
-            if (selStr == "fileExistsAtPath:isDirectory:" && st.x[3] != 0 && st.x[3] + 1 <= memSize) {
+            if (selStr == "fileExistsAtPath:isDirectory:" && inGuestRange(st.x[3], 1, memSize)) {
                 mem[st.x[3]] = isDir;
             }
             logHle(ctx, "HLE [NSFileManager " + selStr + " \"" + p + "\"] -> " + (exists ? "YES" : "NO"));
@@ -5163,7 +5254,7 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "maxThreadsPerThreadgroup") {
-            if (st.x[8] != 0 && st.x[8] + 24 <= memSize) {
+            if (inGuestRange(st.x[8], 24, memSize)) {
                 const uint64_t t = 256ULL;
                 const uint64_t z = 64ULL;
                 std::memcpy(mem + st.x[8], &t, 8);

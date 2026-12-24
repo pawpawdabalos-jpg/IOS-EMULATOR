@@ -178,30 +178,34 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
 
                     // Validate real SPIR-V 1.0 shader module compilation on driver
                     const auto vsWords = buildSpirvPassThroughVertexModule();
-                    VkShaderModuleCreateInfo vsCi{};
-                    vsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-                    vsCi.codeSize = vsWords.size() * sizeof(uint32_t);
-                    vsCi.pCode = vsWords.data();
                     VkShaderModule vsMod = VK_NULL_HANDLE;
-                    if (vkCreateShaderModule(logicalDevice, &vsCi, nullptr, &vsMod) == VK_SUCCESS &&
-                        vsMod != VK_NULL_HANDLE) {
-                        cached.spirvVertexModuleOk = true;
-                        vkDestroyShaderModule(logicalDevice, vsMod, nullptr);
+                    if (!vsWords.empty()) {
+                        VkShaderModuleCreateInfo vsCi{};
+                        vsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                        vsCi.codeSize = vsWords.size() * sizeof(uint32_t);
+                        vsCi.pCode = vsWords.data();
+                        if (vkCreateShaderModule(logicalDevice, &vsCi, nullptr, &vsMod) == VK_SUCCESS &&
+                            vsMod != VK_NULL_HANDLE) {
+                            cached.spirvVertexModuleOk = true;
+                        }
                     }
 
                     const auto fsWords = buildSpirvSolidColorFragmentModule();
-                    VkShaderModuleCreateInfo fsCi{};
-                    fsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-                    fsCi.codeSize = fsWords.size() * sizeof(uint32_t);
-                    fsCi.pCode = fsWords.data();
                     VkShaderModule fsMod = VK_NULL_HANDLE;
-                    if (vkCreateShaderModule(logicalDevice, &fsCi, nullptr, &fsMod) == VK_SUCCESS &&
-                        fsMod != VK_NULL_HANDLE) {
-                        cached.spirvFragmentModuleOk = true;
+                    if (!fsWords.empty()) {
+                        VkShaderModuleCreateInfo fsCi{};
+                        fsCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+                        fsCi.codeSize = fsWords.size() * sizeof(uint32_t);
+                        fsCi.pCode = fsWords.data();
+                        if (vkCreateShaderModule(logicalDevice, &fsCi, nullptr, &fsMod) == VK_SUCCESS &&
+                            fsMod != VK_NULL_HANDLE) {
+                            cached.spirvFragmentModuleOk = true;
+                        }
                     }
 
                     // Validate real offscreen Vulkan RenderPass + GraphicsPipeline creation
-                    if (cached.spirvVertexModuleOk && cached.spirvFragmentModuleOk) {
+                    if (cached.spirvVertexModuleOk && cached.spirvFragmentModuleOk &&
+                        vsMod != VK_NULL_HANDLE && fsMod != VK_NULL_HANDLE) {
                         VkAttachmentDescription colorAtt{};
                         colorAtt.format = VK_FORMAT_R8G8B8A8_UNORM;
                         colorAtt.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -229,15 +233,15 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                         rpCi.pSubpasses = &subpass;
 
                         VkRenderPass rp = VK_NULL_HANDLE;
-                        if (vkCreateRenderPass(logicalDevice, &rpCi, nullptr, &rp) == VK_SUCCESS &&
-                            rp != VK_NULL_HANDLE) {
+                        const VkResult rpRes = vkCreateRenderPass(logicalDevice, &rpCi, nullptr, &rp);
+                        if (rpRes == VK_SUCCESS && rp != VK_NULL_HANDLE) {
                             cached.renderPassOk = true;
 
                             VkPipelineLayoutCreateInfo plCi{};
                             plCi.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
                             VkPipelineLayout layout = VK_NULL_HANDLE;
-                            if (vkCreatePipelineLayout(logicalDevice, &plCi, nullptr, &layout) == VK_SUCCESS &&
-                                layout != VK_NULL_HANDLE) {
+                            const VkResult plRes = vkCreatePipelineLayout(logicalDevice, &plCi, nullptr, &layout);
+                            if (plRes == VK_SUCCESS && layout != VK_NULL_HANDLE) {
                                 VkPipelineShaderStageCreateInfo stages[2]{};
                                 stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
                                 stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -298,19 +302,35 @@ VulkanDeviceInfo MetalVulkanBackend::probeDeviceInfo() {
                                 gpCi.subpass = 0;
 
                                 VkPipeline pipeline = VK_NULL_HANDLE;
-                                if (vkCreateGraphicsPipelines(logicalDevice, VK_NULL_HANDLE, 1, &gpCi, nullptr, &pipeline) == VK_SUCCESS &&
-                                    pipeline != VK_NULL_HANDLE) {
+                                const VkResult gpRes = vkCreateGraphicsPipelines(
+                                    logicalDevice, VK_NULL_HANDLE, 1, &gpCi, nullptr, &pipeline);
+                                if (gpRes == VK_SUCCESS && pipeline != VK_NULL_HANDLE) {
                                     cached.gfxPipelineOk = true;
                                     vkDestroyPipeline(logicalDevice, pipeline, nullptr);
+                                } else if (cached.error.empty()) {
+                                    cached.error = "vkCreateGraphicsPipelines failed (VkResult=" +
+                                                   std::to_string(static_cast<int>(gpRes)) + ")";
                                 }
                                 vkDestroyPipelineLayout(logicalDevice, layout, nullptr);
+                            } else if (cached.error.empty()) {
+                                cached.error = "vkCreatePipelineLayout failed (VkResult=" +
+                                               std::to_string(static_cast<int>(plRes)) + ")";
                             }
                             vkDestroyRenderPass(logicalDevice, rp, nullptr);
+                        } else if (cached.error.empty()) {
+                            cached.error = "vkCreateRenderPass failed (VkResult=" +
+                                           std::to_string(static_cast<int>(rpRes)) + ")";
                         }
                     }
 
-                    if (vsMod != VK_NULL_HANDLE) vkDestroyShaderModule(logicalDevice, vsMod, nullptr);
-                    if (fsMod != VK_NULL_HANDLE) vkDestroyShaderModule(logicalDevice, fsMod, nullptr);
+                    if (vsMod != VK_NULL_HANDLE) {
+                        vkDestroyShaderModule(logicalDevice, vsMod, nullptr);
+                        vsMod = VK_NULL_HANDLE;
+                    }
+                    if (fsMod != VK_NULL_HANDLE) {
+                        vkDestroyShaderModule(logicalDevice, fsMod, nullptr);
+                        fsMod = VK_NULL_HANDLE;
+                    }
 
                     vkDestroyDevice(logicalDevice, nullptr);
                 } else {

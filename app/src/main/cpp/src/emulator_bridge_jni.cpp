@@ -155,7 +155,7 @@ void dumpObjcClassMethods(
             std::memcpy(&relImp, mem + entryAddr + 8, 4);
             const uint64_t selRefAddr = static_cast<uint64_t>(static_cast<int64_t>(entryAddr) + relName);
             imp = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 8ULL) + relImp);
-            if (selRefAddr + 8 <= memSize) {
+            if (selRefAddr <= memSize && memSize - selRefAddr >= 8) {
                 uint64_t namePtr = 0;
                 std::memcpy(&namePtr, mem + selRefAddr, 8);
                 methodName = readGuestCString(mem, memSize, namePtr, 96);
@@ -206,7 +206,7 @@ uint64_t findObjcClassMethodImp(
             std::memcpy(&relImp, mem + entryAddr + 8, 4);
             const uint64_t selRefAddr = static_cast<uint64_t>(static_cast<int64_t>(entryAddr) + relName);
             imp = static_cast<uint64_t>(static_cast<int64_t>(entryAddr + 8ULL) + relImp);
-            if (selRefAddr + 8 <= memSize) {
+            if (selRefAddr <= memSize && memSize - selRefAddr >= 8) {
                 uint64_t namePtr = 0;
                 std::memcpy(&namePtr, mem + selRefAddr, 8);
                 methodName = readGuestCString(mem, memSize, namePtr, 128);
@@ -351,7 +351,7 @@ std::string describeObjcReceiver(
     if (!clsName.empty()) return "Class(" + clsName + ")";
 
     // Fallback: try dereferencing isa as class_t
-    if (isa != 0 && isa + 40 <= memSize) {
+    if (isa != 0 && isa <= memSize && memSize - isa >= 40) {
         std::string isaClsName = readGuestClassName(mem, memSize, isa);
         if (!isaClsName.empty()) return "Instance/Metaclass(" + isaClsName + ")";
     }
@@ -457,6 +457,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeInitializeEngine(
     if (gfxRc != loko2k::EngineStatus::Ok) {
         gLastError = gfxMsg;
         LOGE("%s", gLastError.c_str());
+        gCpu.shutdown();
         // Still allow returning explicit status so frontend shows real missing backend
         return static_cast<jint>(gfxRc);
     }
@@ -580,6 +581,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 ) {
     std::lock_guard<std::mutex> lock(gMutex);
     std::string out;
+    try {
     const std::string path = jstringToStd(env, executablePath);
     loko2k::MachOImage img = gLoader.parseFile(path);
     if (!img.valid || !img.hasArm64) {
@@ -2058,7 +2060,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
     gCpu.shutdown();
+    constexpr size_t kMaxTraceBytes = 380000u;
+    if (out.size() > kMaxTraceBytes) {
+        const std::string head = out.substr(0, 120000u);
+        const std::string tail = out.substr(out.size() - 220000u);
+        out = head + "\n... [middle trace truncated to keep report responsive] ...\n" + tail;
+    }
     return env->NewStringUTF(out.c_str());
+    } catch (const std::exception& e) {
+        gCpu.shutdown();
+        const std::string err = "Native trace caught exception: " + std::string(e.what());
+        LOGE("%s", err.c_str());
+        return env->NewStringUTF(err.c_str());
+    } catch (...) {
+        gCpu.shutdown();
+        LOGE("Native trace caught unknown C++ exception.");
+        return env->NewStringUTF("Native trace caught unknown C++ exception.");
+    }
 }
 
 } // extern "C"
