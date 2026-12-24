@@ -593,9 +593,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return env->NewStringUTF(out.c_str());
     }
 
-    const size_t arenaBytes = 512ULL * 1024ULL * 1024ULL; // 512 MB trace arena
+    const size_t arenaBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GB demand-paged trace arena
     if (gCpu.initialize(arenaBytes, 1) != loko2k::EngineStatus::Ok) {
-        out = "Failed to allocate 512 MB ARM64 trace arena via mmap().";
+        out = "Failed to allocate 1 GB ARM64 trace arena via mmap().";
         return env->NewStringUTF(out.c_str());
     }
 
@@ -689,10 +689,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
     }
     uint64_t lastInspectedClassPtr = 0;
-    uint64_t nextHeapAddr = 0x1E000000ULL;
-    const uint64_t heapArenaEnd = 0x1F6FFF00ULL;
-    uint64_t nextCStringAddr = 0x1F700000ULL;
-    const uint64_t cStringArenaEnd = 0x1F7FFF00ULL;
+    uint64_t nextHeapAddr = 0x20000000ULL;
+    const uint64_t heapArenaEnd = 0x3E000000ULL; // 480 MB real guest heap arena
+    uint64_t nextCStringAddr = 0x3E700000ULL;
+    const uint64_t cStringArenaEnd = 0x3E7FFF00ULL;
     bool enteredAppDelegate = false;
     uint64_t appDelegateHandle = 0;
     uint64_t appDelegateClassPtr = 0;
@@ -704,6 +704,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int displayLinkTickCount = 0;
     constexpr int kMaxDisplayLinkTicks = 3;
     size_t nilMsgSendCount = 0;
+    size_t stackGuardLogCount = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
@@ -835,7 +836,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::vector<std::string> tailPcLines;
     size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 32768 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 262144 ? maxSteps : 4096;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -904,10 +905,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (gCpu.lastTrapIsDataBind()) {
                             if (sym.name == "___stack_chk_guard") {
                                 constexpr uint64_t kStackCanary = 0x00004C4F4B4F3200ULL;
-                                std::ostringstream sn;
-                                sn << "HLE GOT data bind ___stack_chk_guard -> X"
-                                   << gCpu.lastTrapDestReg() << "=0x" << std::hex << kStackCanary;
-                                out += "  -> " + sn.str() + "\n";
+                                if (stackGuardLogCount < 3) {
+                                    std::ostringstream sn;
+                                    sn << "HLE GOT data bind ___stack_chk_guard -> X"
+                                       << gCpu.lastTrapDestReg() << "=0x" << std::hex << kStackCanary;
+                                    out += "  -> " + sn.str() + "\n";
+                                } else if (stackGuardLogCount == 3) {
+                                    out += "  -> (further ___stack_chk_guard binds suppressed)\n";
+                                }
+                                stackGuardLogCount++;
                                 gCpu.completeDataBindLoad(gCpu.lastTrapDestReg(), kStackCanary);
                                 continue;
                             }
@@ -927,7 +933,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (sym.name == "_bzero") {
                             const uint64_t dst = gCpu.state().x[0];
                             const uint64_t len = gCpu.state().x[1];
-                            if (dst != 0 && len <= 0x100000ULL &&
+                            if (dst != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
                                 std::memset(gCpu.memoryBase() + dst, 0, static_cast<size_t>(len));
                                 std::ostringstream sn;
@@ -941,7 +947,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t dst = gCpu.state().x[0];
                             const int val = static_cast<int>(gCpu.state().x[1] & 0xFFu);
                             const uint64_t len = gCpu.state().x[2];
-                            if (dst != 0 && len <= 0x100000ULL &&
+                            if (dst != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
                                 std::memset(gCpu.memoryBase() + dst, val, static_cast<size_t>(len));
                                 std::ostringstream sn;
@@ -956,7 +962,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t dst = gCpu.state().x[0];
                             const uint64_t src = gCpu.state().x[1];
                             const uint64_t len = gCpu.state().x[2];
-                            if (dst != 0 && src != 0 && len <= 0x100000ULL &&
+                            if (dst != 0 && src != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len &&
                                 src <= gCpu.memorySize() && gCpu.memorySize() - src >= len) {
                                 std::memmove(gCpu.memoryBase() + dst, gCpu.memoryBase() + src, static_cast<size_t>(len));

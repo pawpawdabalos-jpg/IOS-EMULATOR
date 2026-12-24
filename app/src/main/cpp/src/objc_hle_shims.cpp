@@ -36,31 +36,67 @@ std::string readGuestCStr(const uint8_t* mem, size_t memSize, uint64_t addr, siz
     return std::string(p, len);
 }
 
+static constexpr uint64_t kHeapArenaStart = 0x20000000ULL;
+static constexpr uint64_t kMaxSingleAlloc = 0x08000000ULL; // 128 MB cap per allocation
+static constexpr uint64_t kHeapHdrMagic   = 0x4C4F4B4F48454150ULL; // "LOKOHEAP"
+
 uint64_t allocGuestCStr(HleDispatchContext& ctx, const std::string& val) {
     const size_t need = val.size() + 1u;
-    if (ctx.nextCStringAddr + need > ctx.cStringArenaEnd ||
-        ctx.nextCStringAddr + need > ctx.cpu.memorySize()) {
+    const uint64_t step = (static_cast<uint64_t>(need) + 15ULL) & ~15ULL;
+    const size_t memSize = ctx.cpu.memorySize();
+    if (ctx.nextCStringAddr > ctx.cStringArenaEnd ||
+        ctx.cStringArenaEnd - ctx.nextCStringAddr < step ||
+        !inGuestRange(ctx.nextCStringAddr, need, memSize)) {
         return 0;
     }
     const uint64_t outPtr = ctx.nextCStringAddr;
     std::memcpy(ctx.cpu.memoryBase() + outPtr, val.c_str(), need);
-    ctx.nextCStringAddr += (need + 15ULL) & ~15ULL;
+    ctx.nextCStringAddr += step;
     return outPtr;
 }
 
-uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit) {
+uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, uint64_t align = 16ULL) {
+    if (size > kMaxSingleAlloc) return 0;
+    const uint64_t effAlign = (align >= 16ULL && align <= 0x10000ULL && (align & (align - 1ULL)) == 0) ? align : 16ULL;
     const uint64_t aligned = (size == 0) ? 16ULL : ((size + 15ULL) & ~15ULL);
-    if (aligned > 0x00800000ULL) return 0; // cap single alloc at 8 MB in trace arena
-    if (ctx.nextHeapAddr + aligned > ctx.heapArenaEnd ||
-        ctx.nextHeapAddr + aligned > ctx.cpu.memorySize()) {
+    if (aligned > kMaxSingleAlloc) return 0;
+    const uint64_t memSize = ctx.cpu.memorySize();
+    if (ctx.nextHeapAddr > ctx.heapArenaEnd || ctx.heapArenaEnd - ctx.nextHeapAddr < 16ULL) {
         return 0;
     }
-    const uint64_t outPtr = ctx.nextHeapAddr;
-    ctx.nextHeapAddr += aligned;
-    if (zeroInit) {
-        std::memset(ctx.cpu.memoryBase() + outPtr, 0, static_cast<size_t>(aligned));
+    const uint64_t afterHdr = ctx.nextHeapAddr + 16ULL;
+    const uint64_t rem = afterHdr % effAlign;
+    const uint64_t pad = (rem == 0) ? 0ULL : (effAlign - rem);
+    if (ctx.heapArenaEnd - afterHdr < pad) return 0;
+    const uint64_t outPtr = afterHdr + pad;
+    if (ctx.heapArenaEnd - outPtr < aligned || !inGuestRange(outPtr, aligned, memSize)) {
+        return 0;
+    }
+    if (!inGuestRange(outPtr - 16ULL, 16ULL, memSize)) return 0;
+    uint8_t* mem = ctx.cpu.memoryBase();
+    std::memcpy(mem + outPtr - 16ULL, &aligned, 8);
+    std::memcpy(mem + outPtr - 8ULL, &kHeapHdrMagic, 8);
+    ctx.nextHeapAddr = outPtr + aligned;
+    // Newly faulted anonymous mmap pages are already zero-filled; skip memset above 4 MB for trace speed.
+    if (zeroInit && aligned <= 0x00400000ULL) {
+        std::memset(mem + outPtr, 0, static_cast<size_t>(aligned));
     }
     return outPtr;
+}
+
+uint64_t getGuestAllocSize(const HleDispatchContext& ctx, uint64_t ptr) {
+    const size_t memSize = ctx.cpu.memorySize();
+    if (ptr < kHeapArenaStart + 16ULL || ptr >= ctx.heapArenaEnd || !inGuestRange(ptr - 16ULL, 16ULL, memSize)) {
+        return 0;
+    }
+    const uint8_t* mem = ctx.cpu.memoryBase();
+    uint64_t magic = 0;
+    uint64_t sz = 0;
+    std::memcpy(&magic, mem + ptr - 8ULL, 8);
+    if (magic != kHeapHdrMagic) return 0;
+    std::memcpy(&sz, mem + ptr - 16ULL, 8);
+    if (sz > kMaxSingleAlloc || sz > (ctx.heapArenaEnd - ptr)) return 0;
+    return sz;
 }
 
 bool readObjcStrOrCFStr(HleDispatchContext& ctx, uint64_t handle, std::string& outVal) {
@@ -490,9 +526,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     uint8_t* mem = ctx.cpu.memoryBase();
     const size_t memSize = ctx.cpu.memorySize();
 
-    if (symName == "_malloc" || symName == "_valloc") {
-        const uint64_t sz = st.x[0];
-        const uint64_t ptr = allocGuestHeap(ctx, sz, false);
+    if (symName == "_malloc" || symName == "_valloc" || symName == "_malloc_zone_malloc") {
+        const uint64_t sz = (symName == "_malloc_zone_malloc") ? st.x[1] : st.x[0];
+        const uint64_t align = (symName == "_valloc") ? 4096ULL : 16ULL;
+        const uint64_t ptr = allocGuestHeap(ctx, sz, false, align);
         if (ptr != 0) {
             std::ostringstream sn;
             sn << "HLE " << symName << "(" << std::dec << sz << ") -> 0x" << std::hex << ptr;
@@ -501,41 +538,67 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             return true;
         }
     }
-    if (symName == "_calloc") {
-        const uint64_t cnt = st.x[0];
-        const uint64_t sz = st.x[1];
-        const uint64_t total = (cnt > 0 && sz > 0 && cnt > (0x00800000ULL / sz)) ? 0xFFFFFFFFULL : (cnt * sz);
+    if (symName == "_calloc" || symName == "_malloc_zone_calloc") {
+        const uint64_t cnt = (symName == "_malloc_zone_calloc") ? st.x[1] : st.x[0];
+        const uint64_t sz = (symName == "_malloc_zone_calloc") ? st.x[2] : st.x[1];
+        const uint64_t total = (cnt > 0 && sz > 0 && cnt > (kMaxSingleAlloc / sz)) ? (kMaxSingleAlloc + 1ULL) : (cnt * sz);
         const uint64_t ptr = allocGuestHeap(ctx, total, true);
         if (ptr != 0) {
             std::ostringstream sn;
-            sn << "HLE _calloc(" << std::dec << cnt << ", " << sz << ") -> 0x" << std::hex << ptr;
+            sn << "HLE " << symName << "(" << std::dec << cnt << ", " << sz << ") -> 0x" << std::hex << ptr;
             logHle(ctx, sn.str());
             ctx.cpu.resumeFromShim(ptr);
             return true;
         }
     }
-    if (symName == "_free") {
+    if (symName == "_free" || symName == "_malloc_zone_free") {
+        const uint64_t p = (symName == "_malloc_zone_free") ? st.x[1] : st.x[0];
         std::ostringstream sn;
-        sn << "HLE _free(0x" << std::hex << st.x[0] << ")";
+        sn << "HLE " << symName << "(0x" << std::hex << p << ")";
         logHle(ctx, sn.str());
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    if (symName == "_realloc") {
-        const uint64_t oldPtr = st.x[0];
-        const uint64_t newSz = st.x[1];
+    if (symName == "_realloc" || symName == "_reallocf" || symName == "_malloc_zone_realloc") {
+        const uint64_t oldPtr = (symName == "_malloc_zone_realloc") ? st.x[1] : st.x[0];
+        const uint64_t newSz = (symName == "_malloc_zone_realloc") ? st.x[2] : st.x[1];
         const uint64_t newPtr = allocGuestHeap(ctx, newSz, true);
         if (newPtr != 0) {
-            if (oldPtr >= 0x1E000000ULL && oldPtr < ctx.heapArenaEnd && oldPtr < memSize) {
-                const size_t copyCap = std::min(static_cast<size_t>(newSz), static_cast<size_t>(ctx.heapArenaEnd - oldPtr));
-                std::memcpy(mem + newPtr, mem + oldPtr, copyCap);
+            if (oldPtr >= kHeapArenaStart && oldPtr < ctx.heapArenaEnd && oldPtr < memSize) {
+                const uint64_t oldSz = getGuestAllocSize(ctx, oldPtr);
+                const uint64_t maxAvail = (oldSz > 0) ? oldSz : static_cast<uint64_t>(ctx.heapArenaEnd - oldPtr);
+                const size_t copyCap = static_cast<size_t>(std::min<uint64_t>(newSz, maxAvail));
+                if (copyCap > 0 && inGuestRange(oldPtr, copyCap, memSize) && inGuestRange(newPtr, copyCap, memSize)) {
+                    std::memcpy(mem + newPtr, mem + oldPtr, copyCap);
+                }
             }
             std::ostringstream sn;
-            sn << "HLE _realloc(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> 0x" << std::hex << newPtr;
+            sn << "HLE " << symName << "(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> 0x" << std::hex << newPtr;
             logHle(ctx, sn.str());
             ctx.cpu.resumeFromShim(newPtr);
             return true;
         }
+    }
+    if (symName == "_malloc_size" || symName == "_malloc_usable_size" || symName == "_malloc_zone_size") {
+        const uint64_t p = (symName == "_malloc_zone_size") ? st.x[1] : st.x[0];
+        const uint64_t sz = getGuestAllocSize(ctx, p);
+        ctx.cpu.resumeFromShim(sz);
+        return true;
+    }
+    if (symName == "_malloc_good_size") {
+        const uint64_t sz = st.x[0];
+        const uint64_t good = (sz == 0) ? 16ULL : ((sz <= kMaxSingleAlloc) ? ((sz + 15ULL) & ~15ULL) : sz);
+        ctx.cpu.resumeFromShim(good);
+        return true;
+    }
+    if (symName == "_malloc_default_zone" || symName == "_malloc_create_zone") {
+        ctx.cpu.resumeFromShim(ctx.runtime.allocSyntheticObject("NSObject", "malloc_zone"));
+        return true;
+    }
+    if (symName == "_malloc_set_zone_name" || symName == "_malloc_zone_check" ||
+        symName == "_malloc_zone_pressure_relief") {
+        ctx.cpu.resumeFromShim(symName == "_malloc_zone_check" ? 1ULL : 0ULL);
+        return true;
     }
     if (symName == "_strcpy" || symName == "_strncpy") {
         const uint64_t dst = st.x[0];
@@ -1100,21 +1163,23 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     // === Memory & C++ Operators ===
     if (symName == "_posix_memalign") {
         const uint64_t outPtr = st.x[0];
-        const uint64_t align = std::max<uint64_t>(16ULL, st.x[1]);
+        const uint64_t rawAlign = st.x[1];
         const uint64_t sz = st.x[2];
-        // Align cursor safely inside heap arena
-        ctx.nextHeapAddr = (ctx.nextHeapAddr + align - 1ULL) & ~(align - 1ULL);
-        const uint64_t p = allocGuestHeap(ctx, sz, false);
-        if (outPtr != 0 && outPtr + 8 <= memSize) {
+        if (rawAlign < 8ULL || (rawAlign & (rawAlign - 1ULL)) != 0 || rawAlign > 0x10000ULL) {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(EINVAL));
+            return true;
+        }
+        const uint64_t p = allocGuestHeap(ctx, sz, false, std::max<uint64_t>(16ULL, rawAlign));
+        if (p != 0 && inGuestRange(outPtr, 8, memSize)) {
             std::memcpy(mem + outPtr, &p, 8);
         }
         ctx.cpu.resumeFromShim(p != 0 ? 0ULL : static_cast<uint64_t>(ENOMEM));
         return true;
     }
     if (symName == "_aligned_alloc") {
-        const uint64_t align = std::max<uint64_t>(16ULL, st.x[0]);
-        ctx.nextHeapAddr = (ctx.nextHeapAddr + align - 1ULL) & ~(align - 1ULL);
-        const uint64_t p = allocGuestHeap(ctx, st.x[1], false);
+        const uint64_t rawAlign = st.x[0];
+        const uint64_t align = (rawAlign >= 16ULL && rawAlign <= 0x10000ULL && (rawAlign & (rawAlign - 1ULL)) == 0) ? rawAlign : 16ULL;
+        const uint64_t p = allocGuestHeap(ctx, st.x[1], false, align);
         ctx.cpu.resumeFromShim(p);
         return true;
     }
@@ -1132,10 +1197,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_memset_pattern4" || symName == "_memset_pattern8" || symName == "_memset_pattern16") {
         const uint64_t dst = st.x[0];
         const uint64_t pat = st.x[1];
-        const size_t len = static_cast<size_t>(st.x[2]);
+        const uint64_t len = st.x[2];
         const size_t patLen = (symName == "_memset_pattern4") ? 4 : (symName == "_memset_pattern8" ? 8 : 16);
-        if (dst != 0 && pat != 0 && dst + len <= memSize && pat + patLen <= memSize) {
-            for (size_t i = 0; i < len; ++i) mem[dst + i] = mem[pat + (i % patLen)];
+        if (len <= 0x04000000ULL && inGuestRange(dst, len, memSize) && inGuestRange(pat, patLen, memSize)) {
+            for (size_t i = 0; i < static_cast<size_t>(len); ++i) mem[dst + i] = mem[pat + (i % patLen)];
         }
         ctx.cpu.resumeFromShim(0);
         return true;
@@ -1594,8 +1659,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_vm_allocate" || symName == "_mach_vm_allocate") {
         const uint64_t addrPtr = st.x[1];
         const uint64_t sz = st.x[2];
-        const uint64_t ptr = allocGuestHeap(ctx, sz, true);
-        if (ptr != 0 && addrPtr != 0 && addrPtr + 8 <= memSize) {
+        const uint64_t ptr = allocGuestHeap(ctx, sz, true, 4096ULL);
+        if (ptr != 0 && inGuestRange(addrPtr, 8, memSize)) {
             std::memcpy(mem + addrPtr, &ptr, 8);
             ctx.cpu.resumeFromShim(0);
             return true;
@@ -1740,7 +1805,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t len = st.x[1];
         const int32_t fd = static_cast<int32_t>(st.x[4]);
         if (fd < 0 && len > 0) {
-            const uint64_t ptr = allocGuestHeap(ctx, len, true);
+            const uint64_t ptr = allocGuestHeap(ctx, len, true, 4096ULL);
             if (ptr != 0) {
                 ctx.cpu.resumeFromShim(ptr);
                 return true;
