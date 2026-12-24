@@ -2893,6 +2893,559 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // NEON Scalar Two-Register Misc: SCVTF/UCVTF (fixes 0x5e21d800), FCVTZS/FCVTZU, FCVT*S/*U, ABS, NEG, CM*#0, FCM*#0
+    if ((insn & 0xDF3E0C00u) == 0x5E200800u) {
+        const bool isU = (insn & 0x20000000u) != 0;
+        const bool bit23 = (insn & 0x00800000u) != 0;
+        const bool sz = (insn & 0x00400000u) != 0;
+        const uint32_t opc = (insn >> 12) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        bool handled = false;
+        const char* mnem = "SIMD_S2M";
+        uint64_t outLo = 0;
+        if (!bit23 && opc == 0x1Du) { // SCVTF / UCVTF scalar (S or D)
+            if (!sz) {
+                float res = 0.0f;
+                if (isU) {
+                    uint32_t v = static_cast<uint32_t>(state_.v[rn].lo);
+                    res = static_cast<float>(v);
+                } else {
+                    int32_t v = 0;
+                    uint32_t raw = static_cast<uint32_t>(state_.v[rn].lo);
+                    std::memcpy(&v, &raw, 4);
+                    res = static_cast<float>(v);
+                }
+                uint32_t bits = 0;
+                std::memcpy(&bits, &res, 4);
+                outLo = bits;
+            } else {
+                double res = 0.0;
+                if (isU) {
+                    res = static_cast<double>(state_.v[rn].lo);
+                } else {
+                    int64_t v = 0;
+                    std::memcpy(&v, &state_.v[rn].lo, 8);
+                    res = static_cast<double>(v);
+                }
+                std::memcpy(&outLo, &res, 8);
+            }
+            mnem = isU ? "UCVTF" : "SCVTF";
+            handled = true;
+        } else if (bit23 && (opc == 0x1Au || opc == 0x1Bu || opc == 0x1Cu)) { // FCVT{N,M,P,A,Z}{S,U}
+            if (!sz) {
+                float fv = 0.0f;
+                uint32_t raw = static_cast<uint32_t>(state_.v[rn].lo);
+                std::memcpy(&fv, &raw, 4);
+                double dv = fv;
+                if (opc == 0x1Au) dv = isU ? std::ceil(dv) : std::rint(dv);
+                else if (opc == 0x1Bu) dv = std::trunc(dv);
+                else dv = std::round(dv);
+                if (isU) {
+                    uint32_t u = (dv <= 0.0 || std::isnan(dv)) ? 0u :
+                        (dv >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<uint32_t>(dv));
+                    outLo = u;
+                } else {
+                    int32_t s = std::isnan(dv) ? 0 :
+                        (dv >= 2147483647.0 ? INT32_MAX :
+                        (dv <= -2147483648.0 ? INT32_MIN : static_cast<int32_t>(dv)));
+                    uint32_t u = 0;
+                    std::memcpy(&u, &s, 4);
+                    outLo = u;
+                }
+            } else {
+                double dv = 0.0;
+                std::memcpy(&dv, &state_.v[rn].lo, 8);
+                if (opc == 0x1Au) dv = isU ? std::ceil(dv) : std::rint(dv);
+                else if (opc == 0x1Bu) dv = std::trunc(dv);
+                else dv = std::round(dv);
+                if (isU) {
+                    uint64_t u = (dv <= 0.0 || std::isnan(dv)) ? 0ULL :
+                        (dv >= 18446744073709551616.0 ? UINT64_MAX : static_cast<uint64_t>(dv));
+                    outLo = u;
+                } else {
+                    int64_t s = std::isnan(dv) ? 0LL :
+                        (dv >= 9223372036854775808.0 ? INT64_MAX :
+                        (dv <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(dv)));
+                    std::memcpy(&outLo, &s, 8);
+                }
+            }
+            mnem = isU ? "FCVTZU" : "FCVTZS";
+            handled = true;
+        } else if (bit23 && sz && opc == 0x0Bu) { // ABS / NEG (scalar 64b D)
+            int64_t s = 0;
+            std::memcpy(&s, &state_.v[rn].lo, 8);
+            const uint64_t us = static_cast<uint64_t>(s);
+            const uint64_t neg = 0ULL - us;
+            outLo = isU ? neg : (s < 0 ? neg : us);
+            mnem = isU ? "NEG" : "ABS";
+            handled = true;
+        } else if (bit23 && sz && (opc == 0x08u || opc == 0x09u || opc == 0x0Au)) { // CMGT/GE/EQ/LE/LT #0 (D)
+            int64_t s = 0;
+            std::memcpy(&s, &state_.v[rn].lo, 8);
+            bool hit = false;
+            if (opc == 0x08u) hit = isU ? (s < 0) : (s > 0);
+            else if (opc == 0x09u) hit = isU ? (s == 0) : (s >= 0);
+            else hit = (s <= 0);
+            outLo = hit ? ~0ULL : 0ULL;
+            mnem = "SCMP0";
+            handled = true;
+        } else if (bit23 && (opc == 0x0Cu || opc == 0x0Du || opc == 0x0Eu)) { // FCM* #0 (S/D)
+            double dv = 0.0;
+            if (!sz) {
+                float fv = 0.0f;
+                uint32_t raw = static_cast<uint32_t>(state_.v[rn].lo);
+                std::memcpy(&fv, &raw, 4);
+                dv = fv;
+            } else {
+                std::memcpy(&dv, &state_.v[rn].lo, 8);
+            }
+            bool hit = false;
+            if (opc == 0x0Cu) hit = isU ? (dv < 0.0) : (dv > 0.0);
+            else if (opc == 0x0Du) hit = isU ? (dv == 0.0) : (dv >= 0.0);
+            else hit = (dv <= 0.0);
+            outLo = hit ? (sz ? ~0ULL : 0xFFFFFFFFULL) : 0ULL;
+            mnem = "SFCM0";
+            handled = true;
+        }
+        if (handled) {
+            state_.v[rd].lo = outLo;
+            state_.v[rd].hi = 0ULL;
+            tr << mnem << (sz ? " D" : " S") << rd << ", " << (sz ? "D" : "S") << rn;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON Vector Two-Register Misc FP/Conv: SCVTF, UCVTF, FCVTZS/ZU, FABS, FNEG, FSQRT, FRINT*, FCM*#0 (2S/4S/2D)
+    if ((insn & 0x9F3E0C00u) == 0x0E200800u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const bool bit23 = (insn & 0x00800000u) != 0;
+        const bool sz = (insn & 0x00400000u) != 0;
+        const uint32_t opc = (insn >> 12) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (!(sz && !isQ)) {
+            const size_t lanes = sz ? 2u : (isQ ? 4u : 2u);
+            uint8_t src[16]{};
+            uint8_t dst[16]{};
+            std::memcpy(src, &state_.v[rn].lo, 8);
+            std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            bool handled = false;
+            const char* mnem = "VFP2M";
+            for (size_t i = 0; i < lanes; ++i) {
+                const size_t off = i * (sz ? 8u : 4u);
+                if (!bit23 && opc == 0x1Du) { // SCVTF / UCVTF
+                    if (!sz) {
+                        uint32_t raw = 0; std::memcpy(&raw, src + off, 4);
+                        float f = 0.0f;
+                        if (isU) f = static_cast<float>(raw);
+                        else { int32_t s = 0; std::memcpy(&s, &raw, 4); f = static_cast<float>(s); }
+                        std::memcpy(dst + off, &f, 4);
+                    } else {
+                        uint64_t raw = 0; std::memcpy(&raw, src + off, 8);
+                        double d = 0.0;
+                        if (isU) d = static_cast<double>(raw);
+                        else { int64_t s = 0; std::memcpy(&s, &raw, 8); d = static_cast<double>(s); }
+                        std::memcpy(dst + off, &d, 8);
+                    }
+                    mnem = isU ? "UCVTF" : "SCVTF";
+                    handled = true;
+                } else if (bit23 && opc == 0x1Bu) { // FCVTZS / FCVTZU
+                    if (!sz) {
+                        float f = 0.0f; std::memcpy(&f, src + off, 4);
+                        double dv = std::trunc(static_cast<double>(f));
+                        if (isU) {
+                            uint32_t u = (dv <= 0.0 || std::isnan(dv)) ? 0u :
+                                (dv >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<uint32_t>(dv));
+                            std::memcpy(dst + off, &u, 4);
+                        } else {
+                            int32_t s = std::isnan(dv) ? 0 :
+                                (dv >= 2147483647.0 ? INT32_MAX :
+                                (dv <= -2147483648.0 ? INT32_MIN : static_cast<int32_t>(dv)));
+                            std::memcpy(dst + off, &s, 4);
+                        }
+                    } else {
+                        double dv = 0.0; std::memcpy(&dv, src + off, 8);
+                        dv = std::trunc(dv);
+                        if (isU) {
+                            uint64_t u = (dv <= 0.0 || std::isnan(dv)) ? 0ULL :
+                                (dv >= 18446744073709551616.0 ? UINT64_MAX : static_cast<uint64_t>(dv));
+                            std::memcpy(dst + off, &u, 8);
+                        } else {
+                            int64_t s = std::isnan(dv) ? 0LL :
+                                (dv >= 9223372036854775808.0 ? INT64_MAX :
+                                (dv <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(dv)));
+                            std::memcpy(dst + off, &s, 8);
+                        }
+                    }
+                    mnem = isU ? "FCVTZU" : "FCVTZS";
+                    handled = true;
+                } else if (bit23 && opc == 0x0Fu) { // FABS / FNEG
+                    if (!sz) {
+                        float f = 0.0f; std::memcpy(&f, src + off, 4);
+                        f = isU ? -f : std::fabs(f);
+                        std::memcpy(dst + off, &f, 4);
+                    } else {
+                        double d = 0.0; std::memcpy(&d, src + off, 8);
+                        d = isU ? -d : std::fabs(d);
+                        std::memcpy(dst + off, &d, 8);
+                    }
+                    mnem = isU ? "FNEG" : "FABS";
+                    handled = true;
+                } else if (bit23 && isU && opc == 0x1Fu) { // FSQRT
+                    if (!sz) {
+                        float f = 0.0f; std::memcpy(&f, src + off, 4);
+                        f = std::sqrt(f);
+                        std::memcpy(dst + off, &f, 4);
+                    } else {
+                        double d = 0.0; std::memcpy(&d, src + off, 8);
+                        d = std::sqrt(d);
+                        std::memcpy(dst + off, &d, 8);
+                    }
+                    mnem = "FSQRT";
+                    handled = true;
+                } else if (opc == 0x18u || opc == 0x19u) { // FRINTN/P/M/Z/A
+                    if (!sz) {
+                        float f = 0.0f; std::memcpy(&f, src + off, 4);
+                        if (opc == 0x18u) f = (!bit23 && !isU) ? std::rint(f) : (!bit23 ? std::ceil(f) : (!isU ? std::floor(f) : std::round(f)));
+                        else f = std::trunc(f);
+                        std::memcpy(dst + off, &f, 4);
+                    } else {
+                        double d = 0.0; std::memcpy(&d, src + off, 8);
+                        if (opc == 0x18u) d = (!bit23 && !isU) ? std::rint(d) : (!bit23 ? std::ceil(d) : (!isU ? std::floor(d) : std::round(d)));
+                        else d = std::trunc(d);
+                        std::memcpy(dst + off, &d, 8);
+                    }
+                    mnem = "FRINT";
+                    handled = true;
+                } else if (bit23 && (opc == 0x0Cu || opc == 0x0Du || opc == 0x0Eu)) { // FCM* #0
+                    double dv = 0.0;
+                    if (!sz) { float f = 0.0f; std::memcpy(&f, src + off, 4); dv = f; }
+                    else { std::memcpy(&dv, src + off, 8); }
+                    bool hit = false;
+                    if (opc == 0x0Cu) hit = isU ? (dv < 0.0) : (dv > 0.0);
+                    else if (opc == 0x0Du) hit = isU ? (dv == 0.0) : (dv >= 0.0);
+                    else hit = (dv <= 0.0);
+                    if (!sz) { uint32_t m = hit ? 0xFFFFFFFFu : 0u; std::memcpy(dst + off, &m, 4); }
+                    else { uint64_t m = hit ? ~0ULL : 0ULL; std::memcpy(dst + off, &m, 8); }
+                    mnem = "FCM0";
+                    handled = true;
+                }
+            }
+            if (handled) {
+                std::memcpy(&state_.v[rd].lo, dst, 8);
+                state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, dst + 8, 8); return h; }() : 0ULL;
+                tr << mnem << " V" << rd << ", V" << rn;
+                outTrace = tr.str();
+                state_.pc += 4;
+                state_.instructionsExecuted++;
+                return EngineStatus::Ok;
+            }
+        }
+    }
+
+    // NEON Scalar Three-Same Integer: ADD, SUB, CMEQ, CMGT, CMGE, CMHI, CMHS (64b D)
+    if ((insn & 0xDF200400u) == 0x5E200400u) {
+        const bool isU = (insn & 0x20000000u) != 0;
+        const uint32_t size = (insn >> 22) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opc = (insn >> 11) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (size == 3u) {
+            const uint64_t ua = state_.v[rn].lo;
+            const uint64_t ub = state_.v[rm].lo;
+            int64_t sa = 0, sb = 0;
+            std::memcpy(&sa, &ua, 8);
+            std::memcpy(&sb, &ub, 8);
+            bool handled = false;
+            const char* mnem = "S3S";
+            uint64_t outLo = 0;
+            if (opc == 0x10u) { outLo = isU ? (ua - ub) : (ua + ub); mnem = isU ? "SUB" : "ADD"; handled = true; }
+            else if (opc == 0x11u && isU) { outLo = (ua == ub) ? ~0ULL : 0ULL; mnem = "CMEQ"; handled = true; }
+            else if (opc == 0x06u) { outLo = (isU ? (ua > ub) : (sa > sb)) ? ~0ULL : 0ULL; mnem = isU ? "CMHI" : "CMGT"; handled = true; }
+            else if (opc == 0x07u) { outLo = (isU ? (ua >= ub) : (sa >= sb)) ? ~0ULL : 0ULL; mnem = isU ? "CMHS" : "CMGE"; handled = true; }
+            if (handled) {
+                state_.v[rd].lo = outLo;
+                state_.v[rd].hi = 0ULL;
+                tr << mnem << " D" << rd << ", D" << rn << ", D" << rm;
+                outTrace = tr.str();
+                state_.pc += 4;
+                state_.instructionsExecuted++;
+                return EngineStatus::Ok;
+            }
+        }
+    }
+
+    // NEON Vector Three-Same FP & Integer: FADD/FSUB/FMUL/FDIV/FMAX/FMIN/FMLA/FMLS/FCM*, MUL/MLA/MLS/SMAX/UMAX/SMIN/UMIN/CM*
+    if ((insn & 0x9F200400u) == 0x0E200400u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const bool bit23 = (insn & 0x00800000u) != 0;
+        const uint32_t size = (insn >> 22) & 0x3u;
+        const bool sz = (insn & 0x00400000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opc = (insn >> 11) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        uint8_t a[16]{}, b[16]{}, d[16]{};
+        std::memcpy(a, &state_.v[rn].lo, 8); std::memcpy(a + 8, &state_.v[rn].hi, 8);
+        std::memcpy(b, &state_.v[rm].lo, 8); std::memcpy(b + 8, &state_.v[rm].hi, 8);
+        std::memcpy(d, &state_.v[rd].lo, 8); std::memcpy(d + 8, &state_.v[rd].hi, 8);
+        bool handled = false;
+        const char* mnem = "V3S";
+
+        // FP three-same (opc 0x19..0x1F)
+        if (!(sz && !isQ) && (opc == 0x19u || opc == 0x1Au || opc == 0x1Bu ||
+            opc == 0x1Cu || opc == 0x1Eu || opc == 0x1Fu)) {
+            const size_t lanes = sz ? 2u : (isQ ? 4u : 2u);
+            for (size_t i = 0; i < lanes; ++i) {
+                const size_t off = i * (sz ? 8u : 4u);
+                double va = 0.0, vb = 0.0, vd = 0.0;
+                if (!sz) {
+                    float fa = 0.0f, fb = 0.0f, fd = 0.0f;
+                    std::memcpy(&fa, a + off, 4); std::memcpy(&fb, b + off, 4); std::memcpy(&fd, d + off, 4);
+                    va = fa; vb = fb; vd = fd;
+                } else {
+                    std::memcpy(&va, a + off, 8); std::memcpy(&vb, b + off, 8); std::memcpy(&vd, d + off, 8);
+                }
+                bool writeCmp = false;
+                bool cmpHit = false;
+                double res = vd;
+                if (opc == 0x1Au && !isU) { res = bit23 ? (va - vb) : (va + vb); mnem = bit23 ? "FSUB" : "FADD"; handled = true; }
+                else if (opc == 0x1Bu && isU && !bit23) { res = va * vb; mnem = "FMUL"; handled = true; }
+                else if (opc == 0x1Fu && isU && !bit23) { res = va / vb; mnem = "FDIV"; handled = true; }
+                else if (opc == 0x1Eu && !isU) { res = bit23 ? std::fmin(va, vb) : std::fmax(va, vb); mnem = bit23 ? "FMIN" : "FMAX"; handled = true; }
+                else if (opc == 0x19u && !isU) { res = bit23 ? (vd - va * vb) : (vd + va * vb); mnem = bit23 ? "FMLS" : "FMLA"; handled = true; }
+                else if (opc == 0x1Cu) {
+                    writeCmp = true;
+                    if (!isU && !bit23) { cmpHit = (va == vb); mnem = "FCMEQ"; handled = true; }
+                    else if (isU && !bit23) { cmpHit = (va >= vb); mnem = "FCMGE"; handled = true; }
+                    else if (isU && bit23) { cmpHit = (va > vb); mnem = "FCMGT"; handled = true; }
+                }
+                if (!handled) break;
+                if (writeCmp) {
+                    if (!sz) { uint32_t m = cmpHit ? 0xFFFFFFFFu : 0u; std::memcpy(d + off, &m, 4); }
+                    else { uint64_t m = cmpHit ? ~0ULL : 0ULL; std::memcpy(d + off, &m, 8); }
+                } else {
+                    if (!sz) { float f = static_cast<float>(res); std::memcpy(d + off, &f, 4); }
+                    else { std::memcpy(d + off, &res, 8); }
+                }
+            }
+        }
+
+        // Integer three-same: MUL/MLA/MLS/SMAX/UMAX/SMIN/UMIN/CMEQ/CMGT/CMGE/CMHI/CMHS
+        if (!handled && !(size == 3u && !isQ) &&
+            (opc == 0x13u || opc == 0x12u || opc == 0x11u || opc == 0x06u ||
+             opc == 0x07u || opc == 0x0Cu || opc == 0x0Du)) {
+            const size_t eb = 1u << size;
+            const size_t totalBytes = isQ ? 16u : 8u;
+            for (size_t off = 0; off < totalBytes; off += eb) {
+                uint64_t ua = 0, ub = 0, ud = 0;
+                std::memcpy(&ua, a + off, eb);
+                std::memcpy(&ub, b + off, eb);
+                std::memcpy(&ud, d + off, eb);
+                int64_t sa = 0, sb = 0;
+                if (eb == 1u) { int8_t t; std::memcpy(&t, &ua, 1); sa = t; std::memcpy(&t, &ub, 1); sb = t; }
+                else if (eb == 2u) { int16_t t; std::memcpy(&t, &ua, 2); sa = t; std::memcpy(&t, &ub, 2); sb = t; }
+                else if (eb == 4u) { int32_t t; std::memcpy(&t, &ua, 4); sa = t; std::memcpy(&t, &ub, 4); sb = t; }
+                else { std::memcpy(&sa, &ua, 8); std::memcpy(&sb, &ub, 8); }
+                const uint64_t mask = (eb == 8u) ? ~0ULL : ((1ULL << (eb * 8u)) - 1ULL);
+                uint64_t res = 0;
+                if (opc == 0x13u && !isU && size < 3u) { res = ua * ub; mnem = "MUL"; handled = true; }
+                else if (opc == 0x12u && size < 3u) { res = isU ? (ud - ua * ub) : (ud + ua * ub); mnem = isU ? "MLS" : "MLA"; handled = true; }
+                else if (opc == 0x11u && isU) { res = (ua == ub) ? mask : 0ULL; mnem = "CMEQ"; handled = true; }
+                else if (opc == 0x06u) { res = (isU ? (ua > ub) : (sa > sb)) ? mask : 0ULL; mnem = isU ? "CMHI" : "CMGT"; handled = true; }
+                else if (opc == 0x07u) { res = (isU ? (ua >= ub) : (sa >= sb)) ? mask : 0ULL; mnem = isU ? "CMHS" : "CMGE"; handled = true; }
+                else if (opc == 0x0Cu && size < 3u) { res = isU ? (ua > ub ? ua : ub) : static_cast<uint64_t>(sa > sb ? sa : sb); mnem = isU ? "UMAX" : "SMAX"; handled = true; }
+                else if (opc == 0x0Du && size < 3u) { res = isU ? (ua < ub ? ua : ub) : static_cast<uint64_t>(sa < sb ? sa : sb); mnem = isU ? "UMIN" : "SMIN"; handled = true; }
+                if (!handled) break;
+                std::memcpy(d + off, &res, eb);
+            }
+        }
+
+        if (handled) {
+            std::memcpy(&state_.v[rd].lo, d, 8);
+            state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, d + 8, 8); return h; }() : 0ULL;
+            tr << mnem << " V" << rd << ", V" << rn << ", V" << rm;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON DUP Vd.T, Vn.T[idx] (element)
+    if ((insn & 0xBFE0FC00u) == 0x0E000400u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        size_t eb = 0, idx = 0;
+        if (imm5 & 1u) { eb = 1u; idx = imm5 >> 1; }
+        else if (imm5 & 2u) { eb = 2u; idx = imm5 >> 2; }
+        else if (imm5 & 4u) { eb = 4u; idx = imm5 >> 3; }
+        else if (imm5 & 8u) { eb = 8u; idx = imm5 >> 4; }
+        if (eb != 0u && !(eb == 8u && !isQ) && (idx + 1u) * eb <= 16u) {
+            uint8_t src[16]{}, dst[16]{};
+            std::memcpy(src, &state_.v[rn].lo, 8);
+            std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            const size_t total = isQ ? 16u : 8u;
+            for (size_t off = 0; off < total; off += eb) {
+                std::memcpy(dst + off, src + idx * eb, eb);
+            }
+            std::memcpy(&state_.v[rd].lo, dst, 8);
+            state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, dst + 8, 8); return h; }() : 0ULL;
+            tr << "DUP V" << rd << ", V" << rn << "[" << idx << "]";
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON INS Vd.T[dst], Vn.T[src] (element)
+    if ((insn & 0xFFE08400u) == 0x6E000400u) {
+        const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+        const uint32_t imm4 = (insn >> 11) & 0xFu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        size_t eb = 0, dstIdx = 0, srcIdx = 0;
+        if (imm5 & 1u) { eb = 1u; dstIdx = imm5 >> 1; srcIdx = imm4; }
+        else if (imm5 & 2u) { eb = 2u; dstIdx = imm5 >> 2; srcIdx = imm4 >> 1; }
+        else if (imm5 & 4u) { eb = 4u; dstIdx = imm5 >> 3; srcIdx = imm4 >> 2; }
+        else if (imm5 & 8u) { eb = 8u; dstIdx = imm5 >> 4; srcIdx = imm4 >> 3; }
+        if (eb != 0u && (dstIdx + 1u) * eb <= 16u && (srcIdx + 1u) * eb <= 16u) {
+            uint8_t src[16]{}, dst[16]{};
+            std::memcpy(src, &state_.v[rn].lo, 8); std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            std::memcpy(dst, &state_.v[rd].lo, 8); std::memcpy(dst + 8, &state_.v[rd].hi, 8);
+            std::memcpy(dst + dstIdx * eb, src + srcIdx * eb, eb);
+            std::memcpy(&state_.v[rd].lo, dst, 8);
+            std::memcpy(&state_.v[rd].hi, dst + 8, 8);
+            tr << "INS V" << rd << "[" << dstIdx << "], V" << rn << "[" << srcIdx << "]";
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON EXT Vd, Vn, Vm, #imm4 (8B / 16B)
+    if ((insn & 0xBFE08400u) == 0x2E000000u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t imm4 = (insn >> 11) & 0xFu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const size_t total = isQ ? 16u : 8u;
+        if (imm4 < total) {
+            uint8_t concat[32]{};
+            std::memcpy(concat, &state_.v[rn].lo, 8);
+            if (isQ) {
+                std::memcpy(concat + 8, &state_.v[rn].hi, 8);
+                std::memcpy(concat + 16, &state_.v[rm].lo, 8);
+                std::memcpy(concat + 24, &state_.v[rm].hi, 8);
+            } else {
+                std::memcpy(concat + 8, &state_.v[rm].lo, 8);
+            }
+            uint8_t dst[16]{};
+            std::memcpy(dst, concat + imm4, total);
+            std::memcpy(&state_.v[rd].lo, dst, 8);
+            state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, dst + 8, 8); return h; }() : 0ULL;
+            tr << "EXT V" << rd << ", V" << rn << ", V" << rm << ", #" << imm4;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON Permute: UZP1/UZP2, TRN1/TRN2, ZIP1/ZIP2 (8B/16B/4H/8H/2S/4S/2D)
+    if ((insn & 0xBF208C00u) == 0x0E000800u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const uint32_t size = (insn >> 22) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opc = (insn >> 12) & 0x7u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (opc >= 1u && opc <= 7u && opc != 4u && !(size == 3u && !isQ)) {
+            const size_t eb = 1u << size;
+            const size_t total = isQ ? 16u : 8u;
+            const size_t lanes = total / eb;
+            uint8_t a[16]{}, b[16]{}, d[16]{};
+            std::memcpy(a, &state_.v[rn].lo, 8); std::memcpy(a + 8, &state_.v[rn].hi, 8);
+            std::memcpy(b, &state_.v[rm].lo, 8); std::memcpy(b + 8, &state_.v[rm].hi, 8);
+            const char* mnem = "PERM";
+            if (opc == 1u || opc == 5u) { // UZP1 / UZP2
+                const size_t part = (opc == 5u) ? 1u : 0u;
+                for (size_t i = 0; i < lanes; ++i) {
+                    const size_t idx = i * 2u + part;
+                    const uint8_t* src = (idx < lanes) ? a : b;
+                    std::memcpy(d + i * eb, src + (idx % lanes) * eb, eb);
+                }
+                mnem = part ? "UZP2" : "UZP1";
+            } else if (opc == 2u || opc == 6u) { // TRN1 / TRN2
+                const size_t part = (opc == 6u) ? 1u : 0u;
+                for (size_t i = 0; i < lanes; i += 2u) {
+                    std::memcpy(d + i * eb, a + (i + part) * eb, eb);
+                    std::memcpy(d + (i + 1u) * eb, b + (i + part) * eb, eb);
+                }
+                mnem = part ? "TRN2" : "TRN1";
+            } else { // ZIP1 (3) / ZIP2 (7)
+                const size_t half = (opc == 7u) ? (lanes / 2u) : 0u;
+                for (size_t i = 0; i < lanes / 2u; ++i) {
+                    std::memcpy(d + (i * 2u) * eb, a + (half + i) * eb, eb);
+                    std::memcpy(d + (i * 2u + 1u) * eb, b + (half + i) * eb, eb);
+                }
+                mnem = (opc == 7u) ? "ZIP2" : "ZIP1";
+            }
+            std::memcpy(&state_.v[rd].lo, d, 8);
+            state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, d + 8, 8); return h; }() : 0ULL;
+            tr << mnem << " V" << rd << ", V" << rn << ", V" << rm;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON Scalar Shift by Immediate: SSHR, USHR, SHL (64b D)
+    if ((insn & 0xDF800400u) == 0x5F000400u) {
+        const bool isU = (insn & 0x20000000u) != 0;
+        const uint32_t immh = (insn >> 19) & 0xFu;
+        const uint32_t immb = (insn >> 16) & 0x7u;
+        const uint32_t opc = (insn >> 11) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if ((immh & 0x8u) != 0u && (opc == 0x00u || opc == 0x0Au)) {
+            const uint32_t immhb = (immh << 3) | immb;
+            const bool isLeft = (opc == 0x0Au);
+            const uint32_t shift = isLeft ? (immhb - 64u) : (128u - immhb);
+            const uint64_t u = state_.v[rn].lo;
+            uint64_t res = 0;
+            if (isLeft) {
+                res = (shift < 64u) ? (u << shift) : 0ULL;
+            } else if (isU) {
+                res = (shift < 64u) ? (u >> shift) : 0ULL;
+            } else {
+                int64_t s = 0;
+                std::memcpy(&s, &u, 8);
+                res = static_cast<uint64_t>(s >> (shift >= 64u ? 63u : shift));
+            }
+            state_.v[rd].lo = res;
+            state_.v[rd].hi = 0ULL;
+            tr << (isLeft ? "SHL" : (isU ? "USHR" : "SSHR")) << " D" << rd << ", D" << rn << ", #" << shift;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // SVC #imm16 (Darwin/iOS syscall trap)
     if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
         const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
