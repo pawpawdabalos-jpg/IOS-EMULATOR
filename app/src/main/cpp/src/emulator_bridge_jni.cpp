@@ -254,11 +254,24 @@ bool isHleInstanceSelectorImplemented(
     }
     if (isStringObj || clsName == "NSString") {
         return sel == "UTF8String" || sel == "cStringUsingEncoding:" ||
+            sel == "fileSystemRepresentation" ||
+            sel == "getCString:maxLength:encoding:" ||
+            sel == "getFileSystemRepresentation:maxLength:" ||
             sel == "length" || sel == "lengthOfBytesUsingEncoding:" ||
             sel == "isEqualToString:" || sel == "isEqual:" ||
             sel == "hasPrefix:" || sel == "hasSuffix:" || sel == "containsString:" ||
             sel == "copy" || sel == "mutableCopy" || sel == "description" ||
-            sel == "lowercaseString" || sel == "uppercaseString";
+            sel == "lowercaseString" || sel == "uppercaseString" ||
+            sel == "stringByAppendingPathComponent:" ||
+            sel == "stringByAppendingPathExtension:" ||
+            sel == "stringByAppendingString:" ||
+            sel == "stringByDeletingLastPathComponent" ||
+            sel == "lastPathComponent" || sel == "pathExtension" ||
+            sel == "stringByStandardizingPath" ||
+            sel == "stringByResolvingSymlinksInPath" ||
+            sel == "characterAtIndex:" ||
+            sel == "substringFromIndex:" || sel == "substringToIndex:" ||
+            sel == "substringWithRange:";
     }
     if (clsName == "UIScreen") {
         return sel == "bounds" || sel == "nativeBounds" ||
@@ -1645,7 +1658,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             {
                                 std::string sVal;
                                 if (readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), rx, sVal)) {
-                                    if (selStr == "UTF8String" || selStr == "cStringUsingEncoding:") {
+                                    if (selStr == "UTF8String" || selStr == "cStringUsingEncoding:" ||
+                                        selStr == "fileSystemRepresentation") {
                                         const size_t need = sVal.size() + 1u;
                                         const uint64_t step = (static_cast<uint64_t>(need) + 15ULL) & ~15ULL;
                                         if (nextCStringAddr <= cStringArenaEnd &&
@@ -1662,6 +1676,114 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.resumeFromShim(outPtr);
                                             continue;
                                         }
+                                    }
+                                    if (selStr == "getCString:maxLength:encoding:" ||
+                                        selStr == "getFileSystemRepresentation:maxLength:") {
+                                        const uint64_t dst = gCpu.state().x[2];
+                                        const uint64_t maxLen = gCpu.state().x[3];
+                                        const size_t need = sVal.size() + 1u;
+                                        const size_t memSz = gCpu.memorySize();
+                                        const bool ok = (dst != 0 && maxLen >= need &&
+                                            dst <= memSz && (memSz - dst) >= need);
+                                        if (ok) {
+                                            std::memcpy(gCpu.memoryBase() + dst, sVal.c_str(), need);
+                                        }
+                                        out += "  -> HLE [NSString(\"" + sVal + "\") " + selStr +
+                                            "] -> " + (ok ? "YES" : "NO") + "\n";
+                                        gCpu.resumeFromShim(ok ? 1ULL : 0ULL);
+                                        continue;
+                                    }
+                                    if (selStr == "stringByAppendingPathComponent:") {
+                                        std::string comp;
+                                        readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], comp);
+                                        std::string joined = sVal;
+                                        if (!joined.empty() && joined.back() != '/' && !comp.empty() && comp.front() != '/') {
+                                            joined.push_back('/');
+                                        } else if (!joined.empty() && joined.back() == '/' && !comp.empty() && comp.front() == '/') {
+                                            comp.erase(0, 1);
+                                        }
+                                        joined += comp;
+                                        const uint64_t retH = gRuntime.createStringObject(joined);
+                                        out += "  -> HLE [NSString stringByAppendingPathComponent:\"" + comp +
+                                            "\"] -> \"" + joined + "\"\n";
+                                        gCpu.resumeFromShim(retH);
+                                        continue;
+                                    }
+                                    if (selStr == "stringByAppendingPathExtension:") {
+                                        std::string ext;
+                                        readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], ext);
+                                        const std::string joined = ext.empty() ? sVal : (sVal + "." + ext);
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(joined));
+                                        continue;
+                                    }
+                                    if (selStr == "stringByAppendingString:") {
+                                        std::string suffix;
+                                        readAnyStringObject(img, gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[2], suffix);
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(sVal + suffix));
+                                        continue;
+                                    }
+                                    if (selStr == "stringByDeletingLastPathComponent") {
+                                        std::string t = sVal;
+                                        while (t.size() > 1 && t.back() == '/') t.pop_back();
+                                        const size_t sl = t.find_last_of('/');
+                                        const std::string parent = (sl == std::string::npos) ? "" : (sl == 0 ? "/" : t.substr(0, sl));
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(parent));
+                                        continue;
+                                    }
+                                    if (selStr == "lastPathComponent") {
+                                        std::string t = sVal;
+                                        while (t.size() > 1 && t.back() == '/') t.pop_back();
+                                        const size_t sl = t.find_last_of('/');
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(
+                                            sl != std::string::npos ? t.substr(sl + 1) : t));
+                                        continue;
+                                    }
+                                    if (selStr == "pathExtension") {
+                                        std::string t = sVal;
+                                        while (t.size() > 1 && t.back() == '/') t.pop_back();
+                                        const size_t sl = t.find_last_of('/');
+                                        const size_t dot = t.find_last_of('.');
+                                        const std::string ext = (dot != std::string::npos &&
+                                            (sl == std::string::npos || dot > sl)) ? t.substr(dot + 1) : "";
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(ext));
+                                        continue;
+                                    }
+                                    if (selStr == "stringByStandardizingPath" ||
+                                        selStr == "stringByResolvingSymlinksInPath") {
+                                        gCpu.resumeFromShim(rx);
+                                        continue;
+                                    }
+                                    if (selStr == "characterAtIndex:") {
+                                        const uint64_t idx = gCpu.state().x[2];
+                                        const uint64_t ch = (idx < sVal.size())
+                                            ? static_cast<unsigned char>(sVal[static_cast<size_t>(idx)])
+                                            : 0ULL;
+                                        gCpu.resumeFromShim(ch);
+                                        continue;
+                                    }
+                                    if (selStr == "substringFromIndex:") {
+                                        const uint64_t idx = gCpu.state().x[2];
+                                        const std::string sub = (idx < sVal.size()) ? sVal.substr(static_cast<size_t>(idx)) : "";
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(sub));
+                                        continue;
+                                    }
+                                    if (selStr == "substringToIndex:") {
+                                        const uint64_t idx = gCpu.state().x[2];
+                                        const size_t n = (idx < sVal.size()) ? static_cast<size_t>(idx) : sVal.size();
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(sVal.substr(0, n)));
+                                        continue;
+                                    }
+                                    if (selStr == "substringWithRange:") {
+                                        const uint64_t loc = gCpu.state().x[2];
+                                        const uint64_t len = gCpu.state().x[3];
+                                        std::string sub;
+                                        if (loc < sVal.size()) {
+                                            const size_t avail = sVal.size() - static_cast<size_t>(loc);
+                                            const size_t take = (len < avail) ? static_cast<size_t>(len) : avail;
+                                            sub = sVal.substr(static_cast<size_t>(loc), take);
+                                        }
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(sub));
+                                        continue;
                                     }
                                     if (selStr == "length" || selStr == "lengthOfBytesUsingEncoding:") {
                                         std::ostringstream sn;

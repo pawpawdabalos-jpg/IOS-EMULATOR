@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -160,11 +161,77 @@ double getRealUptimeSeconds() {
     return 0.0;
 }
 
+bool pathHasPrefixBoundary(const std::string& p, const std::string& root) {
+    if (root.empty() || p.rfind(root, 0) != 0) return false;
+    return p.size() == root.size() || p[root.size()] == '/' || root.back() == '/';
+}
+
+std::string getSandboxRoot(const HleDispatchContext& ctx) {
+    std::string root = ctx.runtime.appBundlePath();
+    if (root.empty() || root.find("..") != std::string::npos) return "";
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    const size_t slash = root.find_last_of('/');
+    if (slash == std::string::npos || slash == 0) return "";
+    std::string parent = root.substr(0, slash);
+    // Keep sandbox strictly inside the app-owned game directory (sibling of app/).
+    if (parent.size() > 4 && parent.compare(parent.size() - 4, 4, "/app") == 0) {
+        parent = parent.substr(0, parent.size() - 4);
+    }
+    return parent + "/sandbox";
+}
+
+bool isSafeSandboxPath(const HleDispatchContext& ctx, const std::string& p) {
+    if (p.empty() || p.find("..") != std::string::npos) return false;
+    const std::string sb = getSandboxRoot(ctx);
+    return pathHasPrefixBoundary(p, sb);
+}
+
 bool isSafeBundlePath(const HleDispatchContext& ctx, const std::string& p) {
     if (p.empty() || p.find("..") != std::string::npos) return false;
     const std::string& root = ctx.runtime.appBundlePath();
-    if (root.empty()) return false;
-    return p.rfind(root, 0) == 0;
+    if (pathHasPrefixBoundary(p, root)) return true;
+    return isSafeSandboxPath(ctx, p);
+}
+
+void ensureDirComponentsUnderRoot(const std::string& root, const std::string& fullPath) {
+    if (root.empty() || !pathHasPrefixBoundary(fullPath, root)) return;
+    ::mkdir(root.c_str(), 0755);
+    size_t pos = root.size();
+    while (pos < fullPath.size()) {
+        if (fullPath[pos] == '/') {
+            pos++;
+            continue;
+        }
+        const size_t next = fullPath.find('/', pos);
+        const std::string cur = (next == std::string::npos) ? fullPath : fullPath.substr(0, next);
+        ::mkdir(cur.c_str(), 0755);
+        if (next == std::string::npos) break;
+        pos = next + 1;
+    }
+}
+
+std::string ensureSandboxSubdir(const HleDispatchContext& ctx, const std::string& sub, bool trailingSlash) {
+    const std::string sb = getSandboxRoot(ctx);
+    if (sb.empty()) return "";
+    std::string out = sub.empty() ? sb : (sb + "/" + sub);
+    ensureDirComponentsUnderRoot(sb, out);
+    if (trailingSlash && !out.empty() && out.back() != '/') out.push_back('/');
+    return out;
+}
+
+std::string searchPathSubdir(uint64_t directoryEnum) {
+    switch (directoryEnum) {
+        case 5:  return "Library";                     // NSLibraryDirectory
+        case 9:  return "Documents";                   // NSDocumentDirectory
+        case 12: return "Desktop";                     // NSDesktopDirectory
+        case 13: return "Library/Caches";              // NSCachesDirectory
+        case 14: return "Library/Application Support"; // NSApplicationSupportDirectory
+        case 15: return "Downloads";                   // NSDownloadsDirectory
+        case 17: return "Movies";                      // NSMoviesDirectory
+        case 18: return "Music";                       // NSMusicDirectory
+        case 19: return "Pictures";                    // NSPicturesDirectory
+        default: return "Library";
+    }
 }
 
 void logHle(HleDispatchContext& ctx, const std::string& msg) {
@@ -346,7 +413,6 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_NSFileType") strConst = "NSFileType";
     else if (symName == "_NSFileTypeDirectory") strConst = "NSFileTypeDirectory";
     else if (symName == "_NSFileTypeRegular") strConst = "NSFileTypeRegular";
-    else if (symName == "_NSSearchPathForDirectoriesInDomains") strConst = "NSSearchPathForDirectoriesInDomains";
     if (strConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(strConst);
         logHle(ctx, "HLE GOT data bind " + symName + " -> NSString(\"" + std::string(strConst) + "\")");
@@ -818,8 +884,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_getenv") {
         const std::string key = readGuestCStr(mem, memSize, st.x[0], 128);
         uint64_t ret = 0;
-        if (key == "HOME" || key == "CFFIXED_USER_HOME" || key == "TMPDIR") {
-            const std::string& p = ctx.runtime.appBundlePath();
+        if (key == "TMPDIR") {
+            const std::string p = ensureSandboxSubdir(ctx, "tmp", true);
+            if (!p.empty()) ret = allocGuestCStr(ctx, p);
+        } else if (key == "HOME" || key == "CFFIXED_USER_HOME") {
+            const std::string p = ensureSandboxSubdir(ctx, "", false);
             if (!p.empty()) ret = allocGuestCStr(ctx, p);
         }
         logHle(ctx, "HLE _getenv(\"" + key + "\") -> " + (ret ? "sandbox_path" : "NULL"));
@@ -890,6 +959,72 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const std::string msg = formatObjcStringWithStackArgs(ctx, fmt);
         logHle(ctx, "HLE _NSLog: \"" + msg + "\"");
         ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_NSTemporaryDirectory") {
+        const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
+        const std::string out = tmpDir.empty() ? "/tmp/" : tmpDir;
+        const uint64_t strH = ctx.runtime.createStringObject(out);
+        logHle(ctx, "HLE _NSTemporaryDirectory() -> \"" + out + "\"");
+        ctx.cpu.resumeFromShim(strH);
+        return true;
+    }
+    if (symName == "_NSHomeDirectory" || symName == "_NSHomeDirectoryForUser") {
+        const std::string home = ensureSandboxSubdir(ctx, "", false);
+        const std::string out = home.empty() ? "/" : home;
+        const uint64_t strH = ctx.runtime.createStringObject(out);
+        logHle(ctx, "HLE " + symName + "() -> \"" + out + "\"");
+        ctx.cpu.resumeFromShim(strH);
+        return true;
+    }
+    if (symName == "_NSSearchPathForDirectoriesInDomains") {
+        const uint64_t dirEnum = st.x[0];
+        const std::string sub = searchPathSubdir(dirEnum);
+        const std::string full = ensureSandboxSubdir(ctx, sub, false);
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        if (!full.empty()) {
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject(full));
+        }
+        logHle(ctx, "HLE _NSSearchPathForDirectoriesInDomains(dir=" + std::to_string(dirEnum) +
+            ") -> [\"" + full + "\"]");
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_NSOpenStepRootDirectory") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("/"));
+        return true;
+    }
+    if (symName == "_NSUserName" || symName == "_NSFullUserName") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("mobile"));
+        return true;
+    }
+    if (symName == "_NSStringFromCGSize" || symName == "_NSStringFromSize") {
+        std::ostringstream ss;
+        ss << "{" << ctx.cpu.getDoubleReg(0) << ", " << ctx.cpu.getDoubleReg(1) << "}";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ss.str()));
+        return true;
+    }
+    if (symName == "_NSStringFromCGPoint" || symName == "_NSStringFromPoint") {
+        std::ostringstream ss;
+        ss << "{" << ctx.cpu.getDoubleReg(0) << ", " << ctx.cpu.getDoubleReg(1) << "}";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ss.str()));
+        return true;
+    }
+    if (symName == "_NSStringFromCGRect" || symName == "_NSStringFromRect") {
+        std::ostringstream ss;
+        ss << "{{" << ctx.cpu.getDoubleReg(0) << ", " << ctx.cpu.getDoubleReg(1) << "}, {"
+           << ctx.cpu.getDoubleReg(2) << ", " << ctx.cpu.getDoubleReg(3) << "}}";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ss.str()));
+        return true;
+    }
+    if (symName == "_NSStringFromRange") {
+        std::ostringstream ss;
+        ss << "{" << st.x[0] << ", " << st.x[1] << "}";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ss.str()));
+        return true;
+    }
+    if (symName == "_NSGetUncaughtExceptionHandler" || symName == "_NSSetUncaughtExceptionHandler") {
+        ctx.cpu.resumeFromShim(0ULL);
         return true;
     }
     if (symName == "_NSClassFromString") {
@@ -1533,8 +1668,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
         const uint64_t stBuf = st.x[1];
         struct stat hostSt{};
-        const int rc = (!p.empty() && stat(p.c_str(), &hostSt) == 0) ? 0 : -1;
-        if (rc == 0 && stBuf != 0 && stBuf + 144 <= memSize) {
+        const int rc = (isSafeBundlePath(ctx, p) && ::stat(p.c_str(), &hostSt) == 0) ? 0 : -1;
+        if (rc == 0 && inGuestRange(stBuf, 144, memSize)) {
             std::memset(mem + stBuf, 0, 144);
             const uint16_t mode = static_cast<uint16_t>(hostSt.st_mode);
             const int64_t fsz = static_cast<int64_t>(hostSt.st_size);
@@ -1557,9 +1692,41 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
         return true;
     }
-    if (symName == "_fclose" || symName == "_fflush" || symName == "_close" ||
-        symName == "_mkdir" || symName == "_unlink" || symName == "_remove" ||
-        symName == "_rmdir" || symName == "_rename" || symName == "_chdir") {
+    if (symName == "_mkdir") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        int rc = -1;
+        if (isSafeSandboxPath(ctx, p)) {
+            const int r = ::mkdir(p.c_str(), 0755);
+            rc = (r == 0 || errno == EEXIST) ? 0 : -1;
+        }
+        logHle(ctx, "HLE _mkdir(\"" + p + "\") -> " + std::to_string(rc));
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_unlink" || symName == "_remove") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        int rc = -1;
+        if (isSafeSandboxPath(ctx, p)) {
+            rc = (symName == "_unlink") ? ::unlink(p.c_str()) : ::remove(p.c_str());
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_rmdir") {
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
+        const int rc = isSafeSandboxPath(ctx, p) ? ::rmdir(p.c_str()) : -1;
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_rename") {
+        const std::string src = readGuestCStr(mem, memSize, st.x[0], 512);
+        const std::string dst = readGuestCStr(mem, memSize, st.x[1], 512);
+        const int rc = (isSafeSandboxPath(ctx, src) && isSafeSandboxPath(ctx, dst))
+            ? ::rename(src.c_str(), dst.c_str()) : -1;
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fclose" || symName == "_fflush" || symName == "_close" || symName == "_chdir") {
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -2843,10 +3010,28 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "NSURL") {
         return sel == "path" || sel == "absoluteString" || sel == "relativePath" ||
-            sel == "lastPathComponent" || sel == "fileSystemRepresentation" || sel == "isFileURL";
+            sel == "scheme" || sel == "host" || sel == "query" ||
+            sel == "lastPathComponent" || sel == "pathExtension" ||
+            sel == "URLByAppendingPathComponent:" || sel == "URLByAppendingPathExtension:" ||
+            sel == "URLByDeletingLastPathComponent" || sel == "standardizedURL" ||
+            sel == "URLByStandardizingPath" || sel == "URLByResolvingSymlinksInPath" ||
+            sel == "absoluteURL" || sel == "fileSystemRepresentation" ||
+            sel == "getFileSystemRepresentation:maxLength:" || sel == "isFileURL" ||
+            sel == "checkResourceIsReachableAndReturnError:";
     }
     if (clsName == "NSFileManager") {
-        return sel == "fileExistsAtPath:" || sel == "fileExistsAtPath:isDirectory:";
+        return sel == "fileExistsAtPath:" || sel == "fileExistsAtPath:isDirectory:" ||
+            sel == "temporaryDirectory" || sel == "URLsForDirectory:inDomains:" ||
+            sel == "URLForDirectory:inDomain:appropriateForURL:create:error:" ||
+            sel == "createDirectoryAtPath:withIntermediateDirectories:attributes:error:" ||
+            sel == "createDirectoryAtURL:withIntermediateDirectories:attributes:error:" ||
+            sel == "removeItemAtPath:error:" || sel == "removeItemAtURL:error:" ||
+            sel == "contentsOfDirectoryAtPath:error:" ||
+            sel == "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:" ||
+            sel == "attributesOfItemAtPath:error:" ||
+            sel == "isReadableFileAtPath:" || sel == "isWritableFileAtPath:" ||
+            sel == "isDeletableFileAtPath:" || sel == "currentDirectoryPath" ||
+            sel == "changeCurrentDirectoryPath:";
     }
     if (clsName == "NSUserDefaults") {
         return sel == "objectForKey:" || sel == "stringForKey:" || sel == "integerForKey:" ||
@@ -4382,8 +4567,25 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(u);
             return true;
         }
+        if (selStr == "standardizedURL" || selStr == "URLByStandardizingPath" ||
+            selStr == "URLByResolvingSymlinksInPath" || selStr == "absoluteURL") {
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
         if (selStr == "fileSystemRepresentation") {
             ctx.cpu.resumeFromShim(allocGuestCStr(ctx, p));
+            return true;
+        }
+        if (selStr == "getFileSystemRepresentation:maxLength:") {
+            const uint64_t buf = st.x[2];
+            const uint64_t maxLen = st.x[3];
+            const size_t need = p.size() + 1u;
+            if (maxLen >= need && inGuestRange(buf, need, memSize)) {
+                std::memcpy(mem + buf, p.c_str(), need);
+                ctx.cpu.resumeFromShim(1ULL);
+            } else {
+                ctx.cpu.resumeFromShim(0ULL);
+            }
             return true;
         }
         if (selStr == "isFileURL") {
@@ -4402,6 +4604,37 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSFileManager") {
+        auto makeFileUrl = [&](const std::string& path) -> uint64_t {
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", path);
+            ctx.runtime.setObjProp(u, "isFileURL", 1ULL);
+            return u;
+        };
+        if (selStr == "temporaryDirectory") {
+            const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
+            const std::string out = tmpDir.empty() ? "/tmp/" : tmpDir;
+            logHle(ctx, "HLE [NSFileManager temporaryDirectory] -> \"" + out + "\"");
+            ctx.cpu.resumeFromShim(makeFileUrl(out));
+            return true;
+        }
+        if (selStr == "URLsForDirectory:inDomains:") {
+            const std::string sub = searchPathSubdir(st.x[2]);
+            const std::string full = ensureSandboxSubdir(ctx, sub, false);
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            if (!full.empty()) ctx.runtime.arrayAppend(arr, makeFileUrl(full));
+            logHle(ctx, "HLE [NSFileManager URLsForDirectory:" + std::to_string(st.x[2]) +
+                "] -> [\"" + full + "\"]");
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "URLForDirectory:inDomain:appropriateForURL:create:error:") {
+            const std::string sub = searchPathSubdir(st.x[2]);
+            const std::string full = ensureSandboxSubdir(ctx, sub, false);
+            logHle(ctx, "HLE [NSFileManager URLForDirectory:" + std::to_string(st.x[2]) +
+                "] -> \"" + full + "\"");
+            ctx.cpu.resumeFromShim(full.empty() ? 0ULL : makeFileUrl(full));
+            return true;
+        }
         if (selStr == "fileExistsAtPath:" || selStr == "fileExistsAtPath:isDirectory:") {
             std::string p;
             readObjcStrOrCFStr(ctx, st.x[2], p);
@@ -4419,6 +4652,113 @@ bool tryHandleExtendedObjcMsgSend(
             }
             logHle(ctx, "HLE [NSFileManager " + selStr + " \"" + p + "\"] -> " + (exists ? "YES" : "NO"));
             ctx.cpu.resumeFromShim(exists ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "createDirectoryAtPath:withIntermediateDirectories:attributes:error:" ||
+            selStr == "createDirectoryAtURL:withIntermediateDirectories:attributes:error:") {
+            std::string p;
+            if (selStr == "createDirectoryAtURL:withIntermediateDirectories:attributes:error:") {
+                ctx.runtime.getObjStrProp(st.x[2], "path", p);
+            } else {
+                readObjcStrOrCFStr(ctx, st.x[2], p);
+            }
+            bool ok = false;
+            if (isSafeSandboxPath(ctx, p)) {
+                const bool withInter = (st.x[3] & 1ULL) != 0;
+                if (withInter) {
+                    ensureDirComponentsUnderRoot(getSandboxRoot(ctx), p);
+                } else {
+                    ::mkdir(p.c_str(), 0755);
+                }
+                struct stat sb{};
+                ok = (::stat(p.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode));
+            }
+            logHle(ctx, "HLE [NSFileManager " + selStr + " \"" + p + "\"] -> " + (ok ? "YES" : "NO"));
+            ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "removeItemAtPath:error:" || selStr == "removeItemAtURL:error:") {
+            std::string p;
+            if (selStr == "removeItemAtURL:error:") {
+                ctx.runtime.getObjStrProp(st.x[2], "path", p);
+            } else {
+                readObjcStrOrCFStr(ctx, st.x[2], p);
+            }
+            const bool ok = isSafeSandboxPath(ctx, p) && (::remove(p.c_str()) == 0);
+            ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "contentsOfDirectoryAtPath:error:" ||
+            selStr == "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") {
+            std::string p;
+            if (selStr == "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") {
+                ctx.runtime.getObjStrProp(st.x[2], "path", p);
+            } else {
+                readObjcStrOrCFStr(ctx, st.x[2], p);
+            }
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            if (isSafeBundlePath(ctx, p)) {
+                DIR* dir = ::opendir(p.c_str());
+                if (dir != nullptr) {
+                    while (struct dirent* ent = ::readdir(dir)) {
+                        const char* n = ent->d_name;
+                        if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0'))) continue;
+                        if (selStr == "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:") {
+                            std::string full = p;
+                            if (!full.empty() && full.back() != '/') full.push_back('/');
+                            full += n;
+                            ctx.runtime.arrayAppend(arr, makeFileUrl(full));
+                        } else {
+                            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject(n));
+                        }
+                    }
+                    ::closedir(dir);
+                }
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "attributesOfItemAtPath:error:") {
+            std::string p;
+            readObjcStrOrCFStr(ctx, st.x[2], p);
+            if (isSafeBundlePath(ctx, p)) {
+                struct stat sb{};
+                if (::stat(p.c_str(), &sb) == 0) {
+                    const uint64_t dict = ctx.runtime.createObjectInstance("NSDictionary", 0);
+                    const uint64_t szNum = ctx.runtime.createObjectInstance("NSNumber", 0);
+                    ctx.runtime.setObjProp(szNum, "numVal", static_cast<uint64_t>(sb.st_size));
+                    ctx.runtime.dictSet(dict, "NSFileSize", szNum);
+                    ctx.runtime.dictSet(dict, "NSFileType", ctx.runtime.createStringObject(
+                        S_ISDIR(sb.st_mode) ? "NSFileTypeDirectory" : "NSFileTypeRegular"));
+                    ctx.cpu.resumeFromShim(dict);
+                    return true;
+                }
+            }
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+        if (selStr == "isReadableFileAtPath:") {
+            std::string p;
+            readObjcStrOrCFStr(ctx, st.x[2], p);
+            const bool ok = isSafeBundlePath(ctx, p) && (::access(p.c_str(), R_OK) == 0);
+            ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "isWritableFileAtPath:" || selStr == "isDeletableFileAtPath:") {
+            std::string p;
+            readObjcStrOrCFStr(ctx, st.x[2], p);
+            const bool ok = isSafeSandboxPath(ctx, p) && (::access(p.c_str(), W_OK) == 0);
+            ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+            return true;
+        }
+        if (selStr == "currentDirectoryPath") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ctx.runtime.appBundlePath()));
+            return true;
+        }
+        if (selStr == "changeCurrentDirectoryPath:") {
+            std::string p;
+            readObjcStrOrCFStr(ctx, st.x[2], p);
+            ctx.cpu.resumeFromShim(isSafeBundlePath(ctx, p) ? 1ULL : 0ULL);
             return true;
         }
     }
