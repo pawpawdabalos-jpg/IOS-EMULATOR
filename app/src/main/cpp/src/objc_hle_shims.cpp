@@ -3,10 +3,12 @@
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <fcntl.h>
 #include <iomanip>
 #include <limits>
 #include <sstream>
@@ -343,7 +345,232 @@ std::string formatObjcStringWithStackArgs(HleDispatchContext& ctx, const std::st
     return result;
 }
 
+// === Sandbox-Safe POSIX Guest VFS (fd & FILE* tables) ===
+struct GuestFdEntry {
+    int hostFd = -1;
+    bool writable = false;
+    bool ownsHostFd = true;
+};
+
+struct GuestFileEntry {
+    FILE* fp = nullptr;
+    bool writable = false;
+    int linkedGuestFd = -1;
+};
+
+constexpr size_t kMaxGuestHandles = 128u;
+constexpr uint64_t kMaxSingleIoBytes = 16ULL * 1024ULL * 1024ULL; // 16 MB per call cap
+constexpr int kGuestFdBase = 32;
+constexpr uint64_t kGuestFileBase = 0x1F900000ULL;
+constexpr uint64_t kVfsLogLimit = 24ULL;
+
+// Darwin arm64 <sys/fcntl.h> open flag constants (must be translated for Android/Linux!)
+constexpr uint32_t kDarwinOAccMode  = 0x0003u;
+constexpr uint32_t kDarwinOWrOnly   = 0x0001u;
+constexpr uint32_t kDarwinORdWr     = 0x0002u;
+constexpr uint32_t kDarwinONonBlock = 0x0004u;
+constexpr uint32_t kDarwinOAppend   = 0x0008u;
+constexpr uint32_t kDarwinOCreat    = 0x0200u;
+constexpr uint32_t kDarwinOTrunc    = 0x0400u;
+constexpr uint32_t kDarwinOExcl     = 0x0800u;
+
+std::unordered_map<int, GuestFdEntry> gGuestFds;
+std::unordered_map<uint64_t, GuestFileEntry> gGuestFiles;
+int gNextGuestFd = kGuestFdBase;
+uint64_t gNextGuestFileToken = kGuestFileBase;
+uint64_t gVfsOpenOk = 0;
+uint64_t gVfsOpenFail = 0;
+uint64_t gVfsFopenOk = 0;
+uint64_t gVfsFopenFail = 0;
+uint64_t gVfsReadCalls = 0;
+uint64_t gVfsBytesRead = 0;
+uint64_t gVfsWriteCalls = 0;
+uint64_t gVfsBytesWritten = 0;
+uint64_t gVfsSeekCalls = 0;
+uint64_t gVfsFstatCalls = 0;
+uint64_t gVfsOpenLogs = 0;
+uint64_t gVfsFopenLogs = 0;
+
+void setGuestErrno(HleDispatchContext& ctx, int errVal) {
+    uint64_t slot = 0;
+    const uint64_t holder = ctx.runtime.getOrCreateSingleton("LOKO2K_Errno");
+    if (!ctx.runtime.getObjProp(holder, "addr", slot) || slot == 0) {
+        slot = allocGuestHeap(ctx, 16, true);
+        if (slot != 0) ctx.runtime.setObjProp(holder, "addr", slot);
+    }
+    if (slot != 0 && inGuestRange(slot, 4, ctx.cpu.memorySize())) {
+        const int32_t e = static_cast<int32_t>(errVal);
+        std::memcpy(ctx.cpu.memoryBase() + slot, &e, 4);
+    }
+}
+
+int translateDarwinOpenFlags(uint32_t darwinFlags, bool& outWantsWrite) {
+    const uint32_t acc = darwinFlags & kDarwinOAccMode;
+    int hostFlags = 0;
+    if (acc == kDarwinOWrOnly) {
+        hostFlags |= O_WRONLY;
+        outWantsWrite = true;
+    } else if (acc == kDarwinORdWr) {
+        hostFlags |= O_RDWR;
+        outWantsWrite = true;
+    } else {
+        hostFlags |= O_RDONLY;
+        outWantsWrite = false;
+    }
+    if ((darwinFlags & kDarwinOCreat) != 0) {
+        hostFlags |= O_CREAT;
+        outWantsWrite = true;
+    }
+    if ((darwinFlags & kDarwinOTrunc) != 0) {
+        hostFlags |= O_TRUNC;
+        outWantsWrite = true;
+    }
+    if ((darwinFlags & kDarwinOExcl) != 0) {
+        hostFlags |= O_EXCL;
+    }
+    if ((darwinFlags & kDarwinOAppend) != 0) {
+        hostFlags |= O_APPEND;
+    }
+    if ((darwinFlags & kDarwinONonBlock) != 0) {
+        hostFlags |= O_NONBLOCK;
+    }
+    hostFlags |= O_CLOEXEC;
+    return hostFlags;
+}
+
+bool validateFopenMode(const std::string& mode, bool& outWantsWrite, std::string& outSanitized) {
+    outWantsWrite = false;
+    outSanitized.clear();
+    if (mode.empty() || mode.size() > 8u) return false;
+    const char first = mode[0];
+    if (first != 'r' && first != 'w' && first != 'a') return false;
+    if (first == 'w' || first == 'a') outWantsWrite = true;
+    bool hasPlus = false;
+    bool hasB = false;
+    for (size_t i = 1; i < mode.size(); ++i) {
+        const char c = mode[i];
+        if (c == '+') {
+            hasPlus = true;
+            outWantsWrite = true;
+        } else if (c == 'b') {
+            hasB = true;
+        } else if (c == 'e' || c == 't') {
+            // Ignore Darwin/C11 extension modifiers safely
+        } else {
+            return false;
+        }
+    }
+    outSanitized.push_back(first);
+    if (hasB) outSanitized.push_back('b');
+    if (hasPlus) outSanitized.push_back('+');
+    return true;
+}
+
+void writeDarwinStat(uint8_t* mem, size_t memSize, uint64_t stBuf, const struct stat& hostSt) {
+    if (!mem || !inGuestRange(stBuf, 144, memSize)) return;
+    std::memset(mem + stBuf, 0, 144);
+    const int32_t dev = static_cast<int32_t>(hostSt.st_dev);
+    const uint16_t mode = static_cast<uint16_t>(hostSt.st_mode);
+    const uint16_t nlink = static_cast<uint16_t>(hostSt.st_nlink);
+    const uint64_t ino = static_cast<uint64_t>(hostSt.st_ino);
+    const uint32_t uid = static_cast<uint32_t>(hostSt.st_uid);
+    const uint32_t gid = static_cast<uint32_t>(hostSt.st_gid);
+    const int64_t atimeSec = static_cast<int64_t>(hostSt.st_atime);
+    const int64_t mtimeSec = static_cast<int64_t>(hostSt.st_mtime);
+    const int64_t ctimeSec = static_cast<int64_t>(hostSt.st_ctime);
+    const int64_t fsz = static_cast<int64_t>(hostSt.st_size);
+    const int64_t blocks = static_cast<int64_t>(hostSt.st_blocks);
+    const int32_t blksize = static_cast<int32_t>(hostSt.st_blksize > 0 ? hostSt.st_blksize : 4096);
+    std::memcpy(mem + stBuf + 0, &dev, 4);        // Darwin arm64 st_dev
+    std::memcpy(mem + stBuf + 4, &mode, 2);       // Darwin arm64 st_mode
+    std::memcpy(mem + stBuf + 6, &nlink, 2);      // Darwin arm64 st_nlink
+    std::memcpy(mem + stBuf + 8, &ino, 8);        // Darwin arm64 st_ino
+    std::memcpy(mem + stBuf + 16, &uid, 4);       // Darwin arm64 st_uid
+    std::memcpy(mem + stBuf + 20, &gid, 4);       // Darwin arm64 st_gid
+    std::memcpy(mem + stBuf + 32, &atimeSec, 8);  // Darwin arm64 st_atimespec.tv_sec
+    std::memcpy(mem + stBuf + 48, &mtimeSec, 8);  // Darwin arm64 st_mtimespec.tv_sec
+    std::memcpy(mem + stBuf + 64, &ctimeSec, 8);  // Darwin arm64 st_ctimespec.tv_sec
+    std::memcpy(mem + stBuf + 96, &fsz, 8);       // Darwin arm64 st_size
+    std::memcpy(mem + stBuf + 104, &blocks, 8);   // Darwin arm64 st_blocks
+    std::memcpy(mem + stBuf + 112, &blksize, 4);  // Darwin arm64 st_blksize
+}
+
+int allocGuestFdSlot(int hostFd, bool writable, bool ownsHostFd) {
+    if (gGuestFds.size() >= kMaxGuestHandles) return -1;
+    int gfd = gNextGuestFd++;
+    while (gfd < kGuestFdBase || gGuestFds.find(gfd) != gGuestFds.end()) {
+        gfd = (gNextGuestFd >= 1024) ? kGuestFdBase : gNextGuestFd++;
+    }
+    gGuestFds[gfd] = GuestFdEntry{hostFd, writable, ownsHostFd};
+    return gfd;
+}
+
+uint64_t allocGuestFileSlot(FILE* fp, bool writable) {
+    if (gGuestFiles.size() >= kMaxGuestHandles) return 0;
+    const uint64_t tok = gNextGuestFileToken;
+    gNextGuestFileToken += 0x10ULL;
+    gGuestFiles[tok] = GuestFileEntry{fp, writable, -1};
+    return tok;
+}
+
+GuestFdEntry* findGuestFd(uint64_t rawFd) {
+    const int64_t s = static_cast<int64_t>(static_cast<int32_t>(rawFd & 0xFFFFFFFFULL));
+    if (s < kGuestFdBase) return nullptr;
+    auto it = gGuestFds.find(static_cast<int>(s));
+    return (it != gGuestFds.end()) ? &it->second : nullptr;
+}
+
+GuestFileEntry* findGuestFile(uint64_t tok) {
+    if (tok == 0) return nullptr;
+    auto it = gGuestFiles.find(tok);
+    return (it != gGuestFiles.end()) ? &it->second : nullptr;
+}
+
 } // namespace
+
+void resetGuestVfs() {
+    for (auto& kv : gGuestFiles) {
+        if (kv.second.fp != nullptr) {
+            std::fclose(kv.second.fp);
+            kv.second.fp = nullptr;
+        }
+    }
+    gGuestFiles.clear();
+    for (auto& kv : gGuestFds) {
+        if (kv.second.ownsHostFd && kv.second.hostFd >= 0) {
+            ::close(kv.second.hostFd);
+        }
+    }
+    gGuestFds.clear();
+    gNextGuestFd = kGuestFdBase;
+    gNextGuestFileToken = kGuestFileBase;
+    gVfsOpenOk = 0;
+    gVfsOpenFail = 0;
+    gVfsFopenOk = 0;
+    gVfsFopenFail = 0;
+    gVfsReadCalls = 0;
+    gVfsBytesRead = 0;
+    gVfsWriteCalls = 0;
+    gVfsBytesWritten = 0;
+    gVfsSeekCalls = 0;
+    gVfsFstatCalls = 0;
+    gVfsOpenLogs = 0;
+    gVfsFopenLogs = 0;
+}
+
+std::string formatGuestVfsSummary() {
+    if (gVfsOpenOk == 0 && gVfsOpenFail == 0 && gVfsFopenOk == 0 && gVfsFopenFail == 0 &&
+        gVfsReadCalls == 0 && gVfsWriteCalls == 0 && gVfsSeekCalls == 0 && gVfsFstatCalls == 0) {
+        return "";
+    }
+    std::ostringstream oss;
+    oss << "HLE GuestVFS totals: _open(ok=" << gVfsOpenOk << ",fail=" << gVfsOpenFail
+        << ") _fopen(ok=" << gVfsFopenOk << ",fail=" << gVfsFopenFail
+        << ") read=" << gVfsReadCalls << "(" << gVfsBytesRead << "B)"
+        << " write=" << gVfsWriteCalls << "(" << gVfsBytesWritten << "B)"
+        << " seek=" << gVfsSeekCalls << " fstat=" << gVfsFstatCalls;
+    return oss.str();
+}
 
 bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symName, uint32_t destReg) {
     if (symName == "_kCFCoreFoundationVersionNumber") {
@@ -1961,28 +2188,161 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
         const uint64_t stBuf = st.x[1];
         struct stat hostSt{};
-        const int rc = (isSafeBundlePath(ctx, p) && ::stat(p.c_str(), &hostSt) == 0) ? 0 : -1;
-        if (rc == 0 && inGuestRange(stBuf, 144, memSize)) {
-            std::memset(mem + stBuf, 0, 144);
-            const uint16_t mode = static_cast<uint16_t>(hostSt.st_mode);
-            const int64_t fsz = static_cast<int64_t>(hostSt.st_size);
-            std::memcpy(mem + stBuf + 4, &mode, 2);   // Darwin arm64 st_mode offset 4
-            std::memcpy(mem + stBuf + 96, &fsz, 8);   // Darwin arm64 st_size offset 96
+        int rc = -1;
+        if (isSafeBundlePath(ctx, p)) {
+            rc = (symName == "_lstat") ? ::lstat(p.c_str(), &hostSt) : ::stat(p.c_str(), &hostSt);
+            if (rc != 0) setGuestErrno(ctx, errno);
+        } else {
+            setGuestErrno(ctx, ENOENT);
         }
+        if (rc == 0) writeDarwinStat(mem, memSize, stBuf, hostSt);
         ctx.cpu.resumeFromShim(rc == 0 ? 0ULL : static_cast<uint64_t>(-1));
         return true;
     }
     if (symName == "_fopen") {
-        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
-        const std::string m = readGuestCStr(mem, memSize, st.x[1], 16);
-        logHle(ctx, "HLE _fopen(\"" + p + "\", \"" + m + "\") -> NULL (guest VFS stdio not yet wired)");
-        ctx.cpu.resumeFromShim(0);
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        const std::string rawMode = readGuestCStr(mem, memSize, st.x[1], 16);
+        bool wantsWrite = false;
+        std::string safeMode;
+        if (!validateFopenMode(rawMode, wantsWrite, safeMode)) {
+            gVfsFopenFail++;
+            setGuestErrno(ctx, EINVAL);
+            if (gVfsFopenLogs < kVfsLogLimit) {
+                logHle(ctx, "HLE _fopen(\"" + p + "\", \"" + rawMode + "\") -> NULL (invalid mode)");
+                gVfsFopenLogs++;
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const bool pathAllowed = wantsWrite ? isSafeSandboxPath(ctx, p) : isSafeBundlePath(ctx, p);
+        if (!pathAllowed) {
+            gVfsFopenFail++;
+            setGuestErrno(ctx, wantsWrite ? EROFS : ENOENT);
+            if (gVfsFopenLogs < kVfsLogLimit) {
+                logHle(ctx, "HLE _fopen(\"" + p + "\", \"" + safeMode + "\") -> NULL (blocked outside " +
+                       (wantsWrite ? "sandbox)" : "bundle/sandbox)"));
+                gVfsFopenLogs++;
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (gGuestFiles.size() >= kMaxGuestHandles) {
+            gVfsFopenFail++;
+            setGuestErrno(ctx, EMFILE);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        FILE* fp = std::fopen(p.c_str(), safeMode.c_str());
+        if (!fp) {
+            const int savedErr = errno;
+            gVfsFopenFail++;
+            setGuestErrno(ctx, savedErr);
+            if (gVfsFopenLogs < kVfsLogLimit) {
+                logHle(ctx, "HLE _fopen(\"" + p + "\", \"" + safeMode + "\") -> NULL (errno=" +
+                       std::to_string(savedErr) + ")");
+                gVfsFopenLogs++;
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t tok = allocGuestFileSlot(fp, wantsWrite);
+        if (tok == 0) {
+            std::fclose(fp);
+            gVfsFopenFail++;
+            setGuestErrno(ctx, EMFILE);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        gVfsFopenOk++;
+        if (gVfsFopenLogs < kVfsLogLimit) {
+            std::ostringstream oss;
+            oss << "HLE _fopen(\"" << p << "\", \"" << safeMode << "\") -> 0x" << std::hex << tok;
+            logHle(ctx, oss.str());
+            gVfsFopenLogs++;
+        } else if (gVfsFopenLogs == kVfsLogLimit) {
+            logHle(ctx, "(further _fopen logs suppressed; totals at trace end)");
+            gVfsFopenLogs++;
+        }
+        ctx.cpu.resumeFromShim(tok);
         return true;
     }
     if (symName == "_open") {
-        const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
-        logHle(ctx, "HLE _open(\"" + p + "\") -> -1 (guest VFS fd table not yet wired)");
-        ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+        const std::string p = readGuestCStr(mem, memSize, st.x[0], 1024);
+        const uint32_t darwinFlags = static_cast<uint32_t>(st.x[1] & 0xFFFFFFFFULL);
+        bool wantsWrite = false;
+        const int hostFlags = translateDarwinOpenFlags(darwinFlags, wantsWrite);
+        const bool pathAllowed = wantsWrite ? isSafeSandboxPath(ctx, p) : isSafeBundlePath(ctx, p);
+        if (!pathAllowed) {
+            gVfsOpenFail++;
+            setGuestErrno(ctx, wantsWrite ? EROFS : ENOENT);
+            if (gVfsOpenLogs < kVfsLogLimit) {
+                std::ostringstream oss;
+                oss << "HLE _open(\"" << p << "\", 0x" << std::hex << darwinFlags
+                    << ") -> -1 (blocked outside " << (wantsWrite ? "sandbox)" : "bundle/sandbox)");
+                logHle(ctx, oss.str());
+                gVfsOpenLogs++;
+            }
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (gGuestFds.size() >= kMaxGuestHandles) {
+            gVfsOpenFail++;
+            setGuestErrno(ctx, EMFILE);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        mode_t createMode = 0644;
+        if ((darwinFlags & kDarwinOCreat) != 0) {
+            // Darwin ARM64 passes variadic mode_t on the stack at [sp]
+            if (inGuestRange(st.sp, 4, memSize)) {
+                uint32_t rawMode = 0;
+                std::memcpy(&rawMode, mem + st.sp, 4);
+                rawMode &= 0777u;
+                if (rawMode != 0) {
+                    createMode = static_cast<mode_t>(rawMode | 0600u);
+                }
+            }
+        }
+        const int hostFd = ((hostFlags & O_CREAT) != 0)
+            ? ::open(p.c_str(), hostFlags, createMode)
+            : ::open(p.c_str(), hostFlags);
+        if (hostFd < 0) {
+            const int savedErr = errno;
+            gVfsOpenFail++;
+            setGuestErrno(ctx, savedErr);
+            if (gVfsOpenLogs < kVfsLogLimit) {
+                std::ostringstream oss;
+                oss << "HLE _open(\"" << p << "\", 0x" << std::hex << darwinFlags
+                    << ") -> -1 (errno=" << std::dec << savedErr << ")";
+                logHle(ctx, oss.str());
+                gVfsOpenLogs++;
+            }
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int gfd = allocGuestFdSlot(hostFd, wantsWrite, true);
+        if (gfd < 0) {
+            ::close(hostFd);
+            gVfsOpenFail++;
+            setGuestErrno(ctx, EMFILE);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsOpenOk++;
+        if (gVfsOpenLogs < kVfsLogLimit) {
+            struct stat hostSt{};
+            const int64_t sz = (::fstat(hostFd, &hostSt) == 0) ? static_cast<int64_t>(hostSt.st_size) : -1;
+            std::ostringstream oss;
+            oss << "HLE _open(\"" << p << "\", 0x" << std::hex << darwinFlags
+                << ") -> fd=" << std::dec << gfd << " (size=" << sz << "B"
+                << (wantsWrite ? ", rw)" : ", ro)");
+            logHle(ctx, oss.str());
+            gVfsOpenLogs++;
+        } else if (gVfsOpenLogs == kVfsLogLimit) {
+            logHle(ctx, "(further _open logs suppressed; totals at trace end)");
+            gVfsOpenLogs++;
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(gfd)));
         return true;
     }
     if (symName == "_mkdir") {
@@ -1990,7 +2350,13 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         int rc = -1;
         if (isSafeSandboxPath(ctx, p)) {
             const int r = ::mkdir(p.c_str(), 0755);
-            rc = (r == 0 || errno == EEXIST) ? 0 : -1;
+            if (r == 0 || errno == EEXIST) {
+                rc = 0;
+            } else {
+                setGuestErrno(ctx, errno);
+            }
+        } else {
+            setGuestErrno(ctx, EROFS);
         }
         logHle(ctx, "HLE _mkdir(\"" + p + "\") -> " + std::to_string(rc));
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
@@ -2001,33 +2367,492 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         int rc = -1;
         if (isSafeSandboxPath(ctx, p)) {
             rc = (symName == "_unlink") ? ::unlink(p.c_str()) : ::remove(p.c_str());
+            if (rc != 0) setGuestErrno(ctx, errno);
+        } else {
+            setGuestErrno(ctx, EROFS);
         }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
         return true;
     }
     if (symName == "_rmdir") {
         const std::string p = readGuestCStr(mem, memSize, st.x[0], 512);
-        const int rc = isSafeSandboxPath(ctx, p) ? ::rmdir(p.c_str()) : -1;
+        int rc = -1;
+        if (isSafeSandboxPath(ctx, p)) {
+            rc = ::rmdir(p.c_str());
+            if (rc != 0) setGuestErrno(ctx, errno);
+        } else {
+            setGuestErrno(ctx, EROFS);
+        }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
         return true;
     }
     if (symName == "_rename") {
         const std::string src = readGuestCStr(mem, memSize, st.x[0], 512);
         const std::string dst = readGuestCStr(mem, memSize, st.x[1], 512);
-        const int rc = (isSafeSandboxPath(ctx, src) && isSafeSandboxPath(ctx, dst))
-            ? ::rename(src.c_str(), dst.c_str()) : -1;
+        int rc = -1;
+        if (isSafeSandboxPath(ctx, src) && isSafeSandboxPath(ctx, dst)) {
+            rc = ::rename(src.c_str(), dst.c_str());
+            if (rc != 0) setGuestErrno(ctx, errno);
+        } else {
+            setGuestErrno(ctx, EROFS);
+        }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
         return true;
     }
-    if (symName == "_fclose" || symName == "_fflush" || symName == "_close" || symName == "_chdir") {
+    if (symName == "_close") {
+        const int gfd = static_cast<int>(static_cast<int32_t>(st.x[0] & 0xFFFFFFFFULL));
+        if (gfd >= 0 && gfd <= 2) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        auto it = gGuestFds.find(gfd);
+        if (it == gGuestFds.end()) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        int rc = 0;
+        if (it->second.ownsHostFd && it->second.hostFd >= 0) {
+            rc = ::close(it->second.hostFd);
+            if (rc != 0) setGuestErrno(ctx, errno);
+        }
+        gGuestFds.erase(it);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_read") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const uint64_t buf = st.x[1];
+        const uint64_t count = st.x[2];
+        if (!entry || entry->hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (count == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t capped = std::min<uint64_t>(count, kMaxSingleIoBytes);
+        if (!inGuestRange(buf, capped, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const ssize_t n = ::read(entry->hostFd, mem + buf, static_cast<size_t>(capped));
+        if (n < 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsReadCalls++;
+        gVfsBytesRead += static_cast<uint64_t>(n);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
+        return true;
+    }
+    if (symName == "_write") {
+        const int rawFd = static_cast<int>(static_cast<int32_t>(st.x[0] & 0xFFFFFFFFULL));
+        const uint64_t buf = st.x[1];
+        const uint64_t count = st.x[2];
+        if (rawFd == 1 || rawFd == 2) {
+            ctx.cpu.resumeFromShim(count);
+            return true;
+        }
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        if (!entry || entry->hostFd < 0 || !entry->writable) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (count == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t capped = std::min<uint64_t>(count, kMaxSingleIoBytes);
+        if (!inGuestRange(buf, capped, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const ssize_t n = ::write(entry->hostFd, mem + buf, static_cast<size_t>(capped));
+        if (n < 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsWriteCalls++;
+        gVfsBytesWritten += static_cast<uint64_t>(n);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
+        return true;
+    }
+    if (symName == "_pread") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const uint64_t buf = st.x[1];
+        const uint64_t count = st.x[2];
+        const off_t offset = static_cast<off_t>(static_cast<int64_t>(st.x[3]));
+        if (!entry || entry->hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (count == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t capped = std::min<uint64_t>(count, kMaxSingleIoBytes);
+        if (!inGuestRange(buf, capped, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const ssize_t n = ::pread(entry->hostFd, mem + buf, static_cast<size_t>(capped), offset);
+        if (n < 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsReadCalls++;
+        gVfsBytesRead += static_cast<uint64_t>(n);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
+        return true;
+    }
+    if (symName == "_pwrite") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const uint64_t buf = st.x[1];
+        const uint64_t count = st.x[2];
+        const off_t offset = static_cast<off_t>(static_cast<int64_t>(st.x[3]));
+        if (!entry || entry->hostFd < 0 || !entry->writable) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (count == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t capped = std::min<uint64_t>(count, kMaxSingleIoBytes);
+        if (!inGuestRange(buf, capped, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const ssize_t n = ::pwrite(entry->hostFd, mem + buf, static_cast<size_t>(capped), offset);
+        if (n < 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsWriteCalls++;
+        gVfsBytesWritten += static_cast<uint64_t>(n);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
+        return true;
+    }
+    if (symName == "_lseek") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const off_t offset = static_cast<off_t>(static_cast<int64_t>(st.x[1]));
+        const int whence = static_cast<int>(static_cast<int32_t>(st.x[2] & 0xFFFFFFFFULL));
+        if (!entry || entry->hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
+            setGuestErrno(ctx, EINVAL);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsSeekCalls++;
+        const off_t pos = ::lseek(entry->hostFd, offset, whence);
+        if (pos < 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(pos)));
+        return true;
+    }
+    if (symName == "_fstat") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const uint64_t stBuf = st.x[1];
+        if (!entry || entry->hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        struct stat hostSt{};
+        gVfsFstatCalls++;
+        if (::fstat(entry->hostFd, &hostSt) != 0) {
+            setGuestErrno(ctx, errno);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        writeDarwinStat(mem, memSize, stBuf, hostSt);
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_fsync" || symName == "_fdatasync") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        if (!entry || entry->hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int rc = (symName == "_fsync") ? ::fsync(entry->hostFd) : ::fdatasync(entry->hostFd);
+        if (rc != 0) setGuestErrno(ctx, errno);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_ftruncate") {
+        const GuestFdEntry* entry = findGuestFd(st.x[0]);
+        const off_t length = static_cast<off_t>(static_cast<int64_t>(st.x[1]));
+        if (!entry || entry->hostFd < 0 || !entry->writable || length < 0) {
+            setGuestErrno(ctx, (length < 0) ? EINVAL : EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int rc = ::ftruncate(entry->hostFd, length);
+        if (rc != 0) setGuestErrno(ctx, errno);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fclose") {
+        auto it = gGuestFiles.find(st.x[0]);
+        if (it == gGuestFiles.end()) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (it->second.linkedGuestFd >= kGuestFdBase) {
+            gGuestFds.erase(it->second.linkedGuestFd);
+        }
+        const int rc = it->second.fp ? std::fclose(it->second.fp) : 0;
+        if (rc != 0) setGuestErrno(ctx, errno);
+        gGuestFiles.erase(it);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fflush") {
+        if (st.x[0] == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        if (!entry || !entry->fp) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const int rc = std::fflush(entry->fp);
+        if (rc != 0) setGuestErrno(ctx, errno);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fread") {
+        const uint64_t buf = st.x[0];
+        const uint64_t elemSize = st.x[1];
+        const uint64_t nmemb = st.x[2];
+        GuestFileEntry* entry = findGuestFile(st.x[3]);
+        if (!entry || !entry->fp) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (elemSize == 0 || nmemb == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (nmemb > kMaxSingleIoBytes / elemSize) {
+            setGuestErrno(ctx, EINVAL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t totalBytes = elemSize * nmemb;
+        if (!inGuestRange(buf, totalBytes, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const size_t items = std::fread(mem + buf, static_cast<size_t>(elemSize), static_cast<size_t>(nmemb), entry->fp);
+        gVfsReadCalls++;
+        gVfsBytesRead += static_cast<uint64_t>(items) * elemSize;
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(items));
+        return true;
+    }
+    if (symName == "_fwrite") {
+        const uint64_t buf = st.x[0];
+        const uint64_t elemSize = st.x[1];
+        const uint64_t nmemb = st.x[2];
+        GuestFileEntry* entry = findGuestFile(st.x[3]);
+        if (!entry || !entry->fp || !entry->writable) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (elemSize == 0 || nmemb == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (nmemb > kMaxSingleIoBytes / elemSize) {
+            setGuestErrno(ctx, EINVAL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t totalBytes = elemSize * nmemb;
+        if (!inGuestRange(buf, totalBytes, memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const size_t items = std::fwrite(mem + buf, static_cast<size_t>(elemSize), static_cast<size_t>(nmemb), entry->fp);
+        gVfsWriteCalls++;
+        gVfsBytesWritten += static_cast<uint64_t>(items) * elemSize;
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(items));
+        return true;
+    }
+    if (symName == "_fseek" || symName == "_fseeko") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        const off_t offset = static_cast<off_t>(static_cast<int64_t>(st.x[1]));
+        const int whence = static_cast<int>(static_cast<int32_t>(st.x[2] & 0xFFFFFFFFULL));
+        if (!entry || !entry->fp) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
+            setGuestErrno(ctx, EINVAL);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        gVfsSeekCalls++;
+        const int rc = ::fseeko(entry->fp, offset, whence);
+        if (rc != 0) setGuestErrno(ctx, errno);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_ftell" || symName == "_ftello") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        if (!entry || !entry->fp) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const off_t pos = ::ftello(entry->fp);
+        if (pos < 0) setGuestErrno(ctx, errno);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(pos)));
+        return true;
+    }
+    if (symName == "_feof") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        ctx.cpu.resumeFromShim((entry && entry->fp) ? static_cast<uint64_t>(std::feof(entry->fp)) : 1ULL);
+        return true;
+    }
+    if (symName == "_ferror") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        ctx.cpu.resumeFromShim((entry && entry->fp) ? static_cast<uint64_t>(std::ferror(entry->fp)) : 1ULL);
+        return true;
+    }
+    if (symName == "_clearerr") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        if (entry && entry->fp) std::clearerr(entry->fp);
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    if (symName == "_fread" || symName == "_fwrite" || symName == "_read" || symName == "_write" ||
-        symName == "_fseek" || symName == "_fseeko" || symName == "_ftell" || symName == "_ftello" ||
-        symName == "_lseek" || symName == "_fgets" || symName == "_fgetc" || symName == "_fputc" ||
-        symName == "_feof" || symName == "_ferror" || symName == "_clearerr" || symName == "_puts" ||
-        symName == "_fputs" || symName == "_putchar" || symName == "_printf" || symName == "_fprintf") {
+    if (symName == "_fgets") {
+        const uint64_t buf = st.x[0];
+        const int rawSz = static_cast<int>(static_cast<int32_t>(st.x[1] & 0xFFFFFFFFULL));
+        GuestFileEntry* entry = findGuestFile(st.x[2]);
+        if (!entry || !entry->fp || rawSz <= 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const int cappedSz = std::min<int>(rawSz, 1024 * 1024);
+        if (!inGuestRange(buf, static_cast<uint64_t>(cappedSz), memSize)) {
+            setGuestErrno(ctx, EFAULT);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        char* got = std::fgets(reinterpret_cast<char*>(mem + buf), cappedSz, entry->fp);
+        if (!got) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        gVfsReadCalls++;
+        gVfsBytesRead += static_cast<uint64_t>(strnlen(got, static_cast<size_t>(cappedSz)));
+        ctx.cpu.resumeFromShim(buf);
+        return true;
+    }
+    if (symName == "_fgetc") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        if (!entry || !entry->fp) {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int c = std::fgetc(entry->fp);
+        if (c != EOF) {
+            gVfsReadCalls++;
+            gVfsBytesRead++;
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(c)));
+        return true;
+    }
+    if (symName == "_fputc") {
+        const int ch = static_cast<int>(static_cast<int32_t>(st.x[0] & 0xFFFFFFFFULL));
+        GuestFileEntry* entry = findGuestFile(st.x[1]);
+        if (!entry || !entry->fp || !entry->writable) {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int rc = std::fputc(ch, entry->fp);
+        if (rc != EOF) {
+            gVfsWriteCalls++;
+            gVfsBytesWritten++;
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fputs") {
+        const std::string s = readGuestCStr(mem, memSize, st.x[0], 65536);
+        GuestFileEntry* entry = findGuestFile(st.x[1]);
+        if (!entry || !entry->fp || !entry->writable) {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int rc = std::fputs(s.c_str(), entry->fp);
+        if (rc != EOF) {
+            gVfsWriteCalls++;
+            gVfsBytesWritten += static_cast<uint64_t>(s.size());
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(rc)));
+        return true;
+    }
+    if (symName == "_fileno") {
+        GuestFileEntry* entry = findGuestFile(st.x[0]);
+        if (!entry || !entry->fp) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        if (entry->linkedGuestFd >= kGuestFdBase) {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(entry->linkedGuestFd)));
+            return true;
+        }
+        const int hostFd = ::fileno(entry->fp);
+        if (hostFd < 0) {
+            setGuestErrno(ctx, EBADF);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        const int gfd = allocGuestFdSlot(hostFd, entry->writable, false);
+        if (gfd < 0) {
+            setGuestErrno(ctx, EMFILE);
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
+            return true;
+        }
+        entry->linkedGuestFd = gfd;
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(gfd)));
+        return true;
+    }
+    if (symName == "_chdir" || symName == "_puts" || symName == "_putchar" ||
+        symName == "_printf" || symName == "_fprintf") {
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -2419,8 +3244,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_closedir" || symName == "_rewinddir" || symName == "_umask" ||
-        symName == "_flock" || symName == "_fsync" || symName == "_fdatasync" ||
-        symName == "_ftruncate" || symName == "_truncate") {
+        symName == "_flock" || symName == "_truncate") {
         ctx.cpu.resumeFromShim(0ULL);
         return true;
     }
@@ -2457,10 +3281,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(pat == str ? 0ULL : 1ULL);
         return true;
     }
-    if (symName == "_fstat" || symName == "_fstatfs" || symName == "_statfs" ||
+    if (symName == "_fstatfs" || symName == "_statfs" ||
         symName == "_statvfs" || symName == "_fstatvfs" || symName == "_fcntl" ||
-        symName == "_ioctl" || symName == "_pread" || symName == "_pwrite" ||
-        symName == "_mkstemp") {
+        symName == "_ioctl" || symName == "_mkstemp") {
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
         return true;
     }

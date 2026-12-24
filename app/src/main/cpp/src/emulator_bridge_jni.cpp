@@ -643,6 +643,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
 
     gRuntime.resetShimState();
+    loko2k::resetGuestVfs();
     gRuntime.setAppBundlePaths(path);
     {
         const auto vk = loko2k::MetalVulkanBackend::probeDeviceInfo();
@@ -859,7 +860,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 4000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 8000000 ? maxSteps : 4096;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -2227,6 +2228,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += "  " + tailPcRing[(startIdx + k) % kTailRingCap] + "\n";
         }
     }
+    {
+        const std::string vfsSummary = loko2k::formatGuestVfsSummary();
+        if (!vfsSummary.empty()) out += "  -> " + vfsSummary + "\n";
+        loko2k::resetGuestVfs();
+    }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
     gCpu.shutdown();
     constexpr size_t kMaxTraceBytes = 380000u;
@@ -2237,11 +2243,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
     return env->NewStringUTF(out.c_str());
     } catch (const std::exception& e) {
+        loko2k::resetGuestVfs();
         gCpu.shutdown();
         const std::string err = "Native trace caught exception: " + std::string(e.what());
         LOGE("%s", err.c_str());
         return env->NewStringUTF(err.c_str());
     } catch (...) {
+        loko2k::resetGuestVfs();
         gCpu.shutdown();
         LOGE("Native trace caught unknown C++ exception.");
         return env->NewStringUTF("Native trace caught unknown C++ exception.");

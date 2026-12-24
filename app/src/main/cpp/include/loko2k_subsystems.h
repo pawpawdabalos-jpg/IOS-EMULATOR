@@ -227,6 +227,8 @@ bool tryHandleExtendedObjcMsgSend(
 bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string& sel);
 bool isExtendedHleClassSelector(const std::string& clsName, const std::string& sel);
 bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symName, uint32_t destReg);
+void resetGuestVfs();
+std::string formatGuestVfsSummary();
 
 // D. Metal to Vulkan Graphics Backend
 struct VulkanDeviceInfo {
