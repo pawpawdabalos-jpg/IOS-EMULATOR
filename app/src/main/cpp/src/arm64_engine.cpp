@@ -1435,30 +1435,182 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
-    // FCVTZS / FCVTZU (scalar S/D -> GPR)
-    if ((insn & 0x7FBEFC00u) == 0x1E380000u) {
+    // FCVT{N,P,M,Z,A}{S,U} (scalar S/D -> GPR; fixes FCVTNS W8, S10 = 0x1e200148)
+    if ((insn & 0x7FA0FC00u) == 0x1E200000u) {
+        const uint32_t rmode = (insn >> 19) & 0x3u;
+        const uint32_t opc = (insn >> 16) & 0x7u;
+        const bool isIntConv = (opc == 0u || opc == 1u) || (rmode == 0u && (opc == 4u || opc == 5u));
+        if (isIntConv) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isD = (insn & 0x00400000u) != 0;
+            const bool isUnsigned = (opc & 1u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            double val = 0.0;
+            if (isD) {
+                std::memcpy(&val, &state_.v[rn].lo, 8);
+            } else {
+                float fv = 0.0f;
+                const uint32_t fl = static_cast<uint32_t>(state_.v[rn].lo);
+                std::memcpy(&fv, &fl, 4);
+                val = fv;
+            }
+            const char* mnem = "FCVTZS";
+            if (opc >= 4u) {
+                val = std::round(val);
+                mnem = isUnsigned ? "FCVTAU" : "FCVTAS";
+            } else if (rmode == 0u) {
+                val = std::rint(val);
+                mnem = isUnsigned ? "FCVTNU" : "FCVTNS";
+            } else if (rmode == 1u) {
+                val = std::ceil(val);
+                mnem = isUnsigned ? "FCVTPU" : "FCVTPS";
+            } else if (rmode == 2u) {
+                val = std::floor(val);
+                mnem = isUnsigned ? "FCVTMU" : "FCVTMS";
+            } else {
+                val = std::trunc(val);
+                mnem = isUnsigned ? "FCVTZU" : "FCVTZS";
+            }
+            uint64_t out = 0;
+            if (val == val) {
+                if (isUnsigned) {
+                    if (val <= 0.0) out = 0ULL;
+                    else if (sf) out = (val >= 18446744073709551616.0) ? UINT64_MAX : static_cast<uint64_t>(val);
+                    else out = (val >= 4294967295.0) ? 0xFFFFFFFFULL : static_cast<uint64_t>(static_cast<uint32_t>(val));
+                } else {
+                    if (sf) {
+                        const int64_t sv = (val >= 9223372036854775808.0) ? INT64_MAX :
+                            (val <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(val));
+                        out = static_cast<uint64_t>(sv);
+                    } else {
+                        const int32_t sv = (val >= 2147483647.0) ? INT32_MAX :
+                            (val <= -2147483648.0 ? INT32_MIN : static_cast<int32_t>(val));
+                        out = static_cast<uint32_t>(sv);
+                    }
+                }
+            }
+            if (!sf) out &= 0xFFFFFFFFULL;
+            if (rd < 31) state_.x[rd] = out;
+            tr << mnem << (sf ? " X" : " W") << rd << ", " << (isD ? "D" : "S") << rn;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // SCVTF / UCVTF / FCVTZS / FCVTZU (fixed-point scalar GPR <-> S/D)
+    if ((insn & 0x7FBE0000u) == 0x1E020000u || (insn & 0x7FBE0000u) == 0x1E180000u) {
+        const bool isToInt = (insn & 0x00100000u) != 0;
         const bool sf = (insn & 0x80000000u) != 0;
         const bool isD = (insn & 0x00400000u) != 0;
         const bool isUnsigned = (insn & 0x00010000u) != 0;
+        const uint32_t scale = (insn >> 10) & 0x3Fu;
+        const uint32_t fbits = 64u - scale;
         const uint32_t rn = (insn >> 5) & 0x1Fu;
         const uint32_t rd = insn & 0x1Fu;
-        double val = 0.0;
+        if (fbits >= 1u && fbits <= (sf ? 64u : 32u)) {
+            const double factor = std::ldexp(1.0, static_cast<int>(fbits));
+            if (!isToInt) {
+                const uint64_t raw = (rn < 31) ? state_.x[rn] : 0;
+                double val = 0.0;
+                if (sf) val = isUnsigned ? static_cast<double>(raw) : static_cast<double>(static_cast<int64_t>(raw));
+                else val = isUnsigned ? static_cast<double>(static_cast<uint32_t>(raw)) : static_cast<double>(static_cast<int32_t>(raw));
+                val /= factor;
+                state_.v[rd].hi = 0;
+                if (isD) std::memcpy(&state_.v[rd].lo, &val, 8);
+                else {
+                    const float fv = static_cast<float>(val);
+                    uint32_t fl = 0; std::memcpy(&fl, &fv, 4); state_.v[rd].lo = fl;
+                }
+            } else {
+                double val = 0.0;
+                if (isD) std::memcpy(&val, &state_.v[rn].lo, 8);
+                else {
+                    float fv = 0.0f; const uint32_t fl = static_cast<uint32_t>(state_.v[rn].lo);
+                    std::memcpy(&fv, &fl, 4); val = fv;
+                }
+                val = std::trunc(val * factor);
+                uint64_t out = 0;
+                if (val == val) {
+                    if (isUnsigned) {
+                        out = (val <= 0.0) ? 0ULL :
+                            (sf ? (val >= 18446744073709551616.0 ? UINT64_MAX : static_cast<uint64_t>(val))
+                                : (val >= 4294967295.0 ? 0xFFFFFFFFULL : static_cast<uint64_t>(static_cast<uint32_t>(val))));
+                    } else {
+                        out = sf ? static_cast<uint64_t>(val >= 9223372036854775808.0 ? INT64_MAX :
+                                   (val <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(val)))
+                                 : static_cast<uint32_t>(val >= 2147483647.0 ? INT32_MAX :
+                                   (val <= -2147483648.0 ? INT32_MIN : static_cast<int32_t>(val)));
+                    }
+                }
+                if (!sf) out &= 0xFFFFFFFFULL;
+                if (rd < 31) state_.x[rd] = out;
+            }
+            tr << (isToInt ? (isUnsigned ? "FCVTZU_FX" : "FCVTZS_FX") : (isUnsigned ? "UCVTF_FX" : "SCVTF_FX"));
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // FCCMP / FCCMPE (scalar S/D floating-point conditional compare)
+    if ((insn & 0xFFA00C00u) == 0x1E200400u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t cond = (insn >> 12) & 0xFu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint64_t nzcvImm = static_cast<uint64_t>(insn & 0xFu) << 28;
+        uint64_t nzcv = nzcvImm;
+        if (evalCond(state_.pstate, cond)) {
+            double a = 0.0, b = 0.0;
+            if (isD) {
+                std::memcpy(&a, &state_.v[rn].lo, 8);
+                std::memcpy(&b, &state_.v[rm].lo, 8);
+            } else {
+                float fa = 0.0f, fb = 0.0f;
+                uint32_t al = static_cast<uint32_t>(state_.v[rn].lo);
+                uint32_t bl = static_cast<uint32_t>(state_.v[rm].lo);
+                std::memcpy(&fa, &al, 4); std::memcpy(&fb, &bl, 4);
+                a = fa; b = fb;
+            }
+            if (a != a || b != b) nzcv = 0x30000000ULL;
+            else if (a == b) nzcv = 0x60000000ULL;
+            else if (a < b) nzcv = 0x80000000ULL;
+            else nzcv = 0x20000000ULL;
+        }
+        state_.pstate = (state_.pstate & ~0xF0000000ULL) | nzcv;
+        tr << "FCCMP " << (isD ? "D" : "S") << rn << ", " << (isD ? "D" : "S") << rm << ", cond=" << cond;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // FNMUL (scalar S/D)
+    if ((insn & 0xFFA0FC00u) == 0x1E208800u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        state_.v[rd].hi = 0;
         if (isD) {
-            std::memcpy(&val, &state_.v[rn].lo, 8);
+            double a = 0.0, b = 0.0;
+            std::memcpy(&a, &state_.v[rn].lo, 8); std::memcpy(&b, &state_.v[rm].lo, 8);
+            const double r = -(a * b);
+            std::memcpy(&state_.v[rd].lo, &r, 8);
         } else {
-            float fv = 0.0f;
-            const uint32_t fl = static_cast<uint32_t>(state_.v[rn].lo);
-            std::memcpy(&fv, &fl, 4);
-            val = fv;
+            float a = 0.0f, b = 0.0f;
+            uint32_t al = static_cast<uint32_t>(state_.v[rn].lo);
+            uint32_t bl = static_cast<uint32_t>(state_.v[rm].lo);
+            std::memcpy(&a, &al, 4); std::memcpy(&b, &bl, 4);
+            const float r = -(a * b);
+            uint32_t rl = 0; std::memcpy(&rl, &r, 4);
+            state_.v[rd].lo = rl;
         }
-        uint64_t out = 0;
-        if (val == val) {
-            if (isUnsigned) out = val < 0.0 ? 0ULL : static_cast<uint64_t>(val);
-            else out = static_cast<uint64_t>(static_cast<int64_t>(val));
-        }
-        if (!sf) out &= 0xFFFFFFFFULL;
-        if (rd < 31) state_.x[rd] = out;
-        tr << (isUnsigned ? "FCVTZU" : "FCVTZS") << (sf ? " X" : " W") << rd << ", " << (isD ? "D" : "S") << rn;
+        tr << "FNMUL " << (isD ? "D" : "S") << rd << ", " << (isD ? "D" : "S") << rn << ", " << (isD ? "D" : "S") << rm;
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -1590,8 +1742,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
-    // FRINTN / FRINTP / FRINTM / FRINTZ / FRINTA (scalar S/D)
-    if ((insn & 0xFFBC7C00u) == 0x1E244000u && ((insn >> 15) & 0x7u) <= 4u) {
+    // FRINTN / FRINTP / FRINTM / FRINTZ / FRINTA / FRINTX / FRINTI (scalar S/D)
+    if ((insn & 0xFFBC7C00u) == 0x1E244000u && ((insn >> 15) & 0x7u) != 5u) {
         const bool isD = (insn & 0x00400000u) != 0;
         const uint32_t opc = (insn >> 15) & 0x7u;
         const uint32_t rn = (insn >> 5) & 0x1Fu;
@@ -1603,6 +1755,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 case 2u: return std::floor(x);
                 case 3u: return std::trunc(x);
                 case 4u: return std::round(x);
+                case 6u: return std::rint(x);
+                case 7u: return std::rint(x);
                 default: return x;
             }
         };
