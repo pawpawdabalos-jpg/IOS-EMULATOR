@@ -3181,6 +3181,76 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     if (clsName == "NSHTTPCookieStorage") {
         return sel == "cookies" || sel == "cookiesForURL:" || sel == "setCookie:" || sel == "deleteCookie:";
     }
+    if (clsName == "NSURLRequest" || clsName == "NSMutableURLRequest") {
+        return sel == "initWithURL:" || sel == "initWithURL:cachePolicy:timeoutInterval:" ||
+            sel == "URL" || sel == "HTTPMethod" || sel == "setHTTPMethod:" ||
+            sel == "HTTPBody" || sel == "setHTTPBody:" ||
+            sel == "allHTTPHeaderFields" || sel == "setAllHTTPHeaderFields:" ||
+            sel == "valueForHTTPHeaderField:" || sel == "setValue:forHTTPHeaderField:" ||
+            sel == "addValue:forHTTPHeaderField:" ||
+            sel == "timeoutInterval" || sel == "setTimeoutInterval:" ||
+            sel == "cachePolicy" || sel == "setCachePolicy:" ||
+            sel == "allowsCellularAccess" || sel == "setAllowsCellularAccess:" ||
+            sel == "networkServiceType" || sel == "setNetworkServiceType:" ||
+            sel == "mainDocumentURL" || sel == "setMainDocumentURL:" ||
+            sel == "HTTPShouldHandleCookies" || sel == "setHTTPShouldHandleCookies:" ||
+            sel == "HTTPShouldUsePipelining" || sel == "setHTTPShouldUsePipelining:" ||
+            sel == "copy" || sel == "mutableCopy";
+    }
+    if (clsName == "NSURLConnection") {
+        return sel == "initWithRequest:delegate:" ||
+            sel == "initWithRequest:delegate:startImmediately:" ||
+            sel == "start" || sel == "cancel" ||
+            sel == "scheduleInRunLoop:forMode:" || sel == "unscheduleFromRunLoop:forMode:";
+    }
+    if (clsName == "NSURLSession") {
+        return sel == "dataTaskWithRequest:" || sel == "dataTaskWithURL:" ||
+            sel == "dataTaskWithRequest:completionHandler:" ||
+            sel == "dataTaskWithURL:completionHandler:" ||
+            sel == "downloadTaskWithRequest:" || sel == "downloadTaskWithURL:" ||
+            sel == "uploadTaskWithRequest:fromData:" || sel == "uploadTaskWithRequest:fromFile:" ||
+            sel == "configuration" || sel == "delegate" ||
+            sel == "invalidateAndCancel" || sel == "finishTasksAndInvalidate" ||
+            sel == "flushWithCompletionHandler:" || sel == "resetWithCompletionHandler:" ||
+            sel == "getAllTasksWithCompletionHandler:";
+    }
+    if (clsName == "NSURLSessionTask" || clsName == "NSURLSessionDataTask" ||
+        clsName == "NSURLSessionDownloadTask" || clsName == "NSURLSessionUploadTask") {
+        return sel == "resume" || sel == "suspend" || sel == "cancel" || sel == "state" ||
+            sel == "taskIdentifier" || sel == "originalRequest" || sel == "currentRequest" ||
+            sel == "response" || sel == "error" || sel == "priority" || sel == "setPriority:" ||
+            sel == "taskDescription" || sel == "setTaskDescription:";
+    }
+    if (clsName == "NSURLSessionConfiguration") {
+        return sel == "timeoutIntervalForRequest" || sel == "setTimeoutIntervalForRequest:" ||
+            sel == "timeoutIntervalForResource" || sel == "setTimeoutIntervalForResource:" ||
+            sel == "requestCachePolicy" || sel == "setRequestCachePolicy:" ||
+            sel == "HTTPAdditionalHeaders" || sel == "setHTTPAdditionalHeaders:" ||
+            sel == "allowsCellularAccess" || sel == "setAllowsCellularAccess:" ||
+            sel == "URLCache" || sel == "setURLCache:" ||
+            sel == "HTTPCookieStorage" || sel == "setHTTPCookieStorage:" ||
+            sel == "sessionSendsLaunchEvents" || sel == "setSessionSendsLaunchEvents:" ||
+            sel == "discretionary" || sel == "setDiscretionary:" ||
+            sel == "networkServiceType" || sel == "setNetworkServiceType:";
+    }
+    if (clsName == "NSURLComponents") {
+        return sel == "URL" || sel == "string" || sel == "scheme" || sel == "host" ||
+            sel == "path" || sel == "query" || sel == "queryItems" || sel == "port";
+    }
+    if (clsName == "NSURLCache") {
+        return sel == "memoryCapacity" || sel == "setMemoryCapacity:" ||
+            sel == "diskCapacity" || sel == "setDiskCapacity:" ||
+            sel == "removeAllCachedResponses" || sel == "cachedResponseForRequest:";
+    }
+    if (clsName == "NSURLResponse" || clsName == "NSHTTPURLResponse") {
+        return sel == "URL" || sel == "MIMEType" || sel == "expectedContentLength" ||
+            sel == "statusCode" || sel == "allHeaderFields";
+    }
+    if (clsName == "CKContainer") {
+        return sel == "accountStatusWithCompletionHandler:" ||
+            sel == "fetchUserRecordIDWithCompletionHandler:" ||
+            sel == "containerIdentifier";
+    }
     return false;
 }
 
@@ -3294,9 +3364,31 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     }
     if (clsName == "GKLocalPlayer") return sel == "localPlayer";
     if (clsName == "SKPaymentQueue") return sel == "defaultQueue" || sel == "canMakePayments";
-    if (clsName == "NSURLSession") return sel == "sharedSession" || sel == "sessionWithConfiguration:";
+    if (clsName == "NSURLSession") {
+        return sel == "sharedSession" || sel == "sessionWithConfiguration:" ||
+            sel == "sessionWithConfiguration:delegate:delegateQueue:";
+    }
     if (clsName == "NSURLSessionConfiguration") {
-        return sel == "defaultSessionConfiguration" || sel == "ephemeralSessionConfiguration";
+        return sel == "defaultSessionConfiguration" || sel == "ephemeralSessionConfiguration" ||
+            sel == "backgroundSessionConfigurationWithIdentifier:";
+    }
+    if (clsName == "NSURLRequest" || clsName == "NSMutableURLRequest") {
+        return sel == "requestWithURL:" || sel == "requestWithURL:cachePolicy:timeoutInterval:";
+    }
+    if (clsName == "NSURLConnection") {
+        return sel == "canHandleRequest:" ||
+            sel == "sendSynchronousRequest:returningResponse:error:" ||
+            sel == "sendAsynchronousRequest:queue:completionHandler:" ||
+            sel == "connectionWithRequest:delegate:";
+    }
+    if (clsName == "NSURLComponents") {
+        return sel == "componentsWithString:" || sel == "componentsWithURL:resolvingAgainstBaseURL:";
+    }
+    if (clsName == "NSURLCache") {
+        return sel == "sharedURLCache";
+    }
+    if (clsName == "CKContainer") {
+        return sel == "defaultContainer" || sel == "containerWithIdentifier:";
     }
     if (clsName == "NSHTTPCookieStorage") return sel == "sharedHTTPCookieStorage";
     if (clsName == "UIPasteboard") return sel == "generalPasteboard";
@@ -3857,13 +3949,97 @@ bool tryHandleExtendedObjcMsgSend(
                 return true;
             }
         }
+        if (rxBindCls == "NSURLRequest" || rxBindCls == "NSMutableURLRequest") {
+            if (selStr == "requestWithURL:" || selStr == "requestWithURL:cachePolicy:timeoutInterval:") {
+                const uint64_t req = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                ctx.runtime.setObjProp(req, "URL", st.x[2]);
+                ctx.runtime.setObjStrProp(req, "HTTPMethod", "GET");
+                if (selStr == "requestWithURL:cachePolicy:timeoutInterval:") {
+                    ctx.runtime.setObjProp(req, "cachePolicy", st.x[3]);
+                    ctx.runtime.setObjDoubleProp(req, "timeoutInterval", ctx.cpu.getDoubleReg(0));
+                } else {
+                    ctx.runtime.setObjDoubleProp(req, "timeoutInterval", 60.0);
+                }
+                std::string urlPath;
+                if (st.x[2] != 0) ctx.runtime.getObjStrProp(st.x[2], "path", urlPath);
+                logHle(ctx, "HLE [" + rxBindCls + " " + selStr + "] (offline; url=\"" + urlPath + "\")");
+                ctx.cpu.resumeFromShim(req);
+                return true;
+            }
+        }
+        if (rxBindCls == "NSURLConnection") {
+            if (selStr == "canHandleRequest:") {
+                ctx.cpu.resumeFromShim(1ULL);
+                return true;
+            }
+            if (selStr == "sendSynchronousRequest:returningResponse:error:") {
+                const uint64_t errOutPtr = st.x[4];
+                if (inGuestRange(errOutPtr, 8, memSize)) {
+                    const uint64_t e = ctx.runtime.createObjectInstance("NSError", 0);
+                    ctx.runtime.setObjStrProp(e, "domain", "NSURLErrorDomain");
+                    ctx.runtime.setObjProp(e, "code", static_cast<uint64_t>(-1009LL));
+                    std::memcpy(mem + errOutPtr, &e, 8);
+                }
+                logHle(ctx, "HLE [NSURLConnection sendSynchronousRequest:...] -> nil (offline NSURLError -1009)");
+                ctx.cpu.resumeFromShim(0ULL);
+                return true;
+            }
+            if (selStr == "sendAsynchronousRequest:queue:completionHandler:") {
+                logHle(ctx, "HLE [NSURLConnection sendAsynchronousRequest:...] -> offline no-op");
+                ctx.cpu.resumeFromShim(0ULL);
+                return true;
+            }
+            if (selStr == "connectionWithRequest:delegate:") {
+                const uint64_t c = ctx.runtime.createObjectInstance("NSURLConnection", 0);
+                ctx.runtime.setObjProp(c, "request", st.x[2]);
+                ctx.runtime.setObjProp(c, "delegate", st.x[3]);
+                logHle(ctx, "HLE [NSURLConnection connectionWithRequest:delegate:] -> offline instance");
+                ctx.cpu.resumeFromShim(c);
+                return true;
+            }
+        }
         if (rxBindCls == "NSURLSession") {
-            const uint64_t h = ctx.runtime.getOrCreateSingleton("NSURLSession");
+            const uint64_t h = (selStr == "sharedSession")
+                ? ctx.runtime.getOrCreateSingleton("NSURLSession")
+                : ctx.runtime.createObjectInstance("NSURLSession", 0);
+            if (selStr != "sharedSession") {
+                ctx.runtime.setObjProp(h, "configuration", st.x[2]);
+                if (selStr == "sessionWithConfiguration:delegate:delegateQueue:") {
+                    ctx.runtime.setObjProp(h, "delegate", st.x[3]);
+                }
+            }
             ctx.cpu.resumeFromShim(h);
             return true;
         }
         if (rxBindCls == "NSURLSessionConfiguration") {
             const uint64_t h = ctx.runtime.createObjectInstance("NSURLSessionConfiguration", 0);
+            ctx.runtime.setObjDoubleProp(h, "timeoutIntervalForRequest", 60.0);
+            ctx.runtime.setObjDoubleProp(h, "timeoutIntervalForResource", 604800.0);
+            ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSURLComponents") {
+            const uint64_t c = ctx.runtime.createObjectInstance("NSURLComponents", 0);
+            if (selStr == "componentsWithString:") {
+                std::string s;
+                readObjcStrOrCFStr(ctx, st.x[2], s);
+                ctx.runtime.setObjStrProp(c, "string", s);
+            } else {
+                std::string s;
+                if (st.x[2] != 0) ctx.runtime.getObjStrProp(st.x[2], "path", s);
+                ctx.runtime.setObjStrProp(c, "string", s);
+                ctx.runtime.setObjProp(c, "URL", st.x[2]);
+            }
+            ctx.cpu.resumeFromShim(c);
+            return true;
+        }
+        if (rxBindCls == "NSURLCache" && selStr == "sharedURLCache") {
+            ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSURLCache"));
+            return true;
+        }
+        if (rxBindCls == "CKContainer") {
+            const uint64_t h = ctx.runtime.getOrCreateSingleton("CKContainer");
+            logHle(ctx, "HLE [CKContainer " + selStr + "] -> offline unauthenticated singleton");
             ctx.cpu.resumeFromShim(h);
             return true;
         }
@@ -4124,8 +4300,43 @@ bool tryHandleExtendedObjcMsgSend(
     if (instCls == "NSURL") {
         std::string p;
         ctx.runtime.getObjStrProp(rx, "path", p);
-        if (selStr == "path" || selStr == "relativePath" || selStr == "absoluteString") {
-            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(selStr == "absoluteString" ? ("file://" + p) : p));
+        uint64_t isFile = 1;
+        ctx.runtime.getObjProp(rx, "isFileURL", isFile);
+        if (selStr == "path" || selStr == "relativePath") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(p));
+            return true;
+        }
+        if (selStr == "absoluteString") {
+            const std::string abs = (isFile != 0 && p.find("://") == std::string::npos) ? ("file://" + p) : p;
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(abs));
+            return true;
+        }
+        if (selStr == "scheme") {
+            const size_t pos = p.find("://");
+            const std::string sch = (pos != std::string::npos) ? p.substr(0, pos) : (isFile ? "file" : "");
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sch));
+            return true;
+        }
+        if (selStr == "host") {
+            std::string host;
+            const size_t pos = p.find("://");
+            if (pos != std::string::npos) {
+                const size_t start = pos + 3u;
+                const size_t end = p.find_first_of("/:?#", start);
+                host = p.substr(start, end == std::string::npos ? std::string::npos : (end - start));
+            }
+            ctx.cpu.resumeFromShim(host.empty() ? 0ULL : ctx.runtime.createStringObject(host));
+            return true;
+        }
+        if (selStr == "query") {
+            const size_t q = p.find('?');
+            if (q == std::string::npos) {
+                ctx.cpu.resumeFromShim(0ULL);
+            } else {
+                const size_t hash = p.find('#', q + 1u);
+                ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(
+                    p.substr(q + 1u, hash == std::string::npos ? std::string::npos : (hash - q - 1u))));
+            }
             return true;
         }
         if (selStr == "lastPathComponent") {
@@ -4133,14 +4344,59 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sl != std::string::npos ? p.substr(sl + 1) : p));
             return true;
         }
+        if (selStr == "pathExtension") {
+            const size_t sl = p.find_last_of('/');
+            const size_t dot = p.find_last_of('.');
+            const std::string ext = (dot != std::string::npos && (sl == std::string::npos || dot > sl)) ? p.substr(dot + 1) : "";
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ext));
+            return true;
+        }
+        if (selStr == "URLByAppendingPathComponent:") {
+            std::string comp;
+            readObjcStrOrCFStr(ctx, st.x[2], comp);
+            std::string joined = p;
+            if (!joined.empty() && joined.back() != '/' && !comp.empty() && comp.front() != '/') joined.push_back('/');
+            joined += comp;
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", joined);
+            ctx.runtime.setObjProp(u, "isFileURL", isFile);
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (selStr == "URLByAppendingPathExtension:") {
+            std::string ext;
+            readObjcStrOrCFStr(ctx, st.x[2], ext);
+            std::string joined = ext.empty() ? p : (p + "." + ext);
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", joined);
+            ctx.runtime.setObjProp(u, "isFileURL", isFile);
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (selStr == "URLByDeletingLastPathComponent") {
+            const size_t sl = p.find_last_of('/');
+            const std::string parent = (sl != std::string::npos && sl > 0) ? p.substr(0, sl) : "/";
+            const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+            ctx.runtime.setObjStrProp(u, "path", parent);
+            ctx.runtime.setObjProp(u, "isFileURL", isFile);
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
         if (selStr == "fileSystemRepresentation") {
             ctx.cpu.resumeFromShim(allocGuestCStr(ctx, p));
             return true;
         }
         if (selStr == "isFileURL") {
-            uint64_t v = 1;
-            ctx.runtime.getObjProp(rx, "isFileURL", v);
-            ctx.cpu.resumeFromShim(v);
+            ctx.cpu.resumeFromShim(isFile);
+            return true;
+        }
+        if (selStr == "checkResourceIsReachableAndReturnError:") {
+            bool exists = false;
+            if (isFile != 0 && isSafeBundlePath(ctx, p)) {
+                struct stat sb{};
+                exists = (::stat(p.c_str(), &sb) == 0);
+            }
+            ctx.cpu.resumeFromShim(exists ? 1ULL : 0ULL);
             return true;
         }
     }
@@ -5820,6 +6076,321 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
             return true;
         }
+    }
+
+    if (instCls == "NSURLRequest" || instCls == "NSMutableURLRequest") {
+        if (selStr == "initWithURL:" || selStr == "initWithURL:cachePolicy:timeoutInterval:") {
+            ctx.runtime.setObjProp(rx, "URL", st.x[2]);
+            ctx.runtime.setObjStrProp(rx, "HTTPMethod", "GET");
+            if (selStr == "initWithURL:cachePolicy:timeoutInterval:") {
+                ctx.runtime.setObjProp(rx, "cachePolicy", st.x[3]);
+                ctx.runtime.setObjDoubleProp(rx, "timeoutInterval", ctx.cpu.getDoubleReg(0));
+            } else {
+                ctx.runtime.setObjDoubleProp(rx, "timeoutInterval", 60.0);
+            }
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "URL" || selStr == "HTTPBody" || selStr == "mainDocumentURL") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "HTTPMethod") {
+            std::string m = "GET";
+            ctx.runtime.getObjStrProp(rx, "HTTPMethod", m);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(m));
+            return true;
+        }
+        if (selStr == "setHTTPMethod:") {
+            std::string m;
+            readObjcStrOrCFStr(ctx, st.x[2], m);
+            ctx.runtime.setObjStrProp(rx, "HTTPMethod", m.empty() ? "GET" : m);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setHTTPBody:") {
+            ctx.runtime.setObjProp(rx, "HTTPBody", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setMainDocumentURL:") {
+            ctx.runtime.setObjProp(rx, "mainDocumentURL", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "allHTTPHeaderFields") {
+            uint64_t d = 0;
+            if (!ctx.runtime.getObjProp(rx, "headers", d) || d == 0) {
+                d = ctx.runtime.createObjectInstance("NSMutableDictionary", 0);
+                ctx.runtime.setObjProp(rx, "headers", d);
+            }
+            ctx.cpu.resumeFromShim(d);
+            return true;
+        }
+        if (selStr == "setAllHTTPHeaderFields:") {
+            ctx.runtime.setObjProp(rx, "headers", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "valueForHTTPHeaderField:") {
+            uint64_t d = 0;
+            uint64_t outVal = 0;
+            std::string k;
+            if (ctx.runtime.getObjProp(rx, "headers", d) && d != 0 && readObjcStrOrCFStr(ctx, st.x[2], k)) {
+                ctx.runtime.dictGet(d, k, outVal);
+            }
+            ctx.cpu.resumeFromShim(outVal);
+            return true;
+        }
+        if (selStr == "setValue:forHTTPHeaderField:" || selStr == "addValue:forHTTPHeaderField:") {
+            uint64_t d = 0;
+            if (!ctx.runtime.getObjProp(rx, "headers", d) || d == 0) {
+                d = ctx.runtime.createObjectInstance("NSMutableDictionary", 0);
+                ctx.runtime.setObjProp(rx, "headers", d);
+            }
+            std::string k;
+            if (readObjcStrOrCFStr(ctx, st.x[3], k)) {
+                if (st.x[2] != 0) ctx.runtime.dictSet(d, k, st.x[2]);
+                else ctx.runtime.dictRemove(d, k);
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "timeoutInterval") {
+            double v = 60.0;
+            ctx.runtime.getObjDoubleProp(rx, "timeoutInterval", v);
+            setDoubleRet(ctx, v);
+            return true;
+        }
+        if (selStr == "setTimeoutInterval:") {
+            ctx.runtime.setObjDoubleProp(rx, "timeoutInterval", ctx.cpu.getDoubleReg(0));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "cachePolicy" || selStr == "networkServiceType") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "setCachePolicy:" || selStr == "setNetworkServiceType:" ||
+            selStr == "setAllowsCellularAccess:" || selStr == "setHTTPShouldHandleCookies:" ||
+            selStr == "setHTTPShouldUsePipelining:") {
+            const std::string key = (selStr == "setCachePolicy:") ? "cachePolicy"
+                : (selStr == "setNetworkServiceType:") ? "networkServiceType"
+                : (selStr == "setAllowsCellularAccess:") ? "allowsCellularAccess"
+                : (selStr == "setHTTPShouldHandleCookies:") ? "HTTPShouldHandleCookies"
+                : "HTTPShouldUsePipelining";
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "allowsCellularAccess" || selStr == "HTTPShouldHandleCookies" ||
+            selStr == "HTTPShouldUsePipelining") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "copy" || selStr == "mutableCopy") {
+            const std::string targetCls = (selStr == "mutableCopy") ? "NSMutableURLRequest" : instCls;
+            const uint64_t c = ctx.runtime.createObjectInstance(targetCls, 0);
+            uint64_t url = 0;
+            if (ctx.runtime.getObjProp(rx, "URL", url)) ctx.runtime.setObjProp(c, "URL", url);
+            std::string m = "GET";
+            ctx.runtime.getObjStrProp(rx, "HTTPMethod", m);
+            ctx.runtime.setObjStrProp(c, "HTTPMethod", m);
+            double t = 60.0;
+            ctx.runtime.getObjDoubleProp(rx, "timeoutInterval", t);
+            ctx.runtime.setObjDoubleProp(c, "timeoutInterval", t);
+            ctx.cpu.resumeFromShim(c);
+            return true;
+        }
+    }
+
+    if (instCls == "NSURLConnection") {
+        if (selStr == "initWithRequest:delegate:" || selStr == "initWithRequest:delegate:startImmediately:") {
+            ctx.runtime.setObjProp(rx, "request", st.x[2]);
+            ctx.runtime.setObjProp(rx, "delegate", st.x[3]);
+            logHle(ctx, "HLE [NSURLConnection " + selStr + "] (offline; no remote connection opened)");
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "NSURLSession") {
+        if (selStr == "dataTaskWithRequest:" || selStr == "dataTaskWithURL:" ||
+            selStr == "dataTaskWithRequest:completionHandler:" ||
+            selStr == "dataTaskWithURL:completionHandler:" ||
+            selStr == "downloadTaskWithRequest:" || selStr == "downloadTaskWithURL:" ||
+            selStr == "uploadTaskWithRequest:fromData:" || selStr == "uploadTaskWithRequest:fromFile:") {
+            const std::string taskCls = (selStr.rfind("downloadTask", 0) == 0) ? "NSURLSessionDownloadTask"
+                : (selStr.rfind("uploadTask", 0) == 0) ? "NSURLSessionUploadTask" : "NSURLSessionDataTask";
+            const uint64_t task = ctx.runtime.createObjectInstance(taskCls, 0);
+            ctx.runtime.setObjProp(task, "originalRequest", st.x[2]);
+            ctx.runtime.setObjProp(task, "currentRequest", st.x[2]);
+            ctx.runtime.setObjProp(task, "state", 3ULL); // NSURLSessionTaskStateCompleted (offline)
+            const uint64_t e = ctx.runtime.createObjectInstance("NSError", 0);
+            ctx.runtime.setObjStrProp(e, "domain", "NSURLErrorDomain");
+            ctx.runtime.setObjProp(e, "code", static_cast<uint64_t>(-1009LL));
+            ctx.runtime.setObjProp(task, "error", e);
+            logHle(ctx, "HLE [NSURLSession " + selStr + "] -> offline task (NSURLError -1009)");
+            ctx.cpu.resumeFromShim(task);
+            return true;
+        }
+        if (selStr == "configuration" || selStr == "delegate") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "NSURLSessionTask" || instCls == "NSURLSessionDataTask" ||
+        instCls == "NSURLSessionDownloadTask" || instCls == "NSURLSessionUploadTask") {
+        if (selStr == "state") {
+            uint64_t v = 3ULL;
+            ctx.runtime.getObjProp(rx, "state", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "taskIdentifier") {
+            ctx.cpu.resumeFromShim(rx & 0xFFFFULL);
+            return true;
+        }
+        if (selStr == "originalRequest" || selStr == "currentRequest" || selStr == "error") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "response") {
+            ctx.cpu.resumeFromShim(0ULL);
+            return true;
+        }
+        if (selStr == "priority") {
+            double v = 0.5;
+            ctx.runtime.getObjDoubleProp(rx, "priority", v);
+            setFloatRet(ctx, static_cast<float>(v));
+            return true;
+        }
+        if (selStr == "taskDescription") {
+            std::string s;
+            ctx.runtime.getObjStrProp(rx, "taskDescription", s);
+            ctx.cpu.resumeFromShim(s.empty() ? 0ULL : ctx.runtime.createStringObject(s));
+            return true;
+        }
+        if (selStr == "setTaskDescription:") {
+            std::string s;
+            readObjcStrOrCFStr(ctx, st.x[2], s);
+            ctx.runtime.setObjStrProp(rx, "taskDescription", s);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "NSURLSessionConfiguration") {
+        if (selStr == "timeoutIntervalForRequest" || selStr == "timeoutIntervalForResource") {
+            double v = (selStr == "timeoutIntervalForRequest") ? 60.0 : 604800.0;
+            ctx.runtime.getObjDoubleProp(rx, selStr, v);
+            setDoubleRet(ctx, v);
+            return true;
+        }
+        if (selStr == "setTimeoutIntervalForRequest:" || selStr == "setTimeoutIntervalForResource:") {
+            const std::string key = (selStr == "setTimeoutIntervalForRequest:")
+                ? "timeoutIntervalForRequest" : "timeoutIntervalForResource";
+            ctx.runtime.setObjDoubleProp(rx, key, ctx.cpu.getDoubleReg(0));
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "HTTPAdditionalHeaders" || selStr == "URLCache" || selStr == "HTTPCookieStorage" ||
+            selStr == "requestCachePolicy" || selStr == "networkServiceType") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "allowsCellularAccess") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "allowsCellularAccess", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "NSURLComponents") {
+        std::string s;
+        ctx.runtime.getObjStrProp(rx, "string", s);
+        if (selStr == "URL") {
+            uint64_t u = 0;
+            if (!ctx.runtime.getObjProp(rx, "URL", u) || u == 0) {
+                u = ctx.runtime.createObjectInstance("NSURL", 0);
+                ctx.runtime.setObjStrProp(u, "path", s);
+                ctx.runtime.setObjProp(u, "isFileURL", s.rfind("file://", 0) == 0 ? 1ULL : 0ULL);
+            }
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (selStr == "string") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s));
+            return true;
+        }
+        if (selStr == "queryItems") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    if (instCls == "NSURLCache") {
+        if (selStr == "memoryCapacity" || selStr == "diskCapacity") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, selStr, v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "setMemoryCapacity:" || selStr == "setDiskCapacity:") {
+            ctx.runtime.setObjProp(rx, selStr == "setMemoryCapacity:" ? "memoryCapacity" : "diskCapacity", st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    if (instCls == "NSURLResponse" || instCls == "NSHTTPURLResponse") {
+        if (selStr == "URL") {
+            uint64_t u = 0;
+            ctx.runtime.getObjProp(rx, "URL", u);
+            ctx.cpu.resumeFromShim(u);
+            return true;
+        }
+        if (selStr == "allHeaderFields") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSDictionary", 0));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+
+    if (instCls == "CKContainer") {
+        if (selStr == "containerIdentifier") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("offline.unavailable"));
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
     }
 
     return false;
