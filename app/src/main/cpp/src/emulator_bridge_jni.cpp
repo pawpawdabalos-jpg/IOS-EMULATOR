@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -706,6 +707,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr int kMaxDisplayLinkTicks = 3;
     size_t nilMsgSendCount = 0;
     size_t stackGuardLogCount = 0;
+    size_t bzeroCount = 0;
+    size_t memsetCount = 0;
+    size_t memcpyCount = 0;
+    size_t strlenCount = 0;
+    size_t strcmpCount = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
@@ -834,10 +840,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         return false;
     };
-    std::vector<std::string> tailPcLines;
+    constexpr size_t kTailRingCap = 64u;
+    std::array<std::string, kTailRingCap> tailPcRing{};
+    size_t tailWriteIdx = 0;
+    size_t tailCount = 0;
     size_t suppressedPcLines = 0;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
-    const int limit = maxSteps > 0 && maxSteps <= 262144 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 4000000 ? maxSteps : 4096;
     out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     std::string traceLine;
     std::string stepErr;
@@ -867,10 +876,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += "  " + traceLine + "\n";
         } else {
             suppressedPcLines++;
-            tailPcLines.push_back(traceLine);
-            if (tailPcLines.size() > 60) {
-                tailPcLines.erase(tailPcLines.begin());
-            }
+            tailPcRing[tailWriteIdx] = std::move(traceLine);
+            tailWriteIdx = (tailWriteIdx + 1u) % kTailRingCap;
+            if (tailCount < kTailRingCap) tailCount++;
         }
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
             if (!callReturnStack.empty()) {
@@ -937,9 +945,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             if (dst != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
                                 std::memset(gCpu.memoryBase() + dst, 0, static_cast<size_t>(len));
-                                std::ostringstream sn;
-                                sn << "HLE _bzero(0x" << std::hex << dst << ", " << std::dec << len << ")";
-                                out += "  -> " + sn.str() + "\n";
+                                if (bzeroCount < 16u) {
+                                    std::ostringstream sn;
+                                    sn << "HLE _bzero(0x" << std::hex << dst << ", " << std::dec << len << ")";
+                                    out += "  -> " + sn.str() + "\n";
+                                } else if (bzeroCount == 16u) {
+                                    out += "  -> (further _bzero calls suppressed)\n";
+                                }
+                                bzeroCount++;
                                 gCpu.resumeFromShim(0);
                                 continue;
                             }
@@ -951,10 +964,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             if (dst != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
                                 std::memset(gCpu.memoryBase() + dst, val, static_cast<size_t>(len));
-                                std::ostringstream sn;
-                                sn << "HLE _memset(0x" << std::hex << dst << ", 0x" << val
-                                   << ", " << std::dec << len << ")";
-                                out += "  -> " + sn.str() + "\n";
+                                if (memsetCount < 16u) {
+                                    std::ostringstream sn;
+                                    sn << "HLE _memset(0x" << std::hex << dst << ", 0x" << val
+                                       << ", " << std::dec << len << ")";
+                                    out += "  -> " + sn.str() + "\n";
+                                } else if (memsetCount == 16u) {
+                                    out += "  -> (further _memset calls suppressed)\n";
+                                }
+                                memsetCount++;
                                 gCpu.resumeFromShim(dst);
                                 continue;
                             }
@@ -967,10 +985,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len &&
                                 src <= gCpu.memorySize() && gCpu.memorySize() - src >= len) {
                                 std::memmove(gCpu.memoryBase() + dst, gCpu.memoryBase() + src, static_cast<size_t>(len));
-                                std::ostringstream sn;
-                                sn << "HLE " << sym.name << "(0x" << std::hex << dst
-                                   << ", 0x" << src << ", " << std::dec << len << ")";
-                                out += "  -> " + sn.str() + "\n";
+                                if (memcpyCount < 16u) {
+                                    std::ostringstream sn;
+                                    sn << "HLE " << sym.name << "(0x" << std::hex << dst
+                                       << ", 0x" << src << ", " << std::dec << len << ")";
+                                    out += "  -> " + sn.str() + "\n";
+                                } else if (memcpyCount == 16u) {
+                                    out += "  -> (further _memcpy/_memmove calls suppressed)\n";
+                                }
+                                memcpyCount++;
                                 gCpu.resumeFromShim(dst);
                                 continue;
                             }
@@ -981,9 +1004,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 const size_t avail = gCpu.memorySize() - static_cast<size_t>(s);
                                 const size_t maxCap = avail < 65536u ? avail : 65536u;
                                 const size_t len = strnlen(reinterpret_cast<const char*>(gCpu.memoryBase() + s), maxCap);
-                                std::ostringstream sn;
-                                sn << "HLE _strlen(0x" << std::hex << s << ") -> " << std::dec << len;
-                                out += "  -> " + sn.str() + "\n";
+                                if (strlenCount < 16u) {
+                                    std::ostringstream sn;
+                                    sn << "HLE _strlen(0x" << std::hex << s << ") -> " << std::dec << len;
+                                    out += "  -> " + sn.str() + "\n";
+                                }
+                                strlenCount++;
                                 gCpu.resumeFromShim(len);
                                 continue;
                             }
@@ -1001,9 +1027,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     reinterpret_cast<const char*>(gCpu.memoryBase() + s2),
                                     cap
                                 );
-                                std::ostringstream sn;
-                                sn << "HLE " << sym.name << "() -> " << cmp;
-                                out += "  -> " + sn.str() + "\n";
+                                if (strcmpCount < 16u) {
+                                    std::ostringstream sn;
+                                    sn << "HLE " << sym.name << "() -> " << cmp;
+                                    out += "  -> " + sn.str() + "\n";
+                                }
+                                strcmpCount++;
                                 gCpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
                                 continue;
                             }
@@ -2058,14 +2087,22 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             break;
         }
     }
+    if (bzeroCount > 16u || memsetCount > 16u || memcpyCount > 16u || strlenCount > 16u || strcmpCount > 16u) {
+        out += "  -> HLE memory/string totals: _bzero=" + std::to_string(bzeroCount) +
+               " _memset=" + std::to_string(memsetCount) +
+               " _memcpy/_memmove=" + std::to_string(memcpyCount) +
+               " _strlen=" + std::to_string(strlenCount) +
+               " _strcmp/_strncmp=" + std::to_string(strcmpCount) + "\n";
+    }
     if (nilMsgSendCount > 25) {
         out += "  -> (" + std::to_string(nilMsgSendCount - 25) + " additional objc_msgSend(nil) no-ops suppressed)\n";
     }
-    if (suppressedPcLines > 0 && !tailPcLines.empty()) {
-        out += "--- Recent tail instructions (" + std::to_string(tailPcLines.size()) +
+    if (suppressedPcLines > 0 && tailCount > 0) {
+        out += "--- Recent tail instructions (" + std::to_string(tailCount) +
                " of " + std::to_string(suppressedPcLines) + " post-head steps) ---\n";
-        for (const auto& tl : tailPcLines) {
-            out += "  " + tl + "\n";
+        const size_t startIdx = (tailCount < kTailRingCap) ? 0u : tailWriteIdx;
+        for (size_t k = 0; k < tailCount; ++k) {
+            out += "  " + tailPcRing[(startIdx + k) % kTailRingCap] + "\n";
         }
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
