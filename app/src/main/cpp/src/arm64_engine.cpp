@@ -188,6 +188,13 @@ void Arm64Engine::enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint6
     lastTrapDestReg_ = 0;
 }
 
+void Arm64Engine::restoreState(const Arm64CpuState& s) {
+    state_ = s;
+    lastTrapTarget_ = 0;
+    lastTrapIsDataBind_ = false;
+    lastTrapDestReg_ = 0;
+}
+
 EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError) {
     if (!memoryBase_ || state_.pc + 4 > memorySize_) {
         outError = "ARM64 PC out of mapped guest memory bounds";

@@ -55,6 +55,7 @@ public:
     bool lastTrapIsDataBind() const { return lastTrapIsDataBind_; }
     uint32_t lastTrapDestReg() const { return lastTrapDestReg_; }
     const Arm64CpuState& state() const { return state_; }
+    void restoreState(const Arm64CpuState& s);
 
 private:
     uint8_t* memoryBase_ = nullptr;

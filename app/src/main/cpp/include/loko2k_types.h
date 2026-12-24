@@ -51,6 +51,22 @@ struct MachOSegment {
     uint32_t initProt = 0;
 };
 
+struct MachOSectionInfo {
+    std::string segName;
+    std::string sectName;
+    uint64_t addr = 0;
+    uint64_t size = 0;
+    uint32_t flags = 0;
+};
+
+struct MachOInitSection {
+    std::string segName;
+    std::string sectName;
+    uint64_t addr = 0;
+    uint64_t size = 0;
+    bool isOffsets32 = false; // true = S_INIT_FUNC_OFFSETS (0x16), false = S_MOD_INIT_FUNC_POINTERS (0x09)
+};
+
 struct ChainedImport {
     std::string name;
     int32_t libOrdinal = 0;
@@ -75,6 +91,8 @@ struct MachOImage {
     uint64_t sliceFileOffset = 0;
     std::string sourcePath;
     std::vector<MachOSegment> segments;
+    std::vector<MachOSectionInfo> sections;
+    std::vector<MachOInitSection> initSections;
     std::vector<std::string> linkedDylibs;
     std::vector<std::string> rpaths;
     std::vector<std::string> chainedImportSample;
@@ -89,7 +107,10 @@ struct MapReport {
     uint32_t segmentsMapped = 0;
     uint32_t rebasesApplied = 0;
     uint32_t bindsDetected = 0;
+    uint32_t multiStartsApplied = 0;
+    uint32_t multiStartsSkipped = 0;
     uint64_t entryGuestOffset = 0;
+    std::vector<uint64_t> initFuncOffsets;
     std::string summary;
 };
 

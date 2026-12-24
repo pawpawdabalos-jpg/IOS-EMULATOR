@@ -425,6 +425,34 @@ std::string resolveClassNameForAlloc(
     }
     return "";
 }
+
+std::string describeGuestOffset(
+    const loko2k::MachOImage& img,
+    uint64_t baseVm,
+    uint64_t addr
+) {
+    if (addr == 0) return "NULL";
+    for (const auto& sec : img.sections) {
+        if (sec.addr >= baseVm && sec.size > 0) {
+            const uint64_t start = sec.addr - baseVm;
+            if (addr >= start && addr - start < sec.size) {
+                return sec.segName + "." + sec.sectName;
+            }
+        }
+    }
+    for (const auto& seg : img.segments) {
+        if (seg.name != "__PAGEZERO" && seg.vmAddr >= baseVm && seg.vmSize > 0) {
+            const uint64_t start = seg.vmAddr - baseVm;
+            if (addr >= start && addr - start < seg.vmSize) {
+                return seg.name;
+            }
+        }
+    }
+    if (addr >= 0x20000000ULL && addr < 0x3E000000ULL) return "guestHeap";
+    if (addr >= 0x3E700000ULL && addr < 0x3E7FFF00ULL) return "guestCString";
+    if (addr >= 0x3F000000ULL && addr < 0x40000000ULL) return "guestStack";
+    return "other";
+}
 } // namespace
 
 extern "C" {
@@ -635,6 +663,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::vector<std::string> missing;
     gRuntime.auditDylibs(img.linkedDylibs, missing);
     out += "Missing iOS system dylibs: " + std::to_string(missing.size()) + "\n";
+    if (!img.initSections.empty()) {
+        out += "InitSections: ";
+        for (size_t si = 0; si < img.initSections.size(); ++si) {
+            const auto& isec = img.initSections[si];
+            if (si > 0) out += ", ";
+            const uint64_t elemSz = isec.isOffsets32 ? 4ULL : 8ULL;
+            out += isec.segName + "." + isec.sectName +
+                   "(" + std::to_string(isec.size / elemSz) +
+                   (isec.isOffsets32 ? ",off32)" : ",ptr64)");
+        }
+        out += "\n";
+    }
 
     if (mapRep.status != loko2k::EngineStatus::Ok || mapRep.entryGuestOffset == 0) {
         out += "Entry point offset unavailable or mapping failed; cannot step instructions.\n";
@@ -859,35 +899,140 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
     const int limit = maxSteps > 0 && maxSteps <= 8000000 ? maxSteps : 4096;
-    out += "--- Executing real A64 instructions at LC_MAIN ---\n";
+
+    // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
+    bool inInitPhase = !mapRep.initFuncOffsets.empty();
+    size_t initIdx = 0;
+    size_t initOkCount = 0;
+    size_t initTrapCount = 0;
+    size_t initTimeoutCount = 0;
+    int initStepsUsed = 0;
+    int curInitSteps = 0;
+    int mainHeadLogged = 0;
+    constexpr int kMaxInitTotalSteps = 1200000;
+    constexpr int kMaxStepsPerInit = 20000;
+    constexpr size_t kMaxInitTrapLogs = 15u;
+    gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
+    const loko2k::Arm64CpuState initBaseState = gCpu.state();
+    size_t initLogMark = out.size();
+
+    auto beginNextInitOrMain = [&]() {
+        callReturnStack.clear();
+        if (initIdx >= mapRep.initFuncOffsets.size() || initStepsUsed >= kMaxInitTotalSteps) {
+            const size_t skipped = (initIdx < mapRep.initFuncOffsets.size())
+                ? (mapRep.initFuncOffsets.size() - initIdx) : 0u;
+            out += "=== C++ static constructors complete: total=" +
+                   std::to_string(mapRep.initFuncOffsets.size()) +
+                   " | ok=" + std::to_string(initOkCount) +
+                   " | trapped=" + std::to_string(initTrapCount) +
+                   " | timedOut=" + std::to_string(initTimeoutCount) +
+                   " | skipped=" + std::to_string(skipped) +
+                   " | steps=" + std::to_string(initStepsUsed) + " ===\n";
+            inInitPhase = false;
+            gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
+            out += "--- Executing real A64 instructions at LC_MAIN ---\n";
+            return;
+        }
+        curInitSteps = 0;
+        initLogMark = out.size();
+        gCpu.restoreState(initBaseState);
+        gCpu.enterMethod(mapRep.initFuncOffsets[initIdx], 0, 0, 0, 0);
+    };
+
+    if (inInitPhase) {
+        out += "=== Running C++ static constructors (" + std::to_string(mapRep.initFuncOffsets.size()) + ") ===\n";
+        curInitSteps = 0;
+        initLogMark = out.size();
+        gCpu.restoreState(initBaseState);
+        gCpu.enterMethod(mapRep.initFuncOffsets[0], 0, 0, 0, 0);
+    } else {
+        out += "--- Executing real A64 instructions at LC_MAIN ---\n";
+    }
+
+    auto formatTrapDiagnostics = [&]() -> std::string {
+        std::ostringstream td;
+        const auto& st = gCpu.state();
+        const uint64_t x0 = st.x[0];
+        const uint64_t x16 = st.x[16];
+        td << "TRAP CONTEXT:\n";
+        td << "  X0=0x" << std::hex << x0 << std::dec
+           << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, x0) << "]";
+        if (x0 != 0 && x0 + 8u <= gCpu.memorySize() && (x0 & (1ULL << 63)) == 0) {
+            uint64_t q0 = 0;
+            std::memcpy(&q0, gCpu.memoryBase() + x0, 8);
+            td << " *(X0)=0x" << std::hex << q0 << std::dec
+               << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, q0) << "]";
+        }
+        td << "\n";
+        if ((x16 & (1ULL << 63)) != 0) {
+            std::string sym16;
+            if (resolveChainedImportName(img, x16, sym16)) {
+                td << "  Last X16 bind: " << sym16 << "\n";
+            }
+        }
+        return td.str();
+    };
+
     std::string traceLine;
     std::string stepErr;
     for (int i = 0; i < limit; ++i) {
+        if (inInitPhase && curInitSteps >= kMaxStepsPerInit) {
+            initTimeoutCount++;
+            if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                std::ostringstream itl;
+                itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
+                    << mapRep.initFuncOffsets[initIdx] << std::dec
+                    << " timed out at PC=0x" << std::hex << gCpu.state().pc << std::dec << "\n";
+                out += itl.str();
+            }
+            initIdx++;
+            beginNextInitOrMain();
+            continue;
+        }
         if (gCpu.state().halted) {
             if (!callReturnStack.empty()) {
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
                 if (resumePc == 0) {
+                    if (inInitPhase) {
+                        if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                        initOkCount++;
+                        initIdx++;
+                        beginNextInitOrMain();
+                        continue;
+                    }
                     if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                std::ostringstream rt;
-                rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
-                   << std::dec << " (depth=" << callReturnStack.size() << ")\n";
-                out += rt.str();
+                if (!inInitPhase) {
+                    std::ostringstream rt;
+                    rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
+                       << std::dec << " (depth=" << callReturnStack.size() << ")\n";
+                    out += rt.str();
+                }
                 gCpu.resumeAt(resumePc);
             } else {
+                if (inInitPhase) {
+                    if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                    initOkCount++;
+                    initIdx++;
+                    beginNextInitOrMain();
+                    continue;
+                }
                 if (tryAdvanceAppLifecycle()) continue;
                 out += "  -> Method returned cleanly to sentinel LR=0.\n";
                 break;
             }
         }
         auto rc = gCpu.stepInstruction(traceLine, stepErr);
-        if (i < 220) {
+        if (inInitPhase) {
+            initStepsUsed++;
+            curInitSteps++;
+        } else if (mainHeadLogged < 220) {
             out += "  " + traceLine + "\n";
+            mainHeadLogged++;
         } else {
             suppressedPcLines++;
             tailPcRing[tailWriteIdx] = std::move(traceLine);
@@ -899,15 +1044,31 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
                 if (resumePc == 0) {
+                    if (inInitPhase) {
+                        if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                        initOkCount++;
+                        initIdx++;
+                        beginNextInitOrMain();
+                        continue;
+                    }
                     if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                std::ostringstream rt;
-                rt << "  <- returned to PC=0x" << std::hex << resumePc
-                   << std::dec << " (depth=" << callReturnStack.size() << ")\n";
-                out += rt.str();
+                if (!inInitPhase) {
+                    std::ostringstream rt;
+                    rt << "  <- returned to PC=0x" << std::hex << resumePc
+                       << std::dec << " (depth=" << callReturnStack.size() << ")\n";
+                    out += rt.str();
+                }
                 gCpu.resumeAt(resumePc);
+                continue;
+            }
+            if (inInitPhase) {
+                if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                initOkCount++;
+                initIdx++;
+                beginNextInitOrMain();
                 continue;
             }
             if (tryAdvanceAppLifecycle()) continue;
@@ -2152,7 +2313,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                         }
                     }
+                    if (inInitPhase) {
+                        initTrapCount++;
+                        if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                            std::string symInfo;
+                            if (ordinal < img.chainedImports.size() && !img.chainedImports[ordinal].name.empty()) {
+                                symInfo = " sym=" + img.chainedImports[ordinal].name;
+                            }
+                            std::ostringstream itl;
+                            itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
+                                << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
+                                << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")\n";
+                            out += itl.str();
+                        }
+                        initIdx++;
+                        beginNextInitOrMain();
+                        continue;
+                    }
                     out += "TRAP: " + stepErr + "\n";
+                    out += formatTrapDiagnostics();
                     std::ostringstream bd;
                     bd << "CHAINED BIND DECODE:\n"
                        << "  Pointer : 0x" << std::hex << tgt << std::dec
@@ -2206,7 +2385,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     break;
                 }
             }
+            if (inInitPhase) {
+                initTrapCount++;
+                if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                    std::ostringstream itl;
+                    itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
+                        << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
+                        << gCpu.state().pc << std::dec << " (" << stepErr << ")\n";
+                    out += itl.str();
+                }
+                initIdx++;
+                beginNextInitOrMain();
+                continue;
+            }
             out += "TRAP: " + stepErr + "\n";
+            out += formatTrapDiagnostics();
             break;
         }
     }

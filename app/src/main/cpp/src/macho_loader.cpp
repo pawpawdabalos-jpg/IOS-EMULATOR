@@ -104,6 +104,21 @@ struct ChainedStartsInSegment {
     uint32_t maxValidPointer;
     uint16_t pageCount;
 };
+
+struct Section64 {
+    char sectname[16];
+    char segname[16];
+    uint64_t addr;
+    uint64_t size;
+    uint32_t offset;
+    uint32_t align;
+    uint32_t reloff;
+    uint32_t nreloc;
+    uint32_t flags;
+    uint32_t reserved1;
+    uint32_t reserved2;
+    uint32_t reserved3;
+};
 } // namespace
 
 MachOImage MachOLoader::parseFile(const std::string& path) {
@@ -193,6 +208,30 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
                 img.textVmAddr = seg.vmAddr;
             }
             img.segments.push_back(seg);
+            // Parse section_64 headers following SegmentCommand64
+            const size_t sectStart = cursor + sizeof(SegmentCommand64);
+            const size_t sectEnd = cursor + lc.cmdsize;
+            for (uint32_t si = 0; si < sc.nsects && sectStart + static_cast<size_t>(si + 1u) * sizeof(Section64) <= sectEnd; ++si) {
+                Section64 sh{};
+                std::memcpy(&sh, cmdBuf.data() + sectStart + static_cast<size_t>(si) * sizeof(Section64), sizeof(sh));
+                MachOSectionInfo info;
+                info.segName.assign(sh.segname, strnlen(sh.segname, 16));
+                info.sectName.assign(sh.sectname, strnlen(sh.sectname, 16));
+                info.addr = sh.addr;
+                info.size = sh.size;
+                info.flags = sh.flags;
+                img.sections.push_back(info);
+                const uint32_t sectType = sh.flags & 0xFFu;
+                if (sectType == 0x09u || sectType == 0x16u) { // S_MOD_INIT_FUNC_POINTERS / S_INIT_FUNC_OFFSETS
+                    MachOInitSection initSec;
+                    initSec.segName = info.segName;
+                    initSec.sectName = info.sectName;
+                    initSec.addr = sh.addr;
+                    initSec.size = sh.size;
+                    initSec.isOffsets32 = (sectType == 0x16u);
+                    img.initSections.push_back(std::move(initSec));
+                }
+            }
         } else if (lc.cmd == kLcSymtab && lc.cmdsize >= sizeof(SymtabCommand)) {
             SymtabCommand st{};
             std::memcpy(&st, cmdBuf.data() + cursor, sizeof(st));
@@ -436,10 +475,24 @@ MapReport MachOLoader::mapSegments(
 
                     std::vector<uint16_t> pageStarts(pageCount);
                     file.read(reinterpret_cast<char*>(pageStarts.data()), static_cast<std::streamsize>(pageCount * 2u));
-                    for (uint16_t p = 0; p < pageCount; ++p) {
-                        const uint16_t ps = pageStarts[p];
-                        if (ps == 0xFFFFu || (ps & 0x8000u) != 0) continue; // NONE or multi-start skipped safely
-                        uint64_t cursorOff = segOffset + static_cast<uint64_t>(p) * pageSize + ps;
+
+                    // Read optional overflow chain_starts[] table right after page_start[] for MULTI pages
+                    uint32_t segStructSize = 0;
+                    std::memcpy(&segStructSize, segHdr, 4);
+                    const uint64_t overflowFileOff = segStartPos + 22u + static_cast<uint64_t>(pageCount) * 2u;
+                    std::vector<uint16_t> overflowStarts;
+                    if (segStructSize > 22u + static_cast<uint64_t>(pageCount) * 2u &&
+                        segStartPos + segStructSize <= image.chainedFixupsSize) {
+                        const uint64_t ovBytes = segStructSize - (22u + static_cast<uint64_t>(pageCount) * 2u);
+                        if (ovBytes >= 2u && ovBytes <= 131072u) {
+                            overflowStarts.resize(static_cast<size_t>(ovBytes / 2u));
+                            file.seekg(static_cast<std::streamoff>(fixupsPos + overflowFileOff), std::ios::beg);
+                            file.read(reinterpret_cast<char*>(overflowStarts.data()), static_cast<std::streamsize>(overflowStarts.size() * 2u));
+                        }
+                    }
+
+                    auto applyChainAt = [&](uint64_t startCursorOff) {
+                        uint64_t cursorOff = startCursorOff;
                         for (uint32_t hop = 0; hop < 4096u; ++hop) {
                             if (cursorOff + 8u > guestMemorySize) break;
                             uint64_t raw = 0;
@@ -458,11 +511,84 @@ MapReport MachOLoader::mapSegments(
                             if (nextStride == 0) break;
                             cursorOff += static_cast<uint64_t>(nextStride) * 4ULL;
                         }
+                    };
+
+                    for (uint16_t p = 0; p < pageCount; ++p) {
+                        const uint16_t ps = pageStarts[p];
+                        if (ps == 0xFFFFu) continue; // DYLD_CHAINED_PTR_START_NONE
+                        if ((ps & 0x8000u) != 0) {
+                            // DYLD_CHAINED_PTR_START_MULTI: low 15 bits index into overflowStarts[]
+                            size_t ovIdx = static_cast<size_t>(ps & 0x7FFFu);
+                            if (ovIdx >= overflowStarts.size()) {
+                                report.multiStartsSkipped++;
+                                continue;
+                            }
+                            bool anyMulti = false;
+                            for (size_t guard = 0; guard < 1024u && ovIdx < overflowStarts.size(); ++guard, ++ovIdx) {
+                                const uint16_t entry = overflowStarts[ovIdx];
+                                const uint16_t pageOff = entry & 0x7FFFu;
+                                applyChainAt(segOffset + static_cast<uint64_t>(p) * pageSize + pageOff);
+                                anyMulti = true;
+                                if ((entry & 0x8000u) != 0) break; // DYLD_CHAINED_PTR_START_LAST
+                            }
+                            if (anyMulti) report.multiStartsApplied++;
+                            continue;
+                        }
+                        applyChainAt(segOffset + static_cast<uint64_t>(p) * pageSize + ps);
                     }
                 }
             }
         }
-        oss << "| Rebases=" << report.rebasesApplied << " Binds=" << report.bindsDetected << " ";
+        oss << "| Rebases=" << report.rebasesApplied << " Binds=" << report.bindsDetected;
+        if (report.multiStartsApplied > 0 || report.multiStartsSkipped > 0) {
+            oss << " MultiOK=" << report.multiStartsApplied << " MultiSkip=" << report.multiStartsSkipped;
+        }
+        oss << " ";
+    }
+
+    // Collect validated C++ static constructor entry points AFTER chained fixups rebase them
+    constexpr size_t kMaxInitFuncs = 8192u;
+    const uint64_t textRelBase = (image.textVmAddr >= baseVm) ? (image.textVmAddr - baseVm) : 0ULL;
+    uint64_t textEndOff = guestMemorySize;
+    for (const auto& seg : image.segments) {
+        if (seg.name == "__TEXT" && seg.vmAddr >= baseVm && seg.vmSize > 0) {
+            const uint64_t rel = seg.vmAddr - baseVm;
+            if (rel <= guestMemorySize && seg.vmSize <= guestMemorySize - rel) {
+                textEndOff = rel + seg.vmSize;
+            }
+            break;
+        }
+    }
+    for (const auto& initSec : image.initSections) {
+        if (initSec.addr < baseVm || initSec.size == 0) continue;
+        const uint64_t secOff = initSec.addr - baseVm;
+        if (secOff >= guestMemorySize || initSec.size > guestMemorySize - secOff) continue;
+        if (initSec.isOffsets32) {
+            const size_t count = static_cast<size_t>(initSec.size / 4u);
+            for (size_t i = 0; i < count && report.initFuncOffsets.size() < kMaxInitFuncs; ++i) {
+                uint32_t relFn = 0;
+                std::memcpy(&relFn, guestMemoryBase + secOff + i * 4u, 4);
+                const uint64_t fnOff = textRelBase + static_cast<uint64_t>(relFn);
+                if (fnOff != 0 && (fnOff & 3ULL) == 0 && fnOff + 4u <= textEndOff && fnOff + 4u <= guestMemorySize) {
+                    report.initFuncOffsets.push_back(fnOff);
+                }
+            }
+        } else {
+            const size_t count = static_cast<size_t>(initSec.size / 8u);
+            for (size_t i = 0; i < count && report.initFuncOffsets.size() < kMaxInitFuncs; ++i) {
+                uint64_t rawPtr = 0;
+                std::memcpy(&rawPtr, guestMemoryBase + secOff + i * 8u, 8);
+                if ((rawPtr & (1ULL << 63)) != 0) continue; // skip unresolved bind tags
+                const uint64_t cleanPtr = rawPtr & 0x00007FFFFFFFFFFFULL;
+                const uint64_t fnOff = (cleanPtr >= baseVm) ? (cleanPtr - baseVm) : cleanPtr;
+                if (fnOff != 0 && (fnOff & 3ULL) == 0 && fnOff + 4u <= textEndOff && fnOff + 4u <= guestMemorySize) {
+                    report.initFuncOffsets.push_back(fnOff);
+                }
+            }
+        }
+    }
+    if (!report.initFuncOffsets.empty()) {
+        oss << "| InitFuncs=" << report.initFuncOffsets.size() << " ";
     }
 
     if (image.entryPointOffset > 0 && image.textVmAddr >= baseVm) {
