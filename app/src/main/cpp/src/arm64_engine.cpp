@@ -1740,6 +1740,235 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // SMULH (signed 64x64 -> high 64 bits; fixes trap 0x9b4c7d6c at PC=0x34698)
+    if ((insn & 0xFFE0FC00u) == 0x9B407C00u) {
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const int64_t vn = static_cast<int64_t>((rn < 31) ? state_.x[rn] : 0ULL);
+        const int64_t vm = static_cast<int64_t>((rm < 31) ? state_.x[rm] : 0ULL);
+        uint64_t hi = 0;
+#if defined(__SIZEOF_INT128__)
+        const __int128 prod = static_cast<__int128>(vn) * static_cast<__int128>(vm);
+        hi = static_cast<uint64_t>(static_cast<unsigned __int128>(prod) >> 64);
+#else
+        const uint64_t ua = static_cast<uint64_t>(vn);
+        const uint64_t ub = static_cast<uint64_t>(vm);
+        const uint64_t aLo = ua & 0xFFFFFFFFULL, aHi = ua >> 32;
+        const uint64_t bLo = ub & 0xFFFFFFFFULL, bHi = ub >> 32;
+        const uint64_t p0 = aLo * bLo;
+        const uint64_t p1 = aLo * bHi;
+        const uint64_t p2 = aHi * bLo;
+        const uint64_t p3 = aHi * bHi;
+        const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+        uint64_t uhi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+        if (vn < 0) uhi -= ub;
+        if (vm < 0) uhi -= ua;
+        hi = uhi;
+#endif
+        if (rd < 31) state_.x[rd] = hi;
+        tr << "SMULH X" << rd << ", X" << rn << ", X" << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // UMULH (unsigned 64x64 -> high 64 bits)
+    if ((insn & 0xFFE0FC00u) == 0x9BC07C00u) {
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const uint64_t vn = (rn < 31) ? state_.x[rn] : 0ULL;
+        const uint64_t vm = (rm < 31) ? state_.x[rm] : 0ULL;
+        uint64_t hi = 0;
+#if defined(__SIZEOF_INT128__)
+        const unsigned __int128 prod = static_cast<unsigned __int128>(vn) * static_cast<unsigned __int128>(vm);
+        hi = static_cast<uint64_t>(prod >> 64);
+#else
+        const uint64_t aLo = vn & 0xFFFFFFFFULL, aHi = vn >> 32;
+        const uint64_t bLo = vm & 0xFFFFFFFFULL, bHi = vm >> 32;
+        const uint64_t p0 = aLo * bLo;
+        const uint64_t p1 = aLo * bHi;
+        const uint64_t p2 = aHi * bLo;
+        const uint64_t p3 = aHi * bHi;
+        const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+        hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+#endif
+        if (rd < 31) state_.x[rd] = hi;
+        tr << "UMULH X" << rd << ", X" << rn << ", X" << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // CLS (count leading sign bits, 32/64-bit)
+    if ((insn & 0x7FFFFC00u) == 0x5AC01400u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        uint64_t res = 0;
+        if (sf) {
+            const uint64_t v = (rn < 31) ? state_.x[rn] : 0ULL;
+            const uint64_t shifted = (v & (1ULL << 63)) ? (~v) : v;
+            res = (shifted == 0) ? 63ULL : (static_cast<uint64_t>(__builtin_clzll(shifted)) - 1ULL);
+        } else {
+            const uint32_t v = static_cast<uint32_t>((rn < 31) ? state_.x[rn] : 0ULL);
+            const uint32_t shifted = (v & 0x80000000u) ? (~v) : v;
+            res = (shifted == 0) ? 31ULL : (static_cast<uint64_t>(__builtin_clz(shifted)) - 1ULL);
+        }
+        if (rd < 31) state_.x[rd] = res;
+        tr << "CLS" << (sf ? " X" : " W") << rd << ", " << (sf ? "X" : "W") << rn;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // ADC / ADCS / SBC / SBCS (32/64-bit add/sub with carry)
+    if ((insn & 0x1FE0FC00u) == 0x1A000000u) {
+        const bool sf = (insn & 0x80000000u) != 0;
+        const bool isSub = (insn & 0x40000000u) != 0;
+        const bool setFlags = (insn & 0x20000000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const uint64_t mask = sf ? ~0ULL : 0xFFFFFFFFULL;
+        const uint64_t signMask = sf ? (1ULL << 63) : (1ULL << 31);
+        const uint64_t lhs = ((rn < 31) ? state_.x[rn] : 0ULL) & mask;
+        const uint64_t rawRhs = ((rm < 31) ? state_.x[rm] : 0ULL) & mask;
+        const uint64_t rhs = (isSub ? ~rawRhs : rawRhs) & mask;
+        const uint64_t carryIn = ((state_.pstate >> 29) & 1ULL);
+        const uint64_t s1 = (lhs + rhs) & mask;
+        const bool c1 = s1 < lhs;
+        const uint64_t res = (s1 + carryIn) & mask;
+        const bool c2 = res < s1;
+        if (rd < 31) state_.x[rd] = res;
+        if (setFlags) {
+            const uint64_t nBit = (res & signMask) ? 1ULL : 0ULL;
+            const uint64_t zBit = (res == 0) ? 1ULL : 0ULL;
+            const uint64_t cBit = (c1 || c2) ? 1ULL : 0ULL;
+            const uint64_t vBit = ((~(lhs ^ rhs) & (lhs ^ res)) & signMask) ? 1ULL : 0ULL;
+            state_.pstate = (state_.pstate & ~0xF0000000ULL) | (nBit << 31) | (zBit << 30) | (cBit << 29) | (vBit << 28);
+        }
+        tr << (isSub ? (setFlags ? "SBCS" : "SBC") : (setFlags ? "ADCS" : "ADC"))
+           << (sf ? " X" : " W") << rd << ", X" << rn << ", X" << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // PRFM (prefetch memory hint — architectural no-op)
+    if ((insn & 0xFFC00000u) == 0xF9800000u ||
+        (insn & 0xFFE00C00u) == 0xF8A00800u ||
+        (insn & 0xFF000000u) == 0xD8000000u) {
+        tr << "PRFM (hint no-op)";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LSE Atomics: SWP / SWPB / SWPH / SWP* (single-threaded guest arena)
+    if ((insn & 0x3F20FC00u) == 0x38208000u) {
+        const uint32_t size = (insn >> 30) & 0x3u;
+        const size_t width = size_t{1} << size;
+        const uint32_t rs = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            outError = "SWP memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        uint64_t oldVal = 0;
+        std::memcpy(&oldVal, memoryBase_ + addr, width);
+        const uint64_t newVal = (rs < 31) ? state_.x[rs] : 0ULL;
+        std::memcpy(memoryBase_ + addr, &newVal, width);
+        if (rt < 31) state_.x[rt] = oldVal;
+        tr << "SWP(sz=" << width << ")";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LSE Atomics: LDADD / LDCLR / LDEOR / LDSET / LDSMAX / LDSMIN / LDUMAX / LDUMIN
+    if ((insn & 0x3F208C00u) == 0x38200000u) {
+        const uint32_t size = (insn >> 30) & 0x3u;
+        const size_t width = size_t{1} << size;
+        const uint32_t rs = (insn >> 16) & 0x1Fu;
+        const uint32_t opc = (insn >> 12) & 0x7u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            outError = "LSE atomic memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        const uint64_t mask = (width == 8u) ? ~0ULL : ((1ULL << (width * 8u)) - 1ULL);
+        uint64_t oldVal = 0;
+        std::memcpy(&oldVal, memoryBase_ + addr, width);
+        const uint64_t arg = ((rs < 31) ? state_.x[rs] : 0ULL) & mask;
+        const auto signExt = [width](uint64_t v) -> int64_t {
+            const int sh = 64 - static_cast<int>(width * 8u);
+            return static_cast<int64_t>(v << sh) >> sh;
+        };
+        uint64_t newVal = oldVal;
+        switch (opc) {
+            case 0u: newVal = oldVal + arg; break; // LDADD
+            case 1u: newVal = oldVal & ~arg; break; // LDCLR
+            case 2u: newVal = oldVal ^ arg; break; // LDEOR
+            case 3u: newVal = oldVal | arg; break; // LDSET
+            case 4u: newVal = (signExt(oldVal) > signExt(arg)) ? oldVal : arg; break; // LDSMAX
+            case 5u: newVal = (signExt(oldVal) < signExt(arg)) ? oldVal : arg; break; // LDSMIN
+            case 6u: newVal = (oldVal > arg) ? oldVal : arg; break; // LDUMAX
+            case 7u: newVal = (oldVal < arg) ? oldVal : arg; break; // LDUMIN
+            default: break;
+        }
+        newVal &= mask;
+        std::memcpy(memoryBase_ + addr, &newVal, width);
+        if (rt < 31) state_.x[rt] = oldVal;
+        tr << "LDATOMIC(op=" << opc << ", sz=" << width << ")";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
+    // LSE Atomics: CAS / CASB / CASH / CAS* (single-threaded compare-and-swap)
+    if ((insn & 0x3FA07C00u) == 0x08A07C00u) {
+        const uint32_t size = (insn >> 30) & 0x3u;
+        const size_t width = size_t{1} << size;
+        const uint32_t rs = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            outError = "CAS memory access out of mapped guest arena bounds.";
+            state_.halted = true;
+            return EngineStatus::MemoryAllocationFailed;
+        }
+        const uint64_t mask = (width == 8u) ? ~0ULL : ((1ULL << (width * 8u)) - 1ULL);
+        uint64_t oldVal = 0;
+        std::memcpy(&oldVal, memoryBase_ + addr, width);
+        const uint64_t cmpVal = ((rs < 31) ? state_.x[rs] : 0ULL) & mask;
+        const uint64_t newVal = ((rt < 31) ? state_.x[rt] : 0ULL) & mask;
+        if (oldVal == cmpVal) {
+            std::memcpy(memoryBase_ + addr, &newVal, width);
+        }
+        if (rs < 31) state_.x[rs] = oldVal;
+        tr << "CAS(sz=" << width << ")";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
     // LDPSW (signed 32-bit word pair load -> 64-bit)
     if ((insn & 0xFE400000u) == 0x68400000u) {
         const uint32_t mode = (insn >> 23) & 0x3u;
