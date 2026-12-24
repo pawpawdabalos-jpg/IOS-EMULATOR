@@ -1641,6 +1641,255 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSBundle"));
         return true;
     }
+    auto makeCfFileUrl = [&](const std::string& path, bool isFileUrl = true) -> uint64_t {
+        const uint64_t u = ctx.runtime.createObjectInstance("NSURL", 0);
+        ctx.runtime.setObjStrProp(u, "path", path);
+        ctx.runtime.setObjProp(u, "isFileURL", isFileUrl ? 1ULL : 0ULL);
+        return u;
+    };
+    auto readCfUrlPath = [&](uint64_t handle, std::string& outPath, uint64_t& outIsFile) -> bool {
+        outIsFile = 1ULL;
+        if (handle == 0) return false;
+        if (ctx.runtime.getObjStrProp(handle, "path", outPath)) {
+            ctx.runtime.getObjProp(handle, "isFileURL", outIsFile);
+            return true;
+        }
+        return readObjcStrOrCFStr(ctx, handle, outPath);
+    };
+    if (symName == "_CFBundleCopyResourcesDirectoryURL" || symName == "_CFBundleCopyBundleURL") {
+        const std::string& p = ctx.runtime.appBundlePath();
+        logHle(ctx, "HLE " + symName + "() -> \"" + p + "\"");
+        ctx.cpu.resumeFromShim(p.empty() ? 0ULL : makeCfFileUrl(p, true));
+        return true;
+    }
+    if (symName == "_CFBundleCopyExecutableURL") {
+        const std::string& p = ctx.runtime.appExecutablePath();
+        logHle(ctx, "HLE _CFBundleCopyExecutableURL() -> \"" + p + "\"");
+        ctx.cpu.resumeFromShim(p.empty() ? 0ULL : makeCfFileUrl(p, true));
+        return true;
+    }
+    if (symName == "_CFBundleCopyBuiltInPlugInsURL" ||
+        symName == "_CFBundleCopyPrivateFrameworksURL" ||
+        symName == "_CFBundleCopySharedFrameworksURL") {
+        const std::string& root = ctx.runtime.appBundlePath();
+        const std::string sub = (symName == "_CFBundleCopyBuiltInPlugInsURL") ? "/PlugIns" : "/Frameworks";
+        ctx.cpu.resumeFromShim(root.empty() ? 0ULL : makeCfFileUrl(root + sub, true));
+        return true;
+    }
+    if (symName == "_CFBundleCopyResourceURL") {
+        std::string name, ext, sub;
+        readObjcStrOrCFStr(ctx, st.x[1], name);
+        readObjcStrOrCFStr(ctx, st.x[2], ext);
+        readObjcStrOrCFStr(ctx, st.x[3], sub);
+        std::string full = ctx.runtime.appBundlePath();
+        if (!sub.empty()) full += "/" + sub;
+        if (!name.empty()) full += "/" + name;
+        if (!ext.empty()) full += "." + ext;
+        const bool exists = isSafeBundlePath(ctx, full) && (::access(full.c_str(), F_OK) == 0);
+        logHle(ctx, "HLE _CFBundleCopyResourceURL(\"" + name + "." + ext + "\") -> " +
+            (exists ? "FOUND" : "NULL"));
+        ctx.cpu.resumeFromShim(exists ? makeCfFileUrl(full, true) : 0ULL);
+        return true;
+    }
+    if (symName == "_CFBundleCopyResourceURLsOfType") {
+        std::string ext, sub;
+        readObjcStrOrCFStr(ctx, st.x[1], ext);
+        readObjcStrOrCFStr(ctx, st.x[2], sub);
+        const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+        std::string dirPath = ctx.runtime.appBundlePath();
+        if (!sub.empty()) dirPath += "/" + sub;
+        if (isSafeBundlePath(ctx, dirPath)) {
+            DIR* dir = ::opendir(dirPath.c_str());
+            if (dir != nullptr) {
+                const std::string suffix = ext.empty() ? "" : ("." + ext);
+                while (struct dirent* ent = ::readdir(dir)) {
+                    const std::string n = ent->d_name;
+                    if (n == "." || n == "..") continue;
+                    if (suffix.empty() ||
+                        (n.size() >= suffix.size() && n.compare(n.size() - suffix.size(), suffix.size(), suffix) == 0)) {
+                        ctx.runtime.arrayAppend(arr, makeCfFileUrl(dirPath + "/" + n, true));
+                    }
+                }
+                ::closedir(dir);
+            }
+        }
+        ctx.cpu.resumeFromShim(arr);
+        return true;
+    }
+    if (symName == "_CFBundleGetIdentifier") {
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ctx.runtime.appBundleDirName()));
+        return true;
+    }
+    if (symName == "_CFBundleGetInfoDictionary") {
+        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSDictionary_InfoPlist"));
+        return true;
+    }
+    if (symName == "_CFBundleGetValueForInfoDictionaryKey" ||
+        symName == "_CFBundleGetFunctionPointerForName") {
+        ctx.cpu.resumeFromShim(0ULL);
+        return true;
+    }
+    if (symName == "_CFURLGetFileSystemRepresentation") {
+        std::string p;
+        uint64_t isFile = 1;
+        const bool has = readCfUrlPath(st.x[0], p, isFile);
+        const uint64_t dst = st.x[2];
+        const int64_t maxLen = static_cast<int64_t>(st.x[3]);
+        const size_t need = p.size() + 1u;
+        const bool ok = has && isFile != 0 && maxLen > 0 &&
+            static_cast<uint64_t>(maxLen) >= need && inGuestRange(dst, need, memSize);
+        if (ok) {
+            std::memcpy(mem + dst, p.c_str(), need);
+        }
+        logHle(ctx, "HLE _CFURLGetFileSystemRepresentation(\"" + p + "\") -> " + (ok ? "TRUE" : "FALSE"));
+        ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CFURLCopyFileSystemPath" || symName == "_CFURLCopyPath") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(p));
+        return true;
+    }
+    if (symName == "_CFURLCopyAbsoluteURL") {
+        ctx.cpu.resumeFromShim(st.x[0]);
+        return true;
+    }
+    if (symName == "_CFURLGetString") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        const std::string out = (isFile != 0 && p.find("://") == std::string::npos) ? ("file://" + p) : p;
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(out));
+        return true;
+    }
+    if (symName == "_CFURLCreateWithFileSystemPath") {
+        std::string p;
+        readObjcStrOrCFStr(ctx, st.x[1], p);
+        ctx.cpu.resumeFromShim(makeCfFileUrl(p, true));
+        return true;
+    }
+    if (symName == "_CFURLCreateFromFileSystemRepresentation") {
+        const uint64_t buf = st.x[1];
+        const int64_t len = static_cast<int64_t>(st.x[2]);
+        std::string p;
+        if (len > 0 && len <= 4096 && inGuestRange(buf, static_cast<uint64_t>(len), memSize)) {
+            p.assign(reinterpret_cast<const char*>(mem + buf), static_cast<size_t>(len));
+        } else {
+            p = readGuestCStr(mem, memSize, buf, 1024);
+        }
+        ctx.cpu.resumeFromShim(makeCfFileUrl(p, true));
+        return true;
+    }
+    if (symName == "_CFURLCreateWithString") {
+        std::string s;
+        readObjcStrOrCFStr(ctx, st.x[1], s);
+        const bool isFile = (s.find("://") == std::string::npos || s.rfind("file://", 0) == 0);
+        if (s.rfind("file://", 0) == 0) s = s.substr(7);
+        ctx.cpu.resumeFromShim(makeCfFileUrl(s, isFile));
+        return true;
+    }
+    if (symName == "_CFURLCreateCopyAppendingPathComponent") {
+        std::string p, comp;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[1], p, isFile);
+        readObjcStrOrCFStr(ctx, st.x[2], comp);
+        if (!p.empty() && p.back() != '/' && !comp.empty() && comp.front() != '/') {
+            p.push_back('/');
+        } else if (!p.empty() && p.back() == '/' && !comp.empty() && comp.front() == '/') {
+            comp.erase(0, 1);
+        }
+        p += comp;
+        ctx.cpu.resumeFromShim(makeCfFileUrl(p, isFile != 0));
+        return true;
+    }
+    if (symName == "_CFURLCreateCopyAppendingPathExtension") {
+        std::string p, ext;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[1], p, isFile);
+        readObjcStrOrCFStr(ctx, st.x[2], ext);
+        if (!ext.empty()) p += "." + ext;
+        ctx.cpu.resumeFromShim(makeCfFileUrl(p, isFile != 0));
+        return true;
+    }
+    if (symName == "_CFURLCreateCopyDeletingLastPathComponent") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[1], p, isFile);
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        const size_t sl = p.find_last_of('/');
+        const std::string parent = (sl == std::string::npos) ? "" : (sl == 0 ? "/" : p.substr(0, sl));
+        ctx.cpu.resumeFromShim(makeCfFileUrl(parent, isFile != 0));
+        return true;
+    }
+    if (symName == "_CFURLCopyLastPathComponent") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        const size_t sl = p.find_last_of('/');
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sl != std::string::npos ? p.substr(sl + 1) : p));
+        return true;
+    }
+    if (symName == "_CFURLCopyPathExtension") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        while (p.size() > 1 && p.back() == '/') p.pop_back();
+        const size_t sl = p.find_last_of('/');
+        const size_t dot = p.find_last_of('.');
+        const std::string ext = (dot != std::string::npos && (sl == std::string::npos || dot > sl))
+            ? p.substr(dot + 1) : "";
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(ext));
+        return true;
+    }
+    if (symName == "_CFURLCopyScheme") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        const size_t pos = p.find("://");
+        const std::string sch = (pos != std::string::npos) ? p.substr(0, pos) : (isFile ? "file" : "");
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(sch));
+        return true;
+    }
+    if (symName == "_CFURLCopyHostName") {
+        std::string p, host;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        const size_t pos = p.find("://");
+        if (pos != std::string::npos) {
+            const size_t start = pos + 3u;
+            const size_t end = p.find_first_of("/:?#", start);
+            host = p.substr(start, end == std::string::npos ? std::string::npos : (end - start));
+        }
+        ctx.cpu.resumeFromShim(host.empty() ? 0ULL : ctx.runtime.createStringObject(host));
+        return true;
+    }
+    if (symName == "_CFURLHasDirectoryPath") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        bool isDir = (!p.empty() && p.back() == '/');
+        if (!isDir && isFile != 0 && isSafeBundlePath(ctx, p)) {
+            struct stat sb{};
+            isDir = (::stat(p.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode));
+        }
+        ctx.cpu.resumeFromShim(isDir ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CFURLResourceIsReachable") {
+        std::string p;
+        uint64_t isFile = 1;
+        readCfUrlPath(st.x[0], p, isFile);
+        bool ok = false;
+        if (isFile != 0 && isSafeBundlePath(ctx, p)) {
+            struct stat sb{};
+            ok = (::stat(p.c_str(), &sb) == 0);
+        }
+        ctx.cpu.resumeFromShim(ok ? 1ULL : 0ULL);
+        return true;
+    }
     if (symName == "_CFStringCreateWithCString" || symName == "_CFStringCreateCopy") {
         if (symName == "_CFStringCreateCopy") {
             ctx.cpu.resumeFromShim(st.x[1]);
@@ -1648,6 +1897,50 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             const std::string s = readGuestCStr(mem, memSize, st.x[1], 1024);
             ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s));
         }
+        return true;
+    }
+    if (symName == "_CFStringCreateWithBytes") {
+        const uint64_t buf = st.x[1];
+        const int64_t numBytes = static_cast<int64_t>(st.x[2]);
+        std::string s;
+        if (numBytes > 0 && numBytes <= 65536 && inGuestRange(buf, static_cast<uint64_t>(numBytes), memSize)) {
+            s.assign(reinterpret_cast<const char*>(mem + buf), static_cast<size_t>(numBytes));
+        }
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s));
+        return true;
+    }
+    if (symName == "_CFStringCreateWithFormat" || symName == "_CFStringCreateWithFormatAndArguments") {
+        std::string fmt;
+        readObjcStrOrCFStr(ctx, st.x[2], fmt);
+        ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(formatObjcStringWithStackArgs(ctx, fmt)));
+        return true;
+    }
+    if (symName == "_CFStringHasPrefix" || symName == "_CFStringHasSuffix") {
+        std::string a, b;
+        const bool ha = readObjcStrOrCFStr(ctx, st.x[0], a);
+        const bool hb = readObjcStrOrCFStr(ctx, st.x[1], b);
+        bool match = false;
+        if (ha && hb) {
+            match = (symName == "_CFStringHasPrefix")
+                ? (a.rfind(b, 0) == 0)
+                : (a.size() >= b.size() && a.compare(a.size() - b.size(), b.size(), b) == 0);
+        }
+        ctx.cpu.resumeFromShim(match ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_CFStringCompare") {
+        std::string a, b;
+        readObjcStrOrCFStr(ctx, st.x[0], a);
+        readObjcStrOrCFStr(ctx, st.x[1], b);
+        const int cmp = a.compare(b);
+        const int64_t res = (cmp < 0) ? -1 : (cmp > 0 ? 1 : 0);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(res));
+        return true;
+    }
+    if (symName == "_CFStringGetMaximumSizeForEncoding") {
+        const uint64_t len = st.x[0];
+        const uint64_t safeLen = (len > 0x0FFFFFFFULL) ? 0x0FFFFFFFULL : len;
+        ctx.cpu.resumeFromShim(safeLen * 4ULL + 1ULL);
         return true;
     }
 
