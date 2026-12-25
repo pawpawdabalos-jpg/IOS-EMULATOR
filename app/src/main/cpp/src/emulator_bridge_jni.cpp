@@ -985,7 +985,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 std::ostringstream itl;
                 itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                     << mapRep.initFuncOffsets[initIdx] << std::dec
-                    << " timed out at PC=0x" << std::hex << gCpu.state().pc << std::dec << "\n";
+                    << " timed out at PC=0x" << std::hex << gCpu.state().pc
+                    << " LR=0x" << gCpu.state().x[30]
+                    << " X0=0x" << gCpu.state().x[0] << std::dec << "\n";
                 out += itl.str();
             }
             initIdx++;
@@ -1088,6 +1090,34 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     const uint32_t nextStride = static_cast<uint32_t>((tgt >> 51) & 0xFFFu);
                     if (ordinal < img.chainedImports.size()) {
                         const auto& sym = img.chainedImports[ordinal];
+                        if (stepErr.find("deref chained bind") != std::string::npos) {
+                            if (inInitPhase) {
+                                initTrapCount++;
+                                if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                                    std::string symInfo = sym.name.empty() ? "" : (" sym=" + sym.name);
+                                    std::ostringstream itl;
+                                    itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
+                                        << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
+                                        << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")\n";
+                                    out += itl.str();
+                                }
+                                initIdx++;
+                                beginNextInitOrMain();
+                                continue;
+                            }
+                            out += "TRAP: " + stepErr + "\n";
+                            out += formatTrapDiagnostics();
+                            std::ostringstream bd;
+                            bd << "CHAINED BIND DECODE:\n"
+                               << "  Pointer : 0x" << std::hex << tgt << std::dec
+                               << " (bind=1, next=" << nextStride
+                               << ", ordinal=" << ordinal << " / 0x" << std::hex << ordinal << std::dec << ")\n"
+                               << "  Symbol  : " << (sym.name.empty() ? "<unnamed>" : sym.name) << "\n"
+                               << "  Dylib   : " << resolveDylibLabel(img, sym.libOrdinal)
+                               << " (lib#" << sym.libOrdinal << ", weak=" << (sym.weakImport ? "YES" : "NO") << ")\n";
+                            out += bd.str();
+                            break;
+                        }
                         if (gCpu.lastTrapIsDataBind()) {
                             if (sym.name == "___stack_chk_guard") {
                                 constexpr uint64_t kStackCanary = 0x00004C4F4B4F3200ULL;

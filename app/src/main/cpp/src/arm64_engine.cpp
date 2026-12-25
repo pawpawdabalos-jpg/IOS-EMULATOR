@@ -81,6 +81,20 @@ uint32_t expandVfpImm32(uint32_t imm8) {
     const uint32_t frac = (imm8 & 0xFu) << 19;
     return sign | (exp << 23) | frac;
 }
+
+inline bool isChainedBindTag(uint64_t ptr) {
+    // DYLD_CHAINED_PTR_64_OFFSET bind tag: bit 63 = 1, reserved bits 32..50 = 0
+    return (ptr & (1ULL << 63)) != 0 && ((ptr >> 32) & 0x7FFFFULL) == 0;
+}
+
+std::string formatMemAddrDetail(uint64_t addr, uint32_t rn, uint64_t base, int64_t off) {
+    std::ostringstream eo;
+    eo << "addr=0x" << std::hex << addr
+       << " base(" << (rn == 31 ? "SP" : ("X" + std::to_string(rn))) << ")=0x" << base
+       << " off=" << (off < 0 ? "-0x" : "0x")
+       << (off < 0 ? (0ULL - static_cast<uint64_t>(off)) : static_cast<uint64_t>(off));
+    return eo.str();
+}
 } // namespace
 
 Arm64Engine::~Arm64Engine() {
@@ -208,6 +222,21 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
 
     std::ostringstream tr;
     tr << "PC=0x" << std::hex << curPc << " [0x" << std::setw(8) << std::setfill('0') << insn << std::dec << "] ";
+
+    auto failMem = [&](const char* op, uint64_t addr, uint32_t rn, uint64_t base, int64_t off, uint32_t rt) -> EngineStatus {
+        const std::string detail = formatMemAddrDetail(addr, rn, base, off);
+        if (isChainedBindTag(base)) {
+            lastTrapTarget_ = base;
+            lastTrapIsDataBind_ = false;
+            lastTrapDestReg_ = rt;
+            outError = std::string(op) + " deref chained bind " + detail;
+            state_.halted = true;
+            return EngineStatus::MissingRuntimeApi;
+        }
+        outError = std::string(op) + " OOB " + detail;
+        state_.halted = true;
+        return EngineStatus::MemoryAllocationFailed;
+    };
 
     // NOP
     if (insn == 0xD503201Fu) {
@@ -695,10 +724,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
         const size_t width = is64 ? 8u : 4u;
-        if (addr + width > memorySize_) {
-            outError = std::string(isLoad ? "LDUR" : "STUR") + " memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            return failMem(isLoad ? "LDUR" : "STUR", addr, rn, base, imm9, rt);
         }
         if (isLoad) {
             uint64_t val = 0;
@@ -731,10 +758,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t rt = insn & 0x1Fu;
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = (mode == 1u) ? base : static_cast<uint64_t>(static_cast<int64_t>(base) + off);
-            if (addr + width * 2u > memorySize_) {
-                outError = std::string(isLoad ? "LDP(FP)" : "STP(FP)") + " memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width * 2u) {
+                return failMem(isLoad ? "LDP(FP)" : "STP(FP)", addr, rn, base, (mode == 1u) ? 0 : off, rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -774,10 +799,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t rt = insn & 0x1Fu;
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = base + off;
-            if (addr + width > memorySize_) {
-                outError = std::string(isLoad ? "LDR(FP)" : "STR(FP)") + " memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(isLoad ? "LDR(FP)" : "STR(FP)", addr, rn, base, static_cast<int64_t>(off), rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -803,14 +826,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = base + off;
-        if (addr + 1u > memorySize_) {
-            std::ostringstream eo;
-            eo << (isLoad ? "LDRB" : "STRB") << " OOB addr=0x" << std::hex << addr
-               << " base(" << (rn == 31 ? "SP" : ("X" + std::to_string(rn))) << ")=0x" << base
-               << " off=0x" << off;
-            outError = eo.str();
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < 1u) {
+            return failMem(isLoad ? "LDRB" : "STRB", addr, rn, base, static_cast<int64_t>(off), rt);
         }
         if (isLoad) {
             if (rt < 31) state_.x[rt] = memoryBase_[addr];
@@ -832,10 +849,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = base + off;
-        if (addr + 4u > memorySize_) {
-            outError = "LDRSW memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < 4u) {
+            return failMem("LDRSW", addr, rn, base, static_cast<int64_t>(off), rt);
         }
         int32_t sval = 0;
         std::memcpy(&sval, memoryBase_ + addr, 4);
@@ -906,11 +921,9 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const char rp = isQ ? 'Q' : (size == 3u ? 'D' : (size == 2u ? 'S' : (size == 1u ? 'H' : 'B')));
             tr << (isLoad ? "LDUR " : "STUR ") << rp << rt << ", ["
                << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << imm9 << "]";
-            if (addr + width > memorySize_) {
+            if (addr > memorySize_ || memorySize_ - addr < width) {
                 outTrace = tr.str();
-                outError = std::string(isLoad ? "LDUR(FP)" : "STUR(FP)") + " memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+                return failMem(isLoad ? "LDUR(FP)" : "STUR(FP)", addr, rn, base, imm9, rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -935,11 +948,9 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t addr = base + off;
         tr << (isLoad ? "LDRH W" : "STRH W") << rt << ", ["
            << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
-        if (addr + 2u > memorySize_) {
+        if (addr > memorySize_ || memorySize_ - addr < 2u) {
             outTrace = tr.str();
-            outError = std::string(isLoad ? "LDRH" : "STRH") + " memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem(isLoad ? "LDRH" : "STRH", addr, rn, base, static_cast<int64_t>(off), rt);
         }
         if (isLoad) {
             uint16_t hval = 0;
@@ -970,11 +981,9 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         tr << (isLoad ? "LDR" : "STR") << (is64 ? " X" : " W") << rt << ", ["
            << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << imm9 << "]"
            << (isPre ? "!" : " (post)");
-        if (addr + width > memorySize_) {
+        if (addr > memorySize_ || memorySize_ - addr < width) {
             outTrace = tr.str();
-            outError = std::string(isLoad ? "LDR(idx)" : "STR(idx)") + " memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem(isLoad ? "LDR(idx)" : "STR(idx)", addr, rn, base, isPre ? imm9 : 0, rt);
         }
         if (isLoad) {
             uint64_t val = 0;
@@ -1011,11 +1020,9 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             tr << (isLoad ? "LDP " : "STP ") << rp << rt << ", " << rp << rt2 << ", ["
                << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << off << "]"
                << (mode == 3 ? "!" : (mode == 1 ? " (post)" : ""));
-            if (addr + width * 2u > memorySize_) {
+            if (addr > memorySize_ || memorySize_ - addr < width * 2u) {
                 outTrace = tr.str();
-                outError = std::string(isLoad ? "LDP" : "STP") + " memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+                return failMem(isLoad ? "LDP" : "STP", addr, rn, base, (mode == 1) ? 0 : off, rt);
             }
             if (isLoad) {
                 uint64_t v1 = 0, v2 = 0;
@@ -1061,15 +1068,13 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint64_t off = idx << shift;
             const uint64_t addr = base + off;
             const size_t width = is64 ? 8u : 4u;
-            if (addr + width > memorySize_) {
+            if (addr > memorySize_ || memorySize_ - addr < width) {
                 tr << (isLoad ? "LDR" : "STR") << (is64 ? " X" : " W") << rt << ", ["
                    << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", X" << rm;
                 if (shift != 0u) tr << " LSL #" << shift;
                 tr << "] -> OOB 0x" << std::hex << addr;
                 outTrace = tr.str();
-                outError = std::string(isLoad ? "LDR(reg)" : "STR(reg)") + " memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+                return failMem(isLoad ? "LDR(reg)" : "STR(reg)", addr, rn, base, static_cast<int64_t>(off), rt);
             }
             if (isLoad) {
                 uint64_t val = 0;
@@ -1113,12 +1118,10 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             state_.halted = true;
             return EngineStatus::MissingRuntimeApi;
         }
-        if (addr + width > memorySize_) {
+        if (addr > memorySize_ || memorySize_ - addr < width) {
             tr << " -> OOB 0x" << std::hex << addr;
             outTrace = tr.str();
-            outError = std::string(isLoad ? "LDR" : "STR") + " memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem(isLoad ? "LDR" : "STR", addr, rn, base, static_cast<int64_t>(off), rt);
         }
         if (isLoad) {
             uint64_t val = 0;
@@ -1310,10 +1313,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = base + off;
         const size_t width = isHalf ? 2u : 1u;
-        if (addr + width > memorySize_) {
-            outError = std::string(isHalf ? "LDRSH" : "LDRSB") + " memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            return failMem(isHalf ? "LDRSH" : "LDRSB", addr, rn, base, static_cast<int64_t>(off), rt);
         }
         int64_t sval = 0;
         if (isHalf) {
@@ -2045,9 +2046,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
         if (addr > memorySize_ || memorySize_ - addr < width) {
-            outError = "SWP memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem("SWP", addr, rn, addr, 0, rt);
         }
         uint64_t oldVal = 0;
         std::memcpy(&oldVal, memoryBase_ + addr, width);
@@ -2071,9 +2070,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
         if (addr > memorySize_ || memorySize_ - addr < width) {
-            outError = "LSE atomic memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem("LSE", addr, rn, addr, 0, rt);
         }
         const uint64_t mask = (width == 8u) ? ~0ULL : ((1ULL << (width * 8u)) - 1ULL);
         uint64_t oldVal = 0;
@@ -2114,9 +2111,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
         if (addr > memorySize_ || memorySize_ - addr < width) {
-            outError = "CAS memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+            return failMem("CAS", addr, rn, addr, 0, rt);
         }
         const uint64_t mask = (width == 8u) ? ~0ULL : ((1ULL << (width * 8u)) - 1ULL);
         uint64_t oldVal = 0;
@@ -2146,10 +2141,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t rt = insn & 0x1Fu;
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = (mode == 1u) ? base : static_cast<uint64_t>(static_cast<int64_t>(base) + off);
-            if (addr + 8u > memorySize_) {
-                outError = "LDPSW memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < 8u) {
+                return failMem("LDPSW", addr, rn, base, (mode == 1u) ? 0 : off, rt);
             }
             int32_t v1 = 0, v2 = 0;
             std::memcpy(&v1, memoryBase_ + addr, 4);
@@ -2179,10 +2172,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
         const size_t width = isHalf ? 2u : 1u;
-        if (addr + width > memorySize_) {
-            outError = "LDUR/STUR(B/H) memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            return failMem(isLoad ? (isHalf ? "LDURH" : "LDURB") : (isHalf ? "STURH" : "STURB"), addr, rn, base, imm9, rt);
         }
         if (isLoad) {
             uint64_t v = 0;
@@ -2229,10 +2220,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t shift = scale ? size : 0u;
             const uint64_t addr = base + (idx << shift);
             const size_t width = size_t{1} << size;
-            if (addr + width > memorySize_) {
-                outError = "GPR register-offset memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(opc == 0u ? "STR(reg)" : (opc == 1u ? "LDR(reg)" : "LDRS(reg)"), addr, rn, base, static_cast<int64_t>(idx << shift), rt);
             }
             if (opc == 0u) {
                 const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
@@ -2275,10 +2264,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = isPre ? static_cast<uint64_t>(static_cast<int64_t>(base) + imm9) : base;
             const size_t width = size_t{1} << size;
-            if (addr + width > memorySize_) {
-                outError = "GPR indexed memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(opc == 0u ? "STR(idx)" : "LDR(idx)", addr, rn, base, isPre ? imm9 : 0, rt);
             }
             if (opc == 0u) {
                 const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
@@ -2326,10 +2313,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (option == 2u) idx &= 0xFFFFFFFFULL;
             else if (option == 6u) idx = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(idx & 0xFFFFFFFFULL)));
             const uint64_t addr = base + (idx << shift);
-            if (addr + width > memorySize_) {
-                outError = "SIMD/FP register-offset memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(isLoad ? "LDR(FP reg)" : "STR(FP reg)", addr, rn, base, static_cast<int64_t>(idx << shift), rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -2360,10 +2345,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t rt = insn & 0x1Fu;
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = isPre ? static_cast<uint64_t>(static_cast<int64_t>(base) + imm9) : base;
-            if (addr + width > memorySize_) {
-                outError = "SIMD/FP indexed memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(isLoad ? "LDR(FP idx)" : "STR(FP idx)", addr, rn, base, isPre ? imm9 : 0, rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -2394,10 +2377,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
         const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
-        if (addr + width * 2u > memorySize_) {
-            outError = "LDNP/STNP memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width * 2u) {
+            return failMem(isLoad ? "LDNP" : "STNP", addr, rn, base, off, rt);
         }
         if (isLoad) {
             uint64_t v1 = 0, v2 = 0;
@@ -2432,10 +2413,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint32_t rt = insn & 0x1Fu;
             const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
             const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
-            if (addr + width * 2u > memorySize_) {
-                outError = "LDNP/STNP(FP) memory access out of mapped guest arena bounds.";
-                state_.halted = true;
-                return EngineStatus::MemoryAllocationFailed;
+            if (addr > memorySize_ || memorySize_ - addr < width * 2u) {
+                return failMem(isLoad ? "LDNP(FP)" : "STNP(FP)", addr, rn, base, off, rt);
             }
             if (isLoad) {
                 state_.v[rt] = {};
@@ -2462,10 +2441,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rn = (insn >> 5) & 0x1Fu;
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
-        if (addr + width > memorySize_) {
-            outError = "LDAR/STLR memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            return failMem(isLoad ? "LDAR" : "STLR", addr, rn, addr, 0, rt);
         }
         if (isLoad) {
             uint64_t val = 0;
@@ -2491,10 +2468,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t rn = (insn >> 5) & 0x1Fu;
         const uint32_t rt = insn & 0x1Fu;
         const uint64_t addr = (rn == 31) ? state_.sp : state_.x[rn];
-        if (addr + width > memorySize_) {
-            outError = "LDXR/STXR memory access out of mapped guest arena bounds.";
-            state_.halted = true;
-            return EngineStatus::MemoryAllocationFailed;
+        if (addr > memorySize_ || memorySize_ - addr < width) {
+            return failMem(isLoad ? "LDAXR" : "STLXR", addr, rn, addr, 0, rt);
         }
         if (isLoad) {
             uint64_t val = 0;

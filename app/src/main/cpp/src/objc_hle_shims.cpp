@@ -586,6 +586,14 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
         ctx.cpu.completeDataBindLoad(destReg, 0ULL);
         return true;
     }
+    if (symName == "_NSBundleResourceRequestLoadingPriorityUrgent") {
+        constexpr double kUrgent = 1.0;
+        uint64_t bits = 0;
+        std::memcpy(&bits, &kUrgent, 8);
+        logHle(ctx, "HLE GOT data bind _NSBundleResourceRequestLoadingPriorityUrgent -> 1.0");
+        ctx.cpu.completeDataBindLoad(destReg, bits);
+        return true;
+    }
     const char* strConst = nullptr;
     if (symName == "_NSRunLoopCommonModes") strConst = "kCFRunLoopCommonModes";
     else if (symName == "_NSDefaultRunLoopMode") strConst = "kCFRunLoopDefaultMode";
@@ -845,6 +853,29 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     else if (symName == "_kCFURLPathKey") extraStrConst = "NSURLPathKey";
     else if (symName == "_kCFURLContentModificationDateKey") extraStrConst = "NSURLContentModificationDateKey";
     else if (symName == "_kCFURLCreationDateKey") extraStrConst = "NSURLCreationDateKey";
+    else if (symName == "_NSBundleResourceRequestLowDiskSpaceNotification") extraStrConst = "NSBundleResourceRequestLowDiskSpaceNotification";
+    else if (symName == "_NSFileManagerUbiquityIdentityDidChangeNotification") extraStrConst = "NSFileManagerUbiquityIdentityDidChangeNotification";
+    else if (symName == "_NSProcessInfoPowerStateDidChangeNotification") extraStrConst = "NSProcessInfoPowerStateDidChangeNotification";
+    else if (symName == "_NSProcessInfoThermalStateDidChangeNotification") extraStrConst = "NSProcessInfoThermalStateDidChangeNotification";
+    else if (symName == "_NSCalendarDayChangedNotification") extraStrConst = "NSCalendarDayChangedNotification";
+    else if (symName == "_NSSystemClockDidChangeNotification") extraStrConst = "NSSystemClockDidChangeNotification";
+    else if (symName == "_NSHTTPCookieManagerCookiesChangedNotification") extraStrConst = "NSHTTPCookieManagerCookiesChangedNotification";
+    else if (symName == "_NSURLCredentialStorageChangedNotification") extraStrConst = "NSURLCredentialStorageChangedNotification";
+    else if (symName == "_NSURLSessionDownloadTaskResumeData") extraStrConst = "NSURLSessionDownloadTaskResumeData";
+    else if (symName == "_NSUserDefaultsDidChangeNotification") extraStrConst = "NSUserDefaultsDidChangeNotification";
+    else if (symName == "_NSWillBecomeMultiThreadedNotification") extraStrConst = "NSWillBecomeMultiThreadedNotification";
+    else if (symName == "_NSDidBecomeSingleThreadedNotification") extraStrConst = "NSDidBecomeSingleThreadedNotification";
+    else if (symName == "_NSThreadWillExitNotification") extraStrConst = "NSThreadWillExitNotification";
+    else if (symName == "_UIApplicationBackgroundRefreshStatusDidChangeNotification") extraStrConst = "UIApplicationBackgroundRefreshStatusDidChangeNotification";
+    else if (symName == "_UIApplicationUserDidTakeScreenshotNotification") extraStrConst = "UIApplicationUserDidTakeScreenshotNotification";
+    else if (symName == "_UIApplicationSignificantTimeChangeNotification") extraStrConst = "UIApplicationSignificantTimeChangeNotification";
+    else if (symName == "_UIApplicationProtectedDataDidBecomeAvailable") extraStrConst = "UIApplicationProtectedDataDidBecomeAvailable";
+    else if (symName == "_UIApplicationProtectedDataWillBecomeUnavailable") extraStrConst = "UIApplicationProtectedDataWillBecomeUnavailable";
+    else if (symName == "_UISceneDidDisconnectNotification") extraStrConst = "UISceneDidDisconnectNotification";
+    else if (symName == "_UISceneWillEnterForegroundNotification") extraStrConst = "UISceneWillEnterForegroundNotification";
+    else if (symName == "_UIAccessibilityBoldTextStatusDidChangeNotification") extraStrConst = "UIAccessibilityBoldTextStatusDidChangeNotification";
+    else if (symName == "_UIAccessibilityInvertColorsStatusDidChangeNotification") extraStrConst = "UIAccessibilityInvertColorsStatusDidChangeNotification";
+    else if (symName == "_UIAccessibilitySwitchControlStatusDidChangeNotification") extraStrConst = "UIAccessibilitySwitchControlStatusDidChangeNotification";
     if (extraStrConst != nullptr) {
         const uint64_t h = ctx.runtime.createStringObject(extraStrConst);
         ctx.cpu.completeDataBindLoad(destReg, h);
