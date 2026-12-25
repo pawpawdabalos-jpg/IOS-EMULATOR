@@ -4496,16 +4496,29 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "MTLCommandQueue") {
         return sel == "device" || sel == "commandBuffer" ||
-            sel == "commandBufferWithUnretainedReferences" || sel == "label" || sel == "setLabel:";
+            sel == "commandBufferWithUnretainedReferences" ||
+            sel == "commandBufferWithDescriptor:" ||
+            sel == "insertDebugCaptureBoundary" ||
+            sel == "label" || sel == "setLabel:";
     }
     if (clsName == "MTLCommandBuffer") {
         return sel == "device" || sel == "commandQueue" || sel == "status" || sel == "error" ||
             sel == "label" || sel == "setLabel:" || sel == "commit" ||
             sel == "waitUntilCompleted" || sel == "waitUntilScheduled" || sel == "enqueue" ||
-            sel == "presentDrawable:" || sel == "addCompletedHandler:" ||
-            sel == "addScheduledHandler:" ||
+            sel == "presentDrawable:" || sel == "presentDrawable:atTime:" ||
+            sel == "presentDrawable:afterMinimumDuration:" ||
+            sel == "addCompletedHandler:" || sel == "addScheduledHandler:" ||
+            sel == "encodeSignalEvent:value:" || sel == "encodeWaitForEvent:value:" ||
+            sel == "pushDebugGroup:" || sel == "popDebugGroup" ||
+            sel == "retainedReferences" || sel == "logs" ||
+            sel == "errorOptions" || sel == "setErrorOptions:" ||
+            sel == "kernelStartTime" || sel == "kernelEndTime" ||
+            sel == "GPUStartTime" || sel == "GPUEndTime" ||
             sel == "renderCommandEncoderWithDescriptor:" ||
-            sel == "blitCommandEncoder" || sel == "computeCommandEncoder";
+            sel == "parallelRenderCommandEncoderWithDescriptor:" ||
+            sel == "blitCommandEncoder" || sel == "blitCommandEncoderWithDescriptor:" ||
+            sel == "computeCommandEncoder" || sel == "computeCommandEncoderWithDispatchType:" ||
+            sel == "computeCommandEncoderWithDescriptor:";
     }
     if (clsName == "MTLBuffer") {
         return sel == "contents" || sel == "length" || sel == "allocatedSize" ||
@@ -7605,7 +7618,8 @@ bool tryHandleExtendedObjcMsgSend(
 
     if (instCls == "MTLCommandQueue") {
         if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
-        if (selStr == "commandBuffer" || selStr == "commandBufferWithUnretainedReferences") {
+        if (selStr == "commandBuffer" || selStr == "commandBufferWithUnretainedReferences" ||
+            selStr == "commandBufferWithDescriptor:") {
             const uint64_t cb = ctx.runtime.createObjectInstance("MTLCommandBuffer", 0);
             ctx.runtime.setObjProp(cb, "queue", rx);
             uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d);
@@ -7613,6 +7627,7 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(cb);
             return true;
         }
+        if (selStr == "insertDebugCaptureBoundary") { ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
     }
@@ -7621,9 +7636,31 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
         if (selStr == "commandQueue") { uint64_t q = 0; ctx.runtime.getObjProp(rx, "queue", q); ctx.cpu.resumeFromShim(q); return true; }
         if (selStr == "status") { ctx.cpu.resumeFromShim(4); return true; } // MTLCommandBufferStatusCompleted
-        if (selStr == "error") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "error" || selStr == "errorOptions") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "retainedReferences") { ctx.cpu.resumeFromShim(1ULL); return true; }
+        if (selStr == "logs") { ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0)); return true; }
+        if (selStr == "kernelStartTime" || selStr == "kernelEndTime" ||
+            selStr == "GPUStartTime" || selStr == "GPUEndTime") {
+            setDoubleRet(ctx, 0.0);
+            return true;
+        }
         if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "pushDebugGroup:" || selStr == "popDebugGroup" ||
+            selStr == "setErrorOptions:" || selStr == "encodeSignalEvent:value:" ||
+            selStr == "encodeWaitForEvent:value:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "presentDrawable:afterMinimumDuration:" || selStr == "presentDrawable:atTime:") {
+            const double t = ctx.cpu.getDoubleReg(0);
+            std::ostringstream mn;
+            mn << "HLE [MTLCommandBuffer " << selStr << " " << std::fixed << std::setprecision(4)
+               << t << "s] (no-op; Vulkan swapchain unimplemented)";
+            logHle(ctx, mn.str());
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "commit" || selStr == "waitUntilCompleted" || selStr == "waitUntilScheduled" ||
             selStr == "enqueue" || selStr == "presentDrawable:" ||
             selStr == "addCompletedHandler:" || selStr == "addScheduledHandler:") {
@@ -7632,7 +7669,10 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "renderCommandEncoderWithDescriptor:" ||
-            selStr == "blitCommandEncoder" || selStr == "computeCommandEncoder") {
+            selStr == "parallelRenderCommandEncoderWithDescriptor:" ||
+            selStr == "blitCommandEncoder" || selStr == "blitCommandEncoderWithDescriptor:" ||
+            selStr == "computeCommandEncoder" || selStr == "computeCommandEncoderWithDispatchType:" ||
+            selStr == "computeCommandEncoderWithDescriptor:") {
             logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] -> nil (Vulkan command encoding unimplemented)");
             ctx.cpu.resumeFromShim(0);
             return true;
