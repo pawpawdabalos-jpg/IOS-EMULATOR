@@ -3700,8 +3700,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t outPtr = st.x[2];
         uint64_t rawInt = 0;
         double rawDbl = 0.0;
-        ctx.runtime.getObjProp(st.x[0], "intVal", rawInt);
-        if (!ctx.runtime.getObjDoubleProp(st.x[0], "doubleVal", rawDbl)) {
+        if (!ctx.runtime.getObjProp(st.x[0], "intVal", rawInt)) {
+            ctx.runtime.getObjProp(st.x[0], "ival", rawInt);
+        }
+        if (!ctx.runtime.getObjDoubleProp(st.x[0], "doubleVal", rawDbl) &&
+            !ctx.runtime.getObjDoubleProp(st.x[0], "dval", rawDbl)) {
             rawDbl = static_cast<double>(static_cast<int64_t>(rawInt));
         }
         if (outPtr != 0 && outPtr + 8 <= memSize) {
@@ -4287,10 +4290,20 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "changeCurrentDirectoryPath:";
     }
     if (clsName == "NSUserDefaults") {
-        return sel == "objectForKey:" || sel == "stringForKey:" || sel == "integerForKey:" ||
+        return sel == "init" || sel == "initWithSuiteName:" || sel == "registerDefaults:" ||
+            sel == "objectForKey:" || sel == "stringForKey:" || sel == "integerForKey:" ||
             sel == "boolForKey:" || sel == "floatForKey:" || sel == "doubleForKey:" ||
+            sel == "arrayForKey:" || sel == "dictionaryForKey:" || sel == "dataForKey:" ||
+            sel == "URLForKey:" || sel == "stringArrayForKey:" ||
+            sel == "valueForKey:" || sel == "setValue:forKey:" || sel == "setURL:forKey:" ||
             sel == "setObject:forKey:" || sel == "setInteger:forKey:" || sel == "setBool:forKey:" ||
             sel == "setFloat:forKey:" || sel == "setDouble:forKey:" || sel == "removeObjectForKey:" ||
+            sel == "dictionaryRepresentation" || sel == "addSuiteNamed:" || sel == "removeSuiteNamed:" ||
+            sel == "persistentDomainForName:" || sel == "setPersistentDomain:forName:" ||
+            sel == "removePersistentDomainForName:" || sel == "persistentDomainNames" ||
+            sel == "volatileDomainForName:" || sel == "setVolatileDomain:forName:" ||
+            sel == "removeVolatileDomainForName:" || sel == "volatileDomainNames" ||
+            sel == "objectIsForcedForKey:" || sel == "objectIsForcedForKey:inDomain:" ||
             sel == "synchronize";
     }
     if (clsName == "NSNotificationCenter") {
@@ -4370,9 +4383,15 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
         return sel == "pointerValue" || sel == "CGPointValue" || sel == "CGSizeValue" || sel == "CGRectValue";
     }
     if (clsName == "NSNumber") {
-        return sel == "boolValue" || sel == "intValue" || sel == "integerValue" ||
-            sel == "unsignedIntegerValue" || sel == "longLongValue" || sel == "floatValue" ||
-            sel == "doubleValue";
+        return sel == "boolValue" || sel == "charValue" || sel == "unsignedCharValue" ||
+            sel == "shortValue" || sel == "unsignedShortValue" ||
+            sel == "intValue" || sel == "unsignedIntValue" ||
+            sel == "longValue" || sel == "unsignedLongValue" ||
+            sel == "integerValue" || sel == "unsignedIntegerValue" ||
+            sel == "longLongValue" || sel == "unsignedLongLongValue" ||
+            sel == "floatValue" || sel == "doubleValue" ||
+            sel == "stringValue" || sel == "isEqualToNumber:" || sel == "compare:" ||
+            sel == "objCType";
     }
     if (clsName == "NSLocale") {
         return sel == "localeIdentifier" || sel == "languageCode" || sel == "countryCode" ||
@@ -4535,11 +4554,21 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
         return sel == "setCategory:error:" || sel == "setCategory:withOptions:error:" ||
             sel == "setCategory:mode:options:error:" || sel == "setActive:error:" ||
             sel == "setActive:withOptions:error:" || sel == "category" ||
+            sel == "categoryOptions" || sel == "mode" || sel == "setMode:error:" ||
             sel == "sampleRate" || sel == "preferredSampleRate" ||
             sel == "setPreferredSampleRate:error:" || sel == "IOBufferDuration" ||
             sel == "preferredIOBufferDuration" || sel == "setPreferredIOBufferDuration:error:" ||
-            sel == "outputNumberOfChannels" || sel == "isOtherAudioPlaying" ||
-            sel == "secondaryAudioShouldBeSilencedHint" || sel == "overrideOutputAudioPort:error:";
+            sel == "outputNumberOfChannels" || sel == "inputNumberOfChannels" ||
+            sel == "preferredOutputNumberOfChannels" || sel == "preferredInputNumberOfChannels" ||
+            sel == "setPreferredOutputNumberOfChannels:error:" ||
+            sel == "setPreferredInputNumberOfChannels:error:" ||
+            sel == "outputLatency" || sel == "inputLatency" || sel == "outputVolume" ||
+            sel == "isOtherAudioPlaying" || sel == "isInputAvailable" || sel == "inputAvailable" ||
+            sel == "secondaryAudioShouldBeSilencedHint" || sel == "overrideOutputAudioPort:error:" ||
+            sel == "recordPermission" || sel == "requestRecordPermission:" ||
+            sel == "availableCategories" || sel == "availableModes" ||
+            sel == "availableInputs" || sel == "preferredInput" || sel == "setPreferredInput:error:" ||
+            sel == "currentRoute";
     }
     if (clsName == "UIViewController" || clsName.find("ViewController") != std::string::npos) {
         return sel == "initWithNibName:bundle:" || sel == "initWithCoder:" ||
@@ -4697,7 +4726,9 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "UIDevice") return sel == "currentDevice";
     if (clsName == "NSBundle") return sel == "mainBundle";
     if (clsName == "NSFileManager") return sel == "defaultManager";
-    if (clsName == "NSUserDefaults") return sel == "standardUserDefaults";
+    if (clsName == "NSUserDefaults") {
+        return sel == "standardUserDefaults" || sel == "resetStandardUserDefaults";
+    }
     if (clsName == "NSNotificationCenter") return sel == "defaultCenter";
     if (clsName == "UIApplication") return sel == "sharedApplication";
     if (clsName == "NSLocale") {
@@ -4756,9 +4787,13 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
         return sel == "systemFontOfSize:" || sel == "boldSystemFontOfSize:" || sel == "fontWithName:size:";
     }
     if (clsName == "NSNumber") {
-        return sel == "numberWithBool:" || sel == "numberWithInt:" || sel == "numberWithInteger:" ||
-            sel == "numberWithUnsignedInteger:" || sel == "numberWithLongLong:" ||
-            sel == "numberWithUnsignedLongLong:" || sel == "numberWithFloat:" || sel == "numberWithDouble:";
+        return sel == "numberWithBool:" || sel == "numberWithChar:" || sel == "numberWithUnsignedChar:" ||
+            sel == "numberWithShort:" || sel == "numberWithUnsignedShort:" ||
+            sel == "numberWithInt:" || sel == "numberWithUnsignedInt:" ||
+            sel == "numberWithLong:" || sel == "numberWithUnsignedLong:" ||
+            sel == "numberWithInteger:" || sel == "numberWithUnsignedInteger:" ||
+            sel == "numberWithLongLong:" || sel == "numberWithUnsignedLongLong:" ||
+            sel == "numberWithFloat:" || sel == "numberWithDouble:";
     }
     if (clsName == "MTLTextureDescriptor") {
         return sel == "texture2DDescriptorWithPixelFormat:width:height:mipmapped:" ||
@@ -4882,6 +4917,11 @@ bool tryHandleExtendedObjcMsgSend(
             const uint64_t h = ctx.runtime.getOrCreateSingleton("NSUserDefaults");
             logHle(ctx, "HLE [NSUserDefaults standardUserDefaults] -> singleton");
             ctx.cpu.resumeFromShim(h);
+            return true;
+        }
+        if (rxBindCls == "NSUserDefaults" && selStr == "resetStandardUserDefaults") {
+            logHle(ctx, "HLE [NSUserDefaults resetStandardUserDefaults] -> no-op");
+            ctx.cpu.resumeFromShim(0);
             return true;
         }
         if (rxBindCls == "NSNotificationCenter" && selStr == "defaultCenter") {
@@ -5208,11 +5248,22 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (rxBindCls == "NSNumber") {
-            if (selStr == "numberWithBool:" || selStr == "numberWithInt:" || selStr == "numberWithInteger:" ||
+            if (selStr == "numberWithBool:" || selStr == "numberWithChar:" ||
+                selStr == "numberWithUnsignedChar:" || selStr == "numberWithShort:" ||
+                selStr == "numberWithUnsignedShort:" || selStr == "numberWithInt:" ||
+                selStr == "numberWithUnsignedInt:" || selStr == "numberWithLong:" ||
+                selStr == "numberWithUnsignedLong:" || selStr == "numberWithInteger:" ||
                 selStr == "numberWithUnsignedInteger:" || selStr == "numberWithLongLong:" ||
                 selStr == "numberWithUnsignedLongLong:") {
                 const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
-                const uint64_t raw = (selStr == "numberWithBool:") ? (st.x[2] & 0xFFULL) : st.x[2];
+                uint64_t raw = st.x[2];
+                if (selStr == "numberWithBool:") raw &= 0xFFULL;
+                else if (selStr == "numberWithChar:") raw = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(raw & 0xFFULL)));
+                else if (selStr == "numberWithUnsignedChar:") raw &= 0xFFULL;
+                else if (selStr == "numberWithShort:") raw = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(raw & 0xFFFFULL)));
+                else if (selStr == "numberWithUnsignedShort:") raw &= 0xFFFFULL;
+                else if (selStr == "numberWithInt:") raw = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(raw & 0xFFFFFFFFULL)));
+                else if (selStr == "numberWithUnsignedInt:") raw &= 0xFFFFFFFFULL;
                 ctx.runtime.setObjProp(n, "ival", raw);
                 ctx.runtime.setObjDoubleProp(n, "dval", static_cast<double>(static_cast<int64_t>(raw)));
                 ctx.cpu.resumeFromShim(n);
@@ -6130,37 +6181,226 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSUserDefaults") {
-        std::string key;
-        readObjcStrOrCFStr(ctx, st.x[selStr.rfind("set", 0) == 0 ? 3 : 2], key);
-        if (selStr == "setObject:forKey:" || selStr == "setInteger:forKey:" || selStr == "setBool:forKey:") {
-            ctx.runtime.setObjProp(rx, "k:" + key, selStr == "setBool:forKey:" ? (st.x[2] & 1ULL) : st.x[2]);
+        auto getOrCreateRegDefaultsDict = [&]() -> uint64_t {
+            uint64_t defDict = 0;
+            if (!ctx.runtime.getObjProp(rx, "regDefaultsDict", defDict) || defDict == 0) {
+                defDict = ctx.runtime.createObjectInstance("NSMutableDictionary", 0);
+                ctx.runtime.setObjProp(rx, "regDefaultsDict", defDict);
+            }
+            return defDict;
+        };
+        auto resolveDefaultObj = [&](const std::string& k) -> uint64_t {
+            uint64_t val = 0;
+            if (ctx.runtime.dictGet(rx, k, val)) return val;
+            uint64_t defDict = 0;
+            if (ctx.runtime.getObjProp(rx, "regDefaultsDict", defDict) && defDict != 0) {
+                if (ctx.runtime.dictGet(defDict, k, val)) return val;
+            }
+            // Legacy prop fallback (in case any earlier caller wrote "k:" directly)
+            ctx.runtime.getObjProp(rx, "k:" + k, val);
+            return val;
+        };
+        auto boxIntNumber = [&](uint64_t raw, bool isBool) -> uint64_t {
+            const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+            const uint64_t v = isBool ? (raw & 1ULL) : raw;
+            ctx.runtime.setObjProp(n, "ival", v);
+            ctx.runtime.setObjDoubleProp(n, "dval", static_cast<double>(static_cast<int64_t>(v)));
+            return n;
+        };
+        auto boxDoubleNumber = [&](double dv) -> uint64_t {
+            const uint64_t n = ctx.runtime.createObjectInstance("NSNumber", 0);
+            ctx.runtime.setObjDoubleProp(n, "dval", dv);
+            ctx.runtime.setObjProp(n, "ival", static_cast<uint64_t>(static_cast<int64_t>(dv)));
+            return n;
+        };
+        auto readNumberFromObj = [&](uint64_t obj, uint64_t& outInt, double& outDbl) -> bool {
+            if (obj == 0) return false;
+            std::string cls;
+            uint64_t clsPtr = 0;
+            if (ctx.runtime.lookupObjectInstance(obj, cls, clsPtr) && cls == "NSNumber") {
+                const bool hasI = ctx.runtime.getObjProp(obj, "ival", outInt) ||
+                    ctx.runtime.getObjProp(obj, "intVal", outInt);
+                const bool hasD = ctx.runtime.getObjDoubleProp(obj, "dval", outDbl) ||
+                    ctx.runtime.getObjDoubleProp(obj, "doubleVal", outDbl);
+                if (hasI && !hasD) outDbl = static_cast<double>(static_cast<int64_t>(outInt));
+                else if (hasD && !hasI) outInt = static_cast<uint64_t>(static_cast<int64_t>(outDbl));
+                return hasI || hasD;
+            }
+            std::string s;
+            if (readObjcStrOrCFStr(ctx, obj, s) && !s.empty()) {
+                if (strcasecmp(s.c_str(), "YES") == 0 || strcasecmp(s.c_str(), "true") == 0) {
+                    outInt = 1;
+                    outDbl = 1.0;
+                    return true;
+                }
+                if (strcasecmp(s.c_str(), "NO") == 0 || strcasecmp(s.c_str(), "false") == 0) {
+                    outInt = 0;
+                    outDbl = 0.0;
+                    return true;
+                }
+                char* endp = nullptr;
+                const double dv = std::strtod(s.c_str(), &endp);
+                if (endp != s.c_str()) {
+                    outDbl = dv;
+                    outInt = static_cast<uint64_t>(std::strtoll(s.c_str(), nullptr, 10));
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (selStr == "init" || selStr == "initWithSuiteName:") {
+            if (selStr == "initWithSuiteName:") {
+                std::string suite;
+                readObjcStrOrCFStr(ctx, st.x[2], suite);
+                ctx.runtime.setObjStrProp(rx, "suiteName", suite);
+                logHle(ctx, "HLE [NSUserDefaults initWithSuiteName:\"" + suite + "\"] -> self");
+            } else {
+                logHle(ctx, "HLE [NSUserDefaults init] -> self");
+            }
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "registerDefaults:") {
+            const uint64_t defDict = getOrCreateRegDefaultsDict();
+            size_t regCount = 0;
+            std::string keyPreview;
+            if (const auto* src = ctx.runtime.dictItems(st.x[2])) {
+                for (const auto& kv : *src) {
+                    ctx.runtime.dictSet(defDict, kv.first, kv.second);
+                    if (regCount < 4) {
+                        if (!keyPreview.empty()) keyPreview += ", ";
+                        keyPreview += kv.first;
+                    }
+                    ++regCount;
+                }
+            }
+            logHle(ctx, "HLE [NSUserDefaults registerDefaults:] (" + std::to_string(regCount) +
+                " keys" + (keyPreview.empty() ? "" : ": " + keyPreview) + ")");
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        if (selStr == "setFloat:forKey:" || selStr == "setDouble:forKey:") {
-            ctx.runtime.setObjDoubleProp(rx, "d:" + key, ctx.cpu.getDoubleReg(0));
+        if (selStr == "dictionaryRepresentation") {
+            const uint64_t rep = ctx.runtime.createObjectInstance("NSDictionary", 0);
+            uint64_t defDict = 0;
+            if (ctx.runtime.getObjProp(rx, "regDefaultsDict", defDict) && defDict != 0) {
+                if (const auto* defs = ctx.runtime.dictItems(defDict)) {
+                    for (const auto& kv : *defs) ctx.runtime.dictSet(rep, kv.first, kv.second);
+                }
+            }
+            if (const auto* usr = ctx.runtime.dictItems(rx)) {
+                for (const auto& kv : *usr) ctx.runtime.dictSet(rep, kv.first, kv.second);
+            }
+            ctx.cpu.resumeFromShim(rep);
+            return true;
+        }
+        if (selStr == "addSuiteNamed:" || selStr == "removeSuiteNamed:" ||
+            selStr == "setPersistentDomain:forName:" || selStr == "removePersistentDomainForName:" ||
+            selStr == "setVolatileDomain:forName:" || selStr == "removeVolatileDomainForName:") {
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        if (selStr == "objectForKey:" || selStr == "stringForKey:" || selStr == "integerForKey:" || selStr == "boolForKey:") {
-            uint64_t v = 0;
-            ctx.runtime.getObjProp(rx, "k:" + key, v);
-            ctx.cpu.resumeFromShim(v);
+        if (selStr == "persistentDomainForName:" || selStr == "volatileDomainForName:") {
+            const uint64_t d = ctx.runtime.createObjectInstance("NSDictionary", 0);
+            if (const auto* usr = ctx.runtime.dictItems(rx)) {
+                for (const auto& kv : *usr) ctx.runtime.dictSet(d, kv.first, kv.second);
+            }
+            ctx.cpu.resumeFromShim(d);
             return true;
         }
-        if (selStr == "floatForKey:" || selStr == "doubleForKey:") {
-            double dv = 0.0;
-            ctx.runtime.getObjDoubleProp(rx, "d:" + key, dv);
-            setDoubleRet(ctx, dv);
+        if (selStr == "persistentDomainNames" || selStr == "volatileDomainNames") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
             return true;
         }
-        if (selStr == "removeObjectForKey:") {
-            ctx.runtime.setObjProp(rx, "k:" + key, 0);
+        if (selStr == "objectIsForcedForKey:" || selStr == "objectIsForcedForKey:inDomain:") {
             ctx.cpu.resumeFromShim(0);
             return true;
         }
         if (selStr == "synchronize") {
             ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+
+        const bool keyInX3 = (selStr == "setObject:forKey:" || selStr == "setValue:forKey:" ||
+            selStr == "setURL:forKey:" || selStr == "setInteger:forKey:" || selStr == "setBool:forKey:");
+        std::string key;
+        readObjcStrOrCFStr(ctx, st.x[keyInX3 ? 3 : 2], key);
+        if (selStr == "setObject:forKey:" || selStr == "setValue:forKey:" || selStr == "setURL:forKey:") {
+            if (st.x[2] == 0) ctx.runtime.dictRemove(rx, key);
+            else ctx.runtime.dictSet(rx, key, st.x[2]);
+            ctx.runtime.setObjProp(rx, "k:" + key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setInteger:forKey:" || selStr == "setBool:forKey:") {
+            const bool isBool = (selStr == "setBool:forKey:");
+            const uint64_t num = boxIntNumber(st.x[2], isBool);
+            ctx.runtime.dictSet(rx, key, num);
+            ctx.runtime.setObjProp(rx, "k:" + key, isBool ? (st.x[2] & 1ULL) : st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFloat:forKey:" || selStr == "setDouble:forKey:") {
+            double dv = ctx.cpu.getDoubleReg(0);
+            if (selStr == "setFloat:forKey:") {
+                uint32_t fbits = static_cast<uint32_t>(st.v[0].lo & 0xFFFFFFFFULL);
+                float fv = 0.0f;
+                std::memcpy(&fv, &fbits, 4);
+                dv = static_cast<double>(fv);
+            }
+            const uint64_t num = boxDoubleNumber(dv);
+            ctx.runtime.dictSet(rx, key, num);
+            ctx.runtime.setObjDoubleProp(rx, "d:" + key, dv);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "objectForKey:" || selStr == "valueForKey:" ||
+            selStr == "stringForKey:" || selStr == "arrayForKey:" ||
+            selStr == "dictionaryForKey:" || selStr == "dataForKey:" ||
+            selStr == "URLForKey:" || selStr == "stringArrayForKey:") {
+            const uint64_t v = resolveDefaultObj(key);
+            if (v != 0 && selStr == "stringForKey:") {
+                std::string cls;
+                uint64_t clsPtr = 0;
+                if (ctx.runtime.lookupObjectInstance(v, cls, clsPtr) && cls == "NSNumber") {
+                    uint64_t iv = 0;
+                    double dv = 0.0;
+                    readNumberFromObj(v, iv, dv);
+                    ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(std::to_string(static_cast<int64_t>(iv))));
+                    return true;
+                }
+            }
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "integerForKey:" || selStr == "boolForKey:") {
+            const uint64_t obj = resolveDefaultObj(key);
+            uint64_t iv = 0;
+            double dv = 0.0;
+            if (readNumberFromObj(obj, iv, dv)) {
+                const uint64_t out = (selStr == "boolForKey:") ? ((iv != 0 || dv != 0.0) ? 1ULL : 0ULL) : iv;
+                ctx.cpu.resumeFromShim(out);
+            } else {
+                ctx.cpu.resumeFromShim(0);
+            }
+            return true;
+        }
+        if (selStr == "floatForKey:" || selStr == "doubleForKey:") {
+            const uint64_t obj = resolveDefaultObj(key);
+            uint64_t iv = 0;
+            double dv = 0.0;
+            if (!readNumberFromObj(obj, iv, dv)) {
+                ctx.runtime.getObjDoubleProp(rx, "d:" + key, dv);
+            }
+            if (selStr == "floatForKey:") setFloatRet(ctx, static_cast<float>(dv));
+            else setDoubleRet(ctx, dv);
+            return true;
+        }
+        if (selStr == "removeObjectForKey:") {
+            ctx.runtime.dictRemove(rx, key);
+            ctx.runtime.setObjProp(rx, "k:" + key, 0);
+            ctx.runtime.setObjDoubleProp(rx, "d:" + key, 0.0);
+            ctx.cpu.resumeFromShim(0);
             return true;
         }
     }
@@ -6747,15 +6987,60 @@ bool tryHandleExtendedObjcMsgSend(
     if (instCls == "NSNumber") {
         uint64_t iv = 0;
         double dv = 0.0;
-        ctx.runtime.getObjProp(rx, "ival", iv);
-        ctx.runtime.getObjDoubleProp(rx, "dval", dv);
+        const bool hasI = ctx.runtime.getObjProp(rx, "ival", iv) ||
+            ctx.runtime.getObjProp(rx, "intVal", iv);
+        const bool hasD = ctx.runtime.getObjDoubleProp(rx, "dval", dv) ||
+            ctx.runtime.getObjDoubleProp(rx, "doubleVal", dv);
+        if (hasI && !hasD) dv = static_cast<double>(static_cast<int64_t>(iv));
+        else if (hasD && !hasI) iv = static_cast<uint64_t>(static_cast<int64_t>(dv));
+
         if (selStr == "boolValue") { ctx.cpu.resumeFromShim(iv != 0 || dv != 0.0 ? 1ULL : 0ULL); return true; }
-        if (selStr == "intValue" || selStr == "integerValue" || selStr == "unsignedIntegerValue" || selStr == "longLongValue") {
+        if (selStr == "charValue") { ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(iv & 0xFFULL)))); return true; }
+        if (selStr == "unsignedCharValue") { ctx.cpu.resumeFromShim(iv & 0xFFULL); return true; }
+        if (selStr == "shortValue") { ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(iv & 0xFFFFULL)))); return true; }
+        if (selStr == "unsignedShortValue") { ctx.cpu.resumeFromShim(iv & 0xFFFFULL); return true; }
+        if (selStr == "unsignedIntValue") { ctx.cpu.resumeFromShim(iv & 0xFFFFFFFFULL); return true; }
+        if (selStr == "intValue" || selStr == "integerValue" || selStr == "unsignedIntegerValue" ||
+            selStr == "longValue" || selStr == "unsignedLongValue" ||
+            selStr == "longLongValue" || selStr == "unsignedLongLongValue") {
             ctx.cpu.resumeFromShim(iv);
             return true;
         }
         if (selStr == "doubleValue") { setDoubleRet(ctx, dv); return true; }
         if (selStr == "floatValue") { setFloatRet(ctx, static_cast<float>(dv)); return true; }
+        if (selStr == "stringValue") {
+            std::ostringstream oss;
+            if (std::floor(dv) == dv && std::fabs(dv) < 1e15) {
+                oss << static_cast<int64_t>(iv);
+            } else {
+                oss << dv;
+            }
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(oss.str()));
+            return true;
+        }
+        if (selStr == "isEqualToNumber:" || selStr == "compare:") {
+            uint64_t oiv = 0;
+            double odv = 0.0;
+            if (st.x[2] != 0) {
+                const bool oHasI = ctx.runtime.getObjProp(st.x[2], "ival", oiv) ||
+                    ctx.runtime.getObjProp(st.x[2], "intVal", oiv);
+                const bool oHasD = ctx.runtime.getObjDoubleProp(st.x[2], "dval", odv) ||
+                    ctx.runtime.getObjDoubleProp(st.x[2], "doubleVal", odv);
+                if (oHasI && !oHasD) odv = static_cast<double>(static_cast<int64_t>(oiv));
+                else if (oHasD && !oHasI) oiv = static_cast<uint64_t>(static_cast<int64_t>(odv));
+            }
+            if (selStr == "isEqualToNumber:") {
+                ctx.cpu.resumeFromShim((st.x[2] != 0 && dv == odv && iv == oiv) ? 1ULL : 0ULL);
+            } else {
+                const uint64_t cmp = (dv < odv) ? static_cast<uint64_t>(-1LL) : ((dv > odv) ? 1ULL : 0ULL);
+                ctx.cpu.resumeFromShim(cmp);
+            }
+            return true;
+        }
+        if (selStr == "objCType") {
+            ctx.cpu.resumeFromShim(allocGuestCStr(ctx, (std::floor(dv) == dv) ? "q" : "d"));
+            return true;
+        }
     }
 
     if (instCls == "NSLocale") {
@@ -7600,6 +7885,14 @@ bool tryHandleExtendedObjcMsgSend(
             std::string cat;
             readObjcStrOrCFStr(ctx, st.x[2], cat);
             ctx.runtime.setObjStrProp(rx, "category", cat);
+            if (selStr == "setCategory:withOptions:error:") {
+                ctx.runtime.setObjProp(rx, "categoryOptions", st.x[3]);
+            } else if (selStr == "setCategory:mode:options:error:") {
+                std::string mode;
+                readObjcStrOrCFStr(ctx, st.x[3], mode);
+                ctx.runtime.setObjStrProp(rx, "mode", mode);
+                ctx.runtime.setObjProp(rx, "categoryOptions", st.x[4]);
+            }
             logHle(ctx, "HLE [AVAudioSession " + selStr + " \"" + cat + "\"] -> YES");
             ctx.cpu.resumeFromShim(1);
             return true;
@@ -7610,8 +7903,30 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(cat));
             return true;
         }
+        if (selStr == "categoryOptions") {
+            uint64_t opts = 0;
+            ctx.runtime.getObjProp(rx, "categoryOptions", opts);
+            ctx.cpu.resumeFromShim(opts);
+            return true;
+        }
+        if (selStr == "setMode:error:") {
+            std::string mode;
+            readObjcStrOrCFStr(ctx, st.x[2], mode);
+            ctx.runtime.setObjStrProp(rx, "mode", mode);
+            ctx.cpu.resumeFromShim(1);
+            return true;
+        }
+        if (selStr == "mode") {
+            std::string mode = "AVAudioSessionModeDefault";
+            ctx.runtime.getObjStrProp(rx, "mode", mode);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(mode));
+            return true;
+        }
         if (selStr == "setActive:error:" || selStr == "setActive:withOptions:error:" ||
             selStr == "setPreferredSampleRate:error:" || selStr == "setPreferredIOBufferDuration:error:" ||
+            selStr == "setPreferredOutputNumberOfChannels:error:" ||
+            selStr == "setPreferredInputNumberOfChannels:error:" ||
+            selStr == "setPreferredInput:error:" ||
             selStr == "overrideOutputAudioPort:error:") {
             logHle(ctx, "HLE [AVAudioSession " + selStr + "] -> YES (AAudio 48kHz host)");
             ctx.cpu.resumeFromShim(1);
@@ -7619,9 +7934,47 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "sampleRate" || selStr == "preferredSampleRate") { setDoubleRet(ctx, 48000.0); return true; }
         if (selStr == "IOBufferDuration" || selStr == "preferredIOBufferDuration") { setDoubleRet(ctx, 256.0 / 48000.0); return true; }
-        if (selStr == "outputNumberOfChannels") { ctx.cpu.resumeFromShim(2); return true; }
-        if (selStr == "isOtherAudioPlaying" || selStr == "secondaryAudioShouldBeSilencedHint") {
+        if (selStr == "outputLatency" || selStr == "inputLatency") { setDoubleRet(ctx, 0.01); return true; }
+        if (selStr == "outputVolume") { setFloatRet(ctx, 1.0f); return true; }
+        if (selStr == "outputNumberOfChannels" || selStr == "preferredOutputNumberOfChannels") { ctx.cpu.resumeFromShim(2); return true; }
+        if (selStr == "inputNumberOfChannels" || selStr == "preferredInputNumberOfChannels") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "isOtherAudioPlaying" || selStr == "secondaryAudioShouldBeSilencedHint" ||
+            selStr == "isInputAvailable" || selStr == "inputAvailable") {
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "recordPermission") {
+            ctx.cpu.resumeFromShim(0x64656E79ULL); // AVAudioSessionRecordPermissionDenied ('deny')
+            return true;
+        }
+        if (selStr == "requestRecordPermission:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "availableCategories") {
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("AVAudioSessionCategoryAmbient"));
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("AVAudioSessionCategorySoloAmbient"));
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("AVAudioSessionCategoryPlayback"));
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "availableModes") {
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            ctx.runtime.arrayAppend(arr, ctx.runtime.createStringObject("AVAudioSessionModeDefault"));
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "availableInputs") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+            return true;
+        }
+        if (selStr == "preferredInput") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "currentRoute") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("AVAudioSessionRouteDescription", 0));
             return true;
         }
     }
