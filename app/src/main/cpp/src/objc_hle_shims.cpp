@@ -237,6 +237,23 @@ std::string searchPathSubdir(uint64_t directoryEnum) {
 }
 
 void logHle(HleDispatchContext& ctx, const std::string& msg) {
+    if (msg.rfind("HLE [NSTimeZone ", 0) == 0) {
+        ctx.timeZoneLogCount++;
+        if (ctx.timeZoneLogCount > 12u) {
+            if (ctx.timeZoneLogCount == 13u) {
+                ctx.traceOut += "  -> (further NSTimeZone logs suppressed)\n";
+            }
+            return;
+        }
+    } else if (msg.rfind("HLE _memcmp()", 0) == 0) {
+        ctx.memcmpLogCount++;
+        if (ctx.memcmpLogCount > 12u) {
+            if (ctx.memcmpLogCount == 13u) {
+                ctx.traceOut += "  -> (further _memcmp logs suppressed)\n";
+            }
+            return;
+        }
+    }
     ctx.traceOut += "  -> " + msg + "\n";
 }
 

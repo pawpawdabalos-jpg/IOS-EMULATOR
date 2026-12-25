@@ -770,6 +770,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t memcpyCount = 0;
     size_t strlenCount = 0;
     size_t strcmpCount = 0;
+    size_t autopoolPushCount = 0;
+    size_t autopoolPopCount = 0;
+    size_t pthreadCreateCount = 0;
+    size_t pthreadWaitCount = 0;
+    size_t sleepYieldCount = 0;
+    size_t timeQueryCount = 0;
+    struct PageSample {
+        uint64_t page = 0;
+        uint32_t hits = 0;
+    };
+    std::array<PageSample, 128> pageSamples{};
+    size_t pageSampleTotal = 0;
+    size_t pageSampleOverflow = 0;
     std::vector<uint64_t> callReturnStack;
     loko2k::HleDispatchContext hleCtx{
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
@@ -904,7 +917,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    const int limit = maxSteps > 0 && maxSteps <= 24000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 128000000 ? maxSteps : 4096;
 
     // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
     bool inInitPhase = !mapRep.initFuncOffsets.empty();
@@ -1077,6 +1090,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         } else {
             mainStepsExecuted++;
             mainNonStepIter = 0;
+            if ((mainStepsExecuted & 0xFFFu) == 0) {
+                const uint64_t page = preStepPc & ~0xFFFULL;
+                pageSampleTotal++;
+                bool found = false;
+                for (auto& ps : pageSamples) {
+                    if (ps.hits == 0) {
+                        ps.page = page;
+                        ps.hits = 1;
+                        found = true;
+                        break;
+                    }
+                    if (ps.page == page) {
+                        ps.hits++;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) pageSampleOverflow++;
+            }
             if (wantTrace) {
                 out += "  " + traceLine + "\n";
                 mainHeadLogged++;
@@ -1392,6 +1424,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             gCpu.resumeFromShim(val);
                             continue;
                         }
+                        if (!inInitPhase) {
+                            if (sym.name == "_pthread_create") pthreadCreateCount++;
+                            else if (sym.name == "_pthread_cond_wait" || sym.name == "_pthread_cond_timedwait" || sym.name == "_pthread_join") pthreadWaitCount++;
+                            else if (sym.name == "_usleep" || sym.name == "_sleep" || sym.name == "_nanosleep" || sym.name == "_sched_yield") sleepYieldCount++;
+                            else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_gettimeofday") timeQueryCount++;
+                        }
                         bool extCHalted = false;
                         if (loko2k::tryHandleExtendedCFunction(hleCtx, sym.name, extCHalted)) {
                             if (extCHalted) break;
@@ -1400,7 +1438,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         uint64_t shimRet = 0;
                         std::string shimNote;
                         if (gRuntime.handleMinimalObjcShim(sym.name, gCpu.state().x[0], shimRet, shimNote)) {
-                            out += "  -> " + shimNote + "\n";
+                            if (sym.name == "_objc_autoreleasePoolPush") {
+                                autopoolPushCount++;
+                                if (autopoolPushCount <= 16u) {
+                                    out += "  -> " + shimNote + "\n";
+                                } else if (autopoolPushCount == 17u) {
+                                    out += "  -> (further _objc_autoreleasePoolPush logs suppressed)\n";
+                                }
+                            } else if (sym.name == "_objc_autoreleasePoolPop") {
+                                autopoolPopCount++;
+                                if (autopoolPopCount <= 16u) {
+                                    out += "  -> " + shimNote + "\n";
+                                } else if (autopoolPopCount == 17u) {
+                                    out += "  -> (further _objc_autoreleasePoolPop logs suppressed)\n";
+                                }
+                            } else {
+                                out += "  -> " + shimNote + "\n";
+                            }
                             gCpu.resumeFromShim(shimRet);
                             continue;
                         }
@@ -2509,6 +2563,39 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " _memcpy/_memmove=" + std::to_string(memcpyCount) +
                " _strlen=" + std::to_string(strlenCount) +
                " _strcmp/_strncmp=" + std::to_string(strcmpCount) + "\n";
+    }
+    if (autopoolPushCount > 0 || autopoolPopCount > 0 || hleCtx.timeZoneLogCount > 0 ||
+        hleCtx.memcmpLogCount > 0 || pthreadCreateCount > 0 || pthreadWaitCount > 0 ||
+        sleepYieldCount > 0 || timeQueryCount > 0) {
+        out += "  -> HLE runtime/sync totals: autopoolPush=" + std::to_string(autopoolPushCount) +
+               " autopoolPop=" + std::to_string(autopoolPopCount) +
+               " NSTimeZone=" + std::to_string(hleCtx.timeZoneLogCount) +
+               " _memcmp=" + std::to_string(hleCtx.memcmpLogCount) +
+               " pthread_create=" + std::to_string(pthreadCreateCount) +
+               " wait/join=" + std::to_string(pthreadWaitCount) +
+               " sleep/yield=" + std::to_string(sleepYieldCount) +
+               " timeQueries=" + std::to_string(timeQueryCount) + "\n";
+    }
+    if (pageSampleTotal > 0) {
+        std::vector<PageSample> activePages;
+        activePages.reserve(pageSamples.size());
+        for (const auto& ps : pageSamples) {
+            if (ps.hits > 0) activePages.push_back(ps);
+        }
+        std::sort(activePages.begin(), activePages.end(), [](const PageSample& a, const PageSample& b) {
+            return a.hits > b.hits;
+        });
+        const size_t showN = std::min<size_t>(8u, activePages.size());
+        std::ostringstream hs;
+        hs << "--- Top hot 4KB code pages (" << pageSampleTotal << " samples";
+        if (pageSampleOverflow > 0) hs << ", " << pageSampleOverflow << " unbucketed";
+        hs << ") ---\n";
+        for (size_t k = 0; k < showN; ++k) {
+            const double pct = (100.0 * static_cast<double>(activePages[k].hits)) / static_cast<double>(pageSampleTotal);
+            hs << "  0x" << std::hex << activePages[k].page << std::dec
+               << ": " << activePages[k].hits << " (" << std::fixed << std::setprecision(1) << pct << "%)\n";
+        }
+        out += hs.str();
     }
     if (nilMsgSendCount > 25) {
         out += "  -> (" + std::to_string(nilMsgSendCount - 25) + " additional objc_msgSend(nil) no-ops suppressed)\n";
