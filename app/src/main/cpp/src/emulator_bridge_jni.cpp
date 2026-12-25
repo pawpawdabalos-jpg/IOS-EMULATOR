@@ -1011,6 +1011,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     }
 
+    std::string traceLine;
+    std::string stepErr;
     auto formatTrapDiagnostics = [&]() -> std::string {
         std::ostringstream td;
         const auto& st = gCpu.state();
@@ -1038,8 +1040,6 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return td.str();
     };
 
-    std::string traceLine;
-    std::string stepErr;
     while (true) {
         if (inInitPhase) {
             if (++initLoopIter > kMaxInitLoopIter) {
