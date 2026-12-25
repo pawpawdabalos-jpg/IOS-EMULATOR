@@ -42,6 +42,7 @@ std::string readGuestCStr(const uint8_t* mem, size_t memSize, uint64_t addr, siz
 static constexpr uint64_t kHeapArenaStart = 0x20000000ULL;
 static constexpr uint64_t kMaxSingleAlloc = 0x08000000ULL; // 128 MB cap per allocation
 static constexpr uint64_t kHeapHdrMagic   = 0x4C4F4B4F48454150ULL; // "LOKOHEAP"
+static constexpr uint64_t kHeapFreeMagic  = 0x4C4F4B4F46524545ULL; // "LOKOFREE"
 
 uint64_t allocGuestCStr(HleDispatchContext& ctx, const std::string& val) {
     const size_t need = val.size() + 1u;
@@ -59,24 +60,77 @@ uint64_t allocGuestCStr(HleDispatchContext& ctx, const std::string& val) {
 }
 
 uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, uint64_t align = 16ULL) {
-    if (size > kMaxSingleAlloc) return 0;
+    if (size > kMaxSingleAlloc) {
+        ctx.heapOomCount++;
+        return 0;
+    }
     const uint64_t effAlign = (align >= 16ULL && align <= 0x10000ULL && (align & (align - 1ULL)) == 0) ? align : 16ULL;
     const uint64_t aligned = (size == 0) ? 16ULL : ((size + 15ULL) & ~15ULL);
-    if (aligned > kMaxSingleAlloc) return 0;
+    if (aligned > kMaxSingleAlloc) {
+        ctx.heapOomCount++;
+        return 0;
+    }
     const uint64_t memSize = ctx.cpu.memorySize();
+    uint8_t* mem = ctx.cpu.memoryBase();
+
+    // Track large allocations (>= 1 MB) to diagnose init-phase heap pressure
+    if (aligned >= 0x00100000ULL) {
+        ctx.heapBigAllocCount++;
+        ctx.heapBigAllocBytes += aligned;
+        ctx.heapLastBigCallerLr = ctx.cpu.state().x[30];
+    }
+    if (aligned > ctx.heapMaxSingleAlloc) {
+        ctx.heapMaxSingleAlloc = aligned;
+    }
+
+    // Attempt free-list best-fit reuse before bumping nextHeapAddr
+    size_t bestIdx = ctx.heapFreeList.size();
+    uint64_t bestSz = ~0ULL;
+    for (size_t i = 0; i < ctx.heapFreeList.size(); ++i) {
+        const auto& blk = ctx.heapFreeList[i];
+        if (blk.size >= aligned && (blk.ptr % effAlign) == 0 && blk.size < bestSz) {
+            if (blk.size <= aligned + (aligned >> 1) + 4096ULL) {
+                bestIdx = i;
+                bestSz = blk.size;
+                if (blk.size == aligned) break;
+            }
+        }
+    }
+    if (bestIdx < ctx.heapFreeList.size()) {
+        const GuestFreeBlock blk = ctx.heapFreeList[bestIdx];
+        ctx.heapFreeList[bestIdx] = ctx.heapFreeList.back();
+        ctx.heapFreeList.pop_back();
+        if (inGuestRange(blk.ptr - 16ULL, 16ULL, memSize) && inGuestRange(blk.ptr, blk.size, memSize)) {
+            std::memcpy(mem + blk.ptr - 8ULL, &kHeapHdrMagic, 8);
+            if (zeroInit) {
+                std::memset(mem + blk.ptr, 0, static_cast<size_t>(aligned));
+            }
+            ctx.heapReusedCount++;
+            ctx.heapReusedBytes += blk.size;
+            return blk.ptr;
+        }
+    }
+
     if (ctx.nextHeapAddr > ctx.heapArenaEnd || ctx.heapArenaEnd - ctx.nextHeapAddr < 16ULL) {
+        ctx.heapOomCount++;
         return 0;
     }
     const uint64_t afterHdr = ctx.nextHeapAddr + 16ULL;
     const uint64_t rem = afterHdr % effAlign;
     const uint64_t pad = (rem == 0) ? 0ULL : (effAlign - rem);
-    if (ctx.heapArenaEnd - afterHdr < pad) return 0;
-    const uint64_t outPtr = afterHdr + pad;
-    if (ctx.heapArenaEnd - outPtr < aligned || !inGuestRange(outPtr, aligned, memSize)) {
+    if (ctx.heapArenaEnd - afterHdr < pad) {
+        ctx.heapOomCount++;
         return 0;
     }
-    if (!inGuestRange(outPtr - 16ULL, 16ULL, memSize)) return 0;
-    uint8_t* mem = ctx.cpu.memoryBase();
+    const uint64_t outPtr = afterHdr + pad;
+    if (ctx.heapArenaEnd - outPtr < aligned || !inGuestRange(outPtr, aligned, memSize)) {
+        ctx.heapOomCount++;
+        return 0;
+    }
+    if (!inGuestRange(outPtr - 16ULL, 16ULL, memSize)) {
+        ctx.heapOomCount++;
+        return 0;
+    }
     std::memcpy(mem + outPtr - 16ULL, &aligned, 8);
     std::memcpy(mem + outPtr - 8ULL, &kHeapHdrMagic, 8);
     ctx.nextHeapAddr = outPtr + aligned;
@@ -100,6 +154,20 @@ uint64_t getGuestAllocSize(const HleDispatchContext& ctx, uint64_t ptr) {
     std::memcpy(&sz, mem + ptr - 16ULL, 8);
     if (sz > kMaxSingleAlloc || sz > (ctx.heapArenaEnd - ptr)) return 0;
     return sz;
+}
+
+bool freeGuestHeap(HleDispatchContext& ctx, uint64_t ptr) {
+    const uint64_t sz = getGuestAllocSize(ctx, ptr);
+    if (sz == 0) return false;
+    uint8_t* mem = ctx.cpu.memoryBase();
+    std::memcpy(mem + ptr - 8ULL, &kHeapFreeMagic, 8);
+    ctx.heapFreeCount++;
+    ctx.heapFreedBytes += sz;
+    // Always retain large (>= 4 KB) freed blocks so 8 MB buffers are recycled; cap tiny blocks.
+    if (sz >= 4096ULL || ctx.heapFreeList.size() < 4096u) {
+        ctx.heapFreeList.push_back(GuestFreeBlock{ptr, sz});
+    }
+    return true;
 }
 
 bool readObjcStrOrCFStr(HleDispatchContext& ctx, uint64_t handle, std::string& outVal) {
@@ -952,8 +1020,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_free" || symName == "_malloc_zone_free") {
         const uint64_t p = (symName == "_malloc_zone_free") ? st.x[1] : st.x[0];
+        const bool reclaimed = (p != 0) && freeGuestHeap(ctx, p);
         std::ostringstream sn;
-        sn << "HLE " << symName << "(0x" << std::hex << p << ")";
+        sn << "HLE " << symName << "(0x" << std::hex << p << ")" << (reclaimed ? " [freed]" : "");
         logHle(ctx, sn.str());
         ctx.cpu.resumeFromShim(0);
         return true;
@@ -970,6 +1039,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 const size_t copyCap = static_cast<size_t>(std::min<uint64_t>(newSz, maxAvail));
                 if (copyCap > 0 && inGuestRange(oldPtr, copyCap, memSize) && inGuestRange(newPtr, copyCap, memSize)) {
                     std::memcpy(mem + newPtr, mem + oldPtr, copyCap);
+                }
+                if (oldSz > 0 && oldPtr != newPtr) {
+                    freeGuestHeap(ctx, oldPtr);
                 }
             }
             sn << "HLE " << symName << "(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> 0x" << std::hex << newPtr;

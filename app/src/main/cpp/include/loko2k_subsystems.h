@@ -213,6 +213,11 @@ private:
     std::vector<PendingThreadEntry> pendingThreads_;
 };
 
+struct GuestFreeBlock {
+    uint64_t ptr = 0;
+    uint64_t size = 0;
+};
+
 struct HleDispatchContext {
     IosRuntime& runtime;
     Arm64Engine& cpu;
@@ -226,6 +231,16 @@ struct HleDispatchContext {
     size_t timeZoneLogCount = 0;
     size_t memcmpLogCount = 0;
     size_t allocLogCount = 0;
+    std::vector<GuestFreeBlock> heapFreeList;
+    size_t heapFreeCount = 0;
+    size_t heapReusedCount = 0;
+    uint64_t heapFreedBytes = 0;
+    uint64_t heapReusedBytes = 0;
+    uint64_t heapBigAllocCount = 0;
+    uint64_t heapBigAllocBytes = 0;
+    uint64_t heapMaxSingleAlloc = 0;
+    uint64_t heapLastBigCallerLr = 0;
+    size_t heapOomCount = 0;
 };
 
 // Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)

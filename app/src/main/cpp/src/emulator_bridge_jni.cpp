@@ -976,6 +976,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " | steps=" + std::to_string(initStepsUsed) +
                    " | initMs=" + std::to_string(initElapsedMs) +
                    " | heap=" + std::to_string(heapUsedMB) + "/" + std::to_string(heapCapMB) + "MB ===\n";
+            {
+                std::ostringstream hds;
+                hds << "  -> Init heap stats: frees=" << hleCtx.heapFreeCount
+                    << " (" << (hleCtx.heapFreedBytes / (1024ULL * 1024ULL)) << "MB)"
+                    << " reused=" << hleCtx.heapReusedCount
+                    << " (" << (hleCtx.heapReusedBytes / (1024ULL * 1024ULL)) << "MB)"
+                    << " big>=1MB=" << hleCtx.heapBigAllocCount
+                    << " (" << (hleCtx.heapBigAllocBytes / (1024ULL * 1024ULL)) << "MB)"
+                    << " max=" << (hleCtx.heapMaxSingleAlloc / (1024ULL * 1024ULL)) << "MB"
+                    << " lastBigLR=0x" << std::hex << hleCtx.heapLastBigCallerLr << std::dec
+                    << " oom=" << hleCtx.heapOomCount << "\n";
+                out += hds.str();
+            }
             inInitPhase = false;
             mainStartMs = initEndMs;
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
@@ -1018,6 +1031,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (resolveChainedImportName(img, x16, sym16)) {
                 td << "  Last X16 bind: " << sym16 << "\n";
             }
+        }
+        if (stepErr.find("feedfa") != std::string::npos) {
+            td << "  HINT: 0x100000cfeedfacf is MH_MAGIC_64+CPU_TYPE_ARM64 at guest offset 0x0 (likely a prior NULL pointer dereference).\n";
         }
         return td.str();
     };
@@ -2601,6 +2617,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " wait/join=" + std::to_string(pthreadWaitCount) +
                " sleep/yield=" + std::to_string(sleepYieldCount) +
                " timeQueries=" + std::to_string(timeQueryCount) + "\n";
+    }
+    if (hleCtx.heapFreeCount > 0 || hleCtx.heapBigAllocCount > 0 || hleCtx.heapOomCount > 0) {
+        std::ostringstream hfs;
+        hfs << "  -> HLE heap stats: frees=" << hleCtx.heapFreeCount
+            << " (" << (hleCtx.heapFreedBytes / (1024ULL * 1024ULL)) << "MB)"
+            << " reused=" << hleCtx.heapReusedCount
+            << " (" << (hleCtx.heapReusedBytes / (1024ULL * 1024ULL)) << "MB)"
+            << " big>=1MB=" << hleCtx.heapBigAllocCount
+            << " (" << (hleCtx.heapBigAllocBytes / (1024ULL * 1024ULL)) << "MB)"
+            << " max=" << (hleCtx.heapMaxSingleAlloc / (1024ULL * 1024ULL)) << "MB"
+            << " lastBigLR=0x" << std::hex << hleCtx.heapLastBigCallerLr << std::dec
+            << " oom=" << hleCtx.heapOomCount << "\n";
+        out += hfs.str();
     }
     if (pageSampleTotal > 0) {
         std::vector<PageSample> activePages;
