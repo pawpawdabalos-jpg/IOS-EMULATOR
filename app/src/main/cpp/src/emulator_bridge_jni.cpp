@@ -1094,7 +1094,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             if (inInitPhase) {
                                 initTrapCount++;
                                 if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
-                                    std::string symInfo = sym.name.empty() ? "" : (" sym=" + sym.name);
+                                    std::string symInfo;
+                                    if (!sym.name.empty()) {
+                                        symInfo = " sym=" + sym.name +
+                                                  " lib=" + std::to_string(sym.libOrdinal) +
+                                                  (sym.weakImport ? "(weak)" : "");
+                                    }
                                     std::ostringstream itl;
                                     itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                                         << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"

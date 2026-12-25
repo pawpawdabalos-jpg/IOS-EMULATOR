@@ -4,6 +4,7 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 namespace loko2k {
@@ -22,6 +23,9 @@ constexpr uint32_t kLcReexportDylib = 0x8000001F;
 constexpr uint32_t kLcRpath = 0x8000001C;
 constexpr uint32_t kLcEncryptionInfo64 = 0x2C;
 constexpr uint32_t kLcMain = 0x80000028;
+constexpr uint32_t kLcDyldInfo = 0x22;
+constexpr uint32_t kLcDyldInfoOnly = 0x80000022;
+constexpr uint32_t kLcDyldExportsTrie = 0x80000033;
 constexpr uint32_t kLcDyldChainedFixups = 0x80000034;
 
 uint32_t bswap32(uint32_t v) {
@@ -119,6 +123,88 @@ struct Section64 {
     uint32_t reserved2;
     uint32_t reserved3;
 };
+
+bool readUleb128(const uint8_t* buf, size_t size, size_t& pos, uint64_t& out) {
+    out = 0;
+    uint32_t shift = 0;
+    while (pos < size) {
+        const uint8_t byte = buf[pos++];
+        if (shift >= 64u) return false;
+        out |= static_cast<uint64_t>(byte & 0x7Fu) << shift;
+        if ((byte & 0x80u) == 0u) return true;
+        shift += 7u;
+    }
+    return false;
+}
+
+void parseExportTrie(
+    const uint8_t* trieBuf,
+    size_t trieSize,
+    uint64_t textRelBase,
+    size_t guestMemorySize,
+    std::unordered_map<std::string, uint64_t>& outExports
+) {
+    if (!trieBuf || trieSize == 0) return;
+    struct Frame {
+        size_t offset;
+        std::string prefix;
+    };
+    std::vector<Frame> stack;
+    stack.reserve(1024u);
+    stack.push_back(Frame{0u, ""});
+    constexpr size_t kMaxNodes = 250000u;
+    constexpr size_t kMaxPrefixLen = 512u;
+    size_t visited = 0;
+    while (!stack.empty() && visited < kMaxNodes) {
+        Frame cur = std::move(stack.back());
+        stack.pop_back();
+        visited++;
+        if (cur.offset >= trieSize) continue;
+        size_t pos = cur.offset;
+        uint64_t termSize = 0;
+        if (!readUleb128(trieBuf, trieSize, pos, termSize)) continue;
+        if (termSize > trieSize - pos) continue;
+        const size_t childrenPos = pos + static_cast<size_t>(termSize);
+        if (termSize != 0u && !cur.prefix.empty()) {
+            size_t tpos = pos;
+            uint64_t flags = 0;
+            if (readUleb128(trieBuf, childrenPos, tpos, flags)) {
+                const bool isReexport = (flags & 0x08u) != 0u;
+                const uint64_t kind = flags & 0x03u;
+                if (!isReexport && (kind == 0u || kind == 1u)) { // REGULAR or THREAD_LOCAL
+                    uint64_t symOff = 0;
+                    if (readUleb128(trieBuf, childrenPos, tpos, symOff)) {
+                        const uint64_t guestOff = textRelBase + symOff;
+                        if (guestOff < guestMemorySize) {
+                            outExports.emplace(cur.prefix, guestOff);
+                        }
+                    }
+                }
+            }
+        }
+        if (childrenPos >= trieSize) continue;
+        const uint8_t childCount = trieBuf[childrenPos];
+        size_t cpos = childrenPos + 1u;
+        for (uint8_t ci = 0; ci < childCount && cpos < trieSize; ++ci) {
+            const size_t labelStart = cpos;
+            while (cpos < trieSize && trieBuf[cpos] != 0u && (cpos - labelStart) < kMaxPrefixLen) {
+                cpos++;
+            }
+            if (cpos >= trieSize || trieBuf[cpos] != 0u) break;
+            const size_t labelLen = cpos - labelStart;
+            cpos++; // skip NUL
+            uint64_t childOff = 0;
+            if (!readUleb128(trieBuf, trieSize, cpos, childOff)) break;
+            if (childOff < trieSize && cur.prefix.size() + labelLen <= kMaxPrefixLen) {
+                std::string nextPrefix;
+                nextPrefix.reserve(cur.prefix.size() + labelLen);
+                nextPrefix.append(cur.prefix);
+                nextPrefix.append(reinterpret_cast<const char*>(trieBuf + labelStart), labelLen);
+                stack.push_back(Frame{static_cast<size_t>(childOff), std::move(nextPrefix)});
+            }
+        }
+    }
+}
 } // namespace
 
 MachOImage MachOLoader::parseFile(const std::string& path) {
@@ -236,6 +322,22 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
             SymtabCommand st{};
             std::memcpy(&st, cmdBuf.data() + cursor, sizeof(st));
             img.symtabCount = st.nsyms;
+        } else if (lc.cmd == kLcDyldExportsTrie && lc.cmdsize >= sizeof(LinkeditDataCommand)) {
+            LinkeditDataCommand ld{};
+            std::memcpy(&ld, cmdBuf.data() + cursor, sizeof(ld));
+            img.exportsTrieOffset = ld.dataoff;
+            img.exportsTrieSize = ld.datasize;
+        } else if ((lc.cmd == kLcDyldInfo || lc.cmd == kLcDyldInfoOnly) && lc.cmdsize >= 48) {
+            if (img.exportsTrieSize == 0) {
+                uint32_t expOff = 0;
+                uint32_t expSize = 0;
+                std::memcpy(&expOff, cmdBuf.data() + cursor + 40, 4);
+                std::memcpy(&expSize, cmdBuf.data() + cursor + 44, 4);
+                if (expSize > 0) {
+                    img.exportsTrieOffset = expOff;
+                    img.exportsTrieSize = expSize;
+                }
+            }
         } else if (lc.cmd == kLcDyldChainedFixups && lc.cmdsize >= sizeof(LinkeditDataCommand)) {
             LinkeditDataCommand ld{};
             std::memcpy(&ld, cmdBuf.data() + cursor, sizeof(ld));
@@ -334,10 +436,13 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
                             uint32_t nameOffset = 0;
                             if (fh.importsFormat == 3) {
                                 uint64_t raw64 = 0;
+                                int64_t add64 = 0;
                                 std::memcpy(&raw64, impBuf.data() + off, sizeof(raw64));
+                                std::memcpy(&add64, impBuf.data() + off + 8, sizeof(add64));
                                 const uint16_t ord16 = static_cast<uint16_t>(raw64 & 0xFFFFu);
                                 ci.libOrdinal = (ord16 >= 0xFFF0u) ? static_cast<int16_t>(ord16) : static_cast<int32_t>(ord16);
                                 ci.weakImport = ((raw64 >> 16) & 1u) != 0;
+                                ci.addend = add64;
                                 nameOffset = static_cast<uint32_t>((raw64 >> 32) & 0xFFFFFFFFULL);
                             } else {
                                 uint32_t raw32 = 0;
@@ -346,6 +451,11 @@ MachOImage MachOLoader::parseFile(const std::string& path) {
                                 ci.libOrdinal = (ord8 >= 0xF0u) ? static_cast<int8_t>(ord8) : static_cast<int32_t>(ord8);
                                 ci.weakImport = ((raw32 >> 8) & 1u) != 0;
                                 nameOffset = (raw32 >> 9) & 0x7FFFFFu;
+                                if (fh.importsFormat == 2) {
+                                    int32_t add32 = 0;
+                                    std::memcpy(&add32, impBuf.data() + off + 4, sizeof(add32));
+                                    ci.addend = static_cast<int64_t>(add32);
+                                }
                             }
 
                             if (nameOffset < symBytesRead) {
@@ -436,7 +546,22 @@ MapReport MachOLoader::mapSegments(
         }
     }
 
-    // Apply real DYLD_CHAINED_PTR_64_OFFSET (fmt=6) rebases while preserving bind tags (bit 63 == 1)
+    // Parse LC_DYLD_EXPORTS_TRIE / LC_DYLD_INFO exports so self/flat-lookup chained binds resolve cleanly
+    const uint64_t exportTextBase = (image.textVmAddr >= baseVm) ? (image.textVmAddr - baseVm) : 0ULL;
+    std::unordered_map<std::string, uint64_t> selfExports;
+    if (image.exportsTrieSize > 0 && image.exportsTrieSize <= 32u * 1024u * 1024u) {
+        file.clear();
+        file.seekg(static_cast<std::streamoff>(image.sliceFileOffset + static_cast<uint64_t>(image.exportsTrieOffset)), std::ios::beg);
+        std::vector<uint8_t> trieBuf(image.exportsTrieSize);
+        file.read(reinterpret_cast<char*>(trieBuf.data()), static_cast<std::streamsize>(trieBuf.size()));
+        const size_t trieRead = static_cast<size_t>(file.gcount());
+        if (trieRead > 0) {
+            parseExportTrie(trieBuf.data(), trieRead, exportTextBase, guestMemorySize, selfExports);
+            report.exportsParsed = static_cast<uint32_t>(selfExports.size());
+        }
+    }
+
+    // Apply real DYLD_CHAINED_PTR_64_OFFSET (fmt=6) rebases and resolve self/flat-lookup binds
     if (image.hasChainedFixups && image.chainedPointerFormat == 6 && image.chainedFixupsSize >= sizeof(ChainedFixupsHeader)) {
         const uint64_t fixupsPos = image.sliceFileOffset + static_cast<uint64_t>(image.chainedFixupsOffset);
         file.clear();
@@ -501,6 +626,28 @@ MapReport MachOLoader::mapSegments(
                             const uint32_t nextStride = static_cast<uint32_t>((raw >> 51) & 0xFFFu);
                             if (isBind) {
                                 report.bindsDetected++;
+                                if (!selfExports.empty()) {
+                                    const uint32_t ordinal = static_cast<uint32_t>(raw & 0x00FFFFFFULL);
+                                    if (ordinal < image.chainedImports.size()) {
+                                        const auto& ci = image.chainedImports[ordinal];
+                                        if (ci.libOrdinal <= 0 && !ci.name.empty()) {
+                                            auto it = selfExports.find(ci.name);
+                                            if (it != selfExports.end()) {
+                                                const int64_t addend = (image.chainedImportsFormat == 1)
+                                                    ? static_cast<int64_t>((raw >> 24) & 0xFFULL)
+                                                    : ci.addend;
+                                                const uint64_t resolved = it->second + static_cast<uint64_t>(addend);
+                                                const bool noWrap = (addend >= 0)
+                                                    ? (resolved >= it->second)
+                                                    : (resolved <= it->second);
+                                                if (noWrap && resolved < guestMemorySize) {
+                                                    std::memcpy(guestMemoryBase + cursorOff, &resolved, 8);
+                                                    report.selfBindsResolved++;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 const uint64_t target = raw & 0x0000000FFFFFFFFFULL;
                                 const uint64_t high8 = (raw >> 36) & 0xFFULL;
@@ -540,6 +687,9 @@ MapReport MachOLoader::mapSegments(
             }
         }
         oss << "| Rebases=" << report.rebasesApplied << " Binds=" << report.bindsDetected;
+        if (report.exportsParsed > 0 || report.selfBindsResolved > 0) {
+            oss << " Exports=" << report.exportsParsed << " SelfBinds=" << report.selfBindsResolved;
+        }
         if (report.multiStartsApplied > 0 || report.multiStartsSkipped > 0) {
             oss << " MultiOK=" << report.multiStartsApplied << " MultiSkip=" << report.multiStartsSkipped;
         }

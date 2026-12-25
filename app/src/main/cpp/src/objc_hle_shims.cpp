@@ -696,7 +696,9 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     if (symName == "_kCFAllocatorSystemDefault" || symName == "_kCFAllocatorMalloc" ||
         symName == "_kCFAllocatorMallocZone" || symName == "_kCFTypeDictionaryKeyCallBacks" ||
         symName == "_kCFTypeDictionaryValueCallBacks" || symName == "_kCFTypeArrayCallBacks" ||
-        symName == "_kCFTypeSetCallBacks" || symName == "_kCFTypeBagCallBacks") {
+        symName == "_kCFTypeSetCallBacks" || symName == "_kCFTypeBagCallBacks" ||
+        symName == "__NSConcreteGlobalBlock" || symName == "__NSConcreteStackBlock" ||
+        symName == "__NSConcreteMallocBlock") {
         const uint64_t h = ctx.runtime.getOrCreateSingleton(symName);
         ctx.cpu.completeDataBindLoad(destReg, h);
         return true;
@@ -1872,6 +1874,66 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "___cxa_pure_virtual") {
         logHle(ctx, "HLE ___cxa_pure_virtual() -> halted");
         outHalted = true;
+        return true;
+    }
+
+    // === Apple Blocks Runtime & ARC Return-Value Helpers (libSystem.B / libobjc) ===
+    if (symName == "__Block_object_dispose") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "__Block_object_assign") {
+        const uint64_t dest = st.x[0];
+        uint64_t src = st.x[1];
+        const uint32_t flags = static_cast<uint32_t>(st.x[2] & 0x1Fu);
+        if (flags == 8u && src != 0 && inGuestRange(src + 8ULL, 8ULL, memSize)) {
+            // BLOCK_FIELD_IS_BYREF: follow __forwarding pointer at offset +8
+            uint64_t forwarding = 0;
+            std::memcpy(&forwarding, mem + src + 8ULL, 8);
+            if (forwarding != 0 && forwarding < memSize) src = forwarding;
+        }
+        if (dest != 0 && inGuestRange(dest, 8ULL, memSize)) {
+            std::memcpy(mem + dest, &src, 8);
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "__Block_copy") {
+        const uint64_t blk = st.x[0];
+        if (blk == 0) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        // Try copying stack block payload using Block_layout->descriptor->size
+        if (inGuestRange(blk, 32ULL, memSize)) {
+            uint64_t descPtr = 0;
+            std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+            if (descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                uint64_t blkSize = 0;
+                std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                    const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                    if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                        std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                        ctx.cpu.resumeFromShim(heapBlk);
+                        return true;
+                    }
+                }
+            }
+        }
+        ctx.cpu.resumeFromShim(blk);
+        return true;
+    }
+    if (symName == "__Block_release") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_objc_retainAutoreleasedReturnValue" ||
+        symName == "_objc_unsafeClaimAutoreleasedReturnValue" ||
+        symName == "_objc_retainAutoreleaseReturnValue" ||
+        symName == "_objc_autoreleaseReturnValue" ||
+        symName == "_objc_retainAutorelease") {
+        ctx.cpu.resumeFromShim(st.x[0]);
         return true;
     }
 

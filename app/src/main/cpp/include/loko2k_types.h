@@ -71,6 +71,7 @@ struct ChainedImport {
     std::string name;
     int32_t libOrdinal = 0;
     bool weakImport = false;
+    int64_t addend = 0;
 };
 
 struct MachOImage {
@@ -86,6 +87,8 @@ struct MachOImage {
     uint32_t chainedImportCount = 0;
     uint32_t chainedImportsFormat = 0;
     uint32_t chainedPointerFormat = 0;
+    uint32_t exportsTrieOffset = 0;
+    uint32_t exportsTrieSize = 0;
     uint64_t entryPointOffset = 0;
     uint64_t textVmAddr = 0;
     uint64_t sliceFileOffset = 0;
@@ -109,6 +112,8 @@ struct MapReport {
     uint32_t bindsDetected = 0;
     uint32_t multiStartsApplied = 0;
     uint32_t multiStartsSkipped = 0;
+    uint32_t exportsParsed = 0;
+    uint32_t selfBindsResolved = 0;
     uint64_t entryGuestOffset = 0;
     std::vector<uint64_t> initFuncOffsets;
     std::string summary;
