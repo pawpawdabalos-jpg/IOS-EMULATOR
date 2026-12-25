@@ -3586,6 +3586,143 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // NEON Scalar DUP <V><d>, <Vn>.<T>[<index>] (alias MOV B/H/S/D; fixes 0x5e0c0403 = MOV S3, V0.S[1])
+    if ((insn & 0xFFE0FC00u) == 0x5E000400u) {
+        const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        size_t eb = 0, idx = 0;
+        const char* pfx = "B";
+        if (imm5 & 1u) { eb = 1u; idx = imm5 >> 1; pfx = "B"; }
+        else if (imm5 & 2u) { eb = 2u; idx = imm5 >> 2; pfx = "H"; }
+        else if (imm5 & 4u) { eb = 4u; idx = imm5 >> 3; pfx = "S"; }
+        else if (imm5 & 8u) { eb = 8u; idx = imm5 >> 4; pfx = "D"; }
+        if (eb != 0u && (idx + 1u) * eb <= 16u) {
+            uint8_t src[16]{}, dst[16]{};
+            std::memcpy(src, &state_.v[rn].lo, 8);
+            std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            std::memcpy(dst, src + idx * eb, eb);
+            std::memcpy(&state_.v[rd].lo, dst, 8);
+            state_.v[rd].hi = 0ULL;
+            tr << "MOV " << pfx << rd << ", V" << rn << "." << pfx << "[" << idx << "]";
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON Scalar & Vector FP multiply / FMA by element: FMLA / FMLS / FMUL / FMULX (.S/.2S/.4S/.D/.2D)
+    if ((insn & 0x8F800400u) == 0x0F800000u) {
+        const bool isScalar = (insn & 0x10000000u) != 0;
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t bitL = (insn >> 21) & 1u;
+        const uint32_t bitM = (insn >> 20) & 1u;
+        const uint32_t rm4 = (insn >> 16) & 0xFu;
+        const uint32_t rm = (bitM << 4) | rm4;
+        const uint32_t opcode = (insn >> 12) & 0xFu;
+        const uint32_t bitH = (insn >> 11) & 1u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const bool validWidth = isScalar ? isQ : (!isD || isQ);
+        const bool validIdx = !isD || (bitL == 0u);
+        const bool isFmla = (!isU && opcode == 0x1u);
+        const bool isFmls = (!isU && opcode == 0x5u);
+        const bool isFmul = (!isU && opcode == 0x9u);
+        const bool isFmulx = (isU && opcode == 0x9u);
+        if (validWidth && validIdx && (isFmla || isFmls || isFmul || isFmulx)) {
+            const size_t idx = isD ? static_cast<size_t>(bitH) : static_cast<size_t>((bitH << 1) | bitL);
+            uint8_t srcN[16]{}, srcM[16]{}, dst[16]{};
+            std::memcpy(srcN, &state_.v[rn].lo, 8); std::memcpy(srcN + 8, &state_.v[rn].hi, 8);
+            std::memcpy(srcM, &state_.v[rm].lo, 8); std::memcpy(srcM + 8, &state_.v[rm].hi, 8);
+            std::memcpy(dst, &state_.v[rd].lo, 8); std::memcpy(dst + 8, &state_.v[rd].hi, 8);
+            const size_t lanes = isScalar ? 1u : (isD ? 2u : (isQ ? 4u : 2u));
+            if (isD) {
+                double m = 0.0;
+                std::memcpy(&m, srcM + idx * 8u, 8);
+                uint8_t out[16]{};
+                if (!isScalar) std::memcpy(out, dst, 16);
+                for (size_t i = 0; i < lanes; ++i) {
+                    double a = 0.0, d = 0.0;
+                    std::memcpy(&a, srcN + i * 8u, 8);
+                    std::memcpy(&d, dst + i * 8u, 8);
+                    double r = 0.0;
+                    if (isFmla) r = std::fma(a, m, d);
+                    else if (isFmls) r = std::fma(-a, m, d);
+                    else if (isFmulx && ((a == 0.0 && std::isinf(m)) || (std::isinf(a) && m == 0.0))) {
+                        r = std::copysign(2.0, a * m);
+                    } else {
+                        r = a * m;
+                    }
+                    std::memcpy(out + i * 8u, &r, 8);
+                }
+                std::memcpy(&state_.v[rd].lo, out, 8);
+                std::memcpy(&state_.v[rd].hi, out + 8, 8);
+            } else {
+                float m = 0.0f;
+                std::memcpy(&m, srcM + idx * 4u, 4);
+                uint8_t out[16]{};
+                if (!isScalar && isQ) std::memcpy(out, dst, 16);
+                for (size_t i = 0; i < lanes; ++i) {
+                    float a = 0.0f, d = 0.0f;
+                    std::memcpy(&a, srcN + i * 4u, 4);
+                    std::memcpy(&d, dst + i * 4u, 4);
+                    float r = 0.0f;
+                    if (isFmla) r = std::fmaf(a, m, d);
+                    else if (isFmls) r = std::fmaf(-a, m, d);
+                    else if (isFmulx && ((a == 0.0f && std::isinf(m)) || (std::isinf(a) && m == 0.0f))) {
+                        r = std::copysignf(2.0f, a * m);
+                    } else {
+                        r = a * m;
+                    }
+                    std::memcpy(out + i * 4u, &r, 4);
+                }
+                std::memcpy(&state_.v[rd].lo, out, 8);
+                std::memcpy(&state_.v[rd].hi, out + 8, 8);
+            }
+            const char* mnem = isFmla ? "FMLA" : (isFmls ? "FMLS" : (isFmulx ? "FMULX" : "FMUL"));
+            tr << mnem << " V" << rd << ", V" << rn << ", V" << rm << (isD ? ".D[" : ".S[") << idx << "]";
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
+    // NEON Scalar Pairwise FADDP Sd, Vn.2S / Dd, Vn.2D
+    if ((insn & 0xFFBFFC00u) == 0x7E30D800u) {
+        const bool isD = (insn & 0x00400000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (isD) {
+            double a = 0.0, b = 0.0;
+            std::memcpy(&a, &state_.v[rn].lo, 8);
+            std::memcpy(&b, &state_.v[rn].hi, 8);
+            const double r = a + b;
+            std::memcpy(&state_.v[rd].lo, &r, 8);
+            state_.v[rd].hi = 0ULL;
+            tr << "FADDP D" << rd << ", V" << rn << ".2D";
+        } else {
+            uint32_t ba = static_cast<uint32_t>(state_.v[rn].lo & 0xFFFFFFFFULL);
+            uint32_t bb = static_cast<uint32_t>((state_.v[rn].lo >> 32) & 0xFFFFFFFFULL);
+            float a = 0.0f, b = 0.0f;
+            std::memcpy(&a, &ba, 4);
+            std::memcpy(&b, &bb, 4);
+            const float r = a + b;
+            uint32_t br = 0;
+            std::memcpy(&br, &r, 4);
+            state_.v[rd].lo = static_cast<uint64_t>(br);
+            state_.v[rd].hi = 0ULL;
+            tr << "FADDP S" << rd << ", V" << rn << ".2S";
+        }
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
     // SVC #imm16 (Darwin/iOS syscall trap)
     if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
         const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
