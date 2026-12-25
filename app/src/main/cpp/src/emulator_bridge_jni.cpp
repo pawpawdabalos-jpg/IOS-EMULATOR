@@ -5,7 +5,9 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
+#include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -897,7 +899,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return false;
     };
     constexpr size_t kTailRingCap = 64u;
-    std::array<std::string, kTailRingCap> tailPcRing{};
+    std::array<uint64_t, kTailRingCap> tailPcRing{};
+    std::array<uint32_t, kTailRingCap> tailInsnRing{};
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
@@ -910,13 +913,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t initTrapCount = 0;
     size_t initTimeoutCount = 0;
     int initStepsUsed = 0;
+    int initLoopIter = 0;
     int mainStepsExecuted = 0;
+    int mainNonStepIter = 0;
     bool hitStepBudget = false;
     int curInitSteps = 0;
     int mainHeadLogged = 0;
     constexpr int kMaxInitTotalSteps = 1800000;
+    constexpr int kMaxInitLoopIter = kMaxInitTotalSteps + 100000;
     constexpr int kMaxStepsPerInit = 45000;
     constexpr size_t kMaxInitTrapLogs = 15u;
+    auto nowMonotonicMs = []() -> int64_t {
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
+    };
+    const int64_t traceStartMs = nowMonotonicMs();
+    int64_t mainStartMs = traceStartMs;
     gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
     const loko2k::Arm64CpuState initBaseState = gCpu.state();
     size_t initLogMark = out.size();
@@ -934,6 +947,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " | skipped=" + std::to_string(skipped) +
                    " | steps=" + std::to_string(initStepsUsed) + " ===\n";
             inInitPhase = false;
+            mainStartMs = nowMonotonicMs();
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
             return;
@@ -980,9 +994,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     std::string traceLine;
     std::string stepErr;
-    const int maxLoopIter = (kMaxInitTotalSteps + 10000) + limit;
-    for (int i = 0; i < maxLoopIter; ++i) {
-        if (!inInitPhase && mainStepsExecuted >= limit) {
+    while (true) {
+        if (inInitPhase) {
+            if (++initLoopIter > kMaxInitLoopIter) {
+                initIdx = mapRep.initFuncOffsets.size();
+                beginNextInitOrMain();
+                continue;
+            }
+        } else if (mainStepsExecuted >= limit) {
             hitStepBudget = true;
             break;
         }
@@ -1013,6 +1032,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         beginNextInitOrMain();
                         continue;
                     }
+                    if (++mainNonStepIter > 100000) {
+                        out += "  -> Stop reason: LIFECYCLE_LOOP_GUARD\n";
+                        break;
+                    }
                     if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
@@ -1032,23 +1055,35 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     beginNextInitOrMain();
                     continue;
                 }
+                if (++mainNonStepIter > 100000) {
+                    out += "  -> Stop reason: LIFECYCLE_LOOP_GUARD\n";
+                    break;
+                }
                 if (tryAdvanceAppLifecycle()) continue;
                 out += "  -> Method returned cleanly to sentinel LR=0.\n";
                 break;
             }
         }
-        auto rc = gCpu.stepInstruction(traceLine, stepErr);
+        const bool wantTrace = (!inInitPhase && mainHeadLogged < 220);
+        const uint64_t preStepPc = gCpu.state().pc;
+        uint32_t preStepInsn = 0;
+        if (!inInitPhase && !wantTrace && gCpu.memoryBase() && preStepPc + 4 <= gCpu.memorySize()) {
+            std::memcpy(&preStepInsn, gCpu.memoryBase() + preStepPc, sizeof(preStepInsn));
+        }
+        auto rc = gCpu.stepInstruction(traceLine, stepErr, wantTrace);
         if (inInitPhase) {
             initStepsUsed++;
             curInitSteps++;
         } else {
             mainStepsExecuted++;
-            if (mainHeadLogged < 220) {
+            mainNonStepIter = 0;
+            if (wantTrace) {
                 out += "  " + traceLine + "\n";
                 mainHeadLogged++;
             } else {
                 suppressedPcLines++;
-                tailPcRing[tailWriteIdx] = std::move(traceLine);
+                tailPcRing[tailWriteIdx] = preStepPc;
+                tailInsnRing[tailWriteIdx] = preStepInsn;
                 tailWriteIdx = (tailWriteIdx + 1u) % kTailRingCap;
                 if (tailCount < kTailRingCap) tailCount++;
             }
@@ -2450,11 +2485,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             break;
         }
     }
+    const int64_t traceEndMs = nowMonotonicMs();
+    const int64_t totalElapsedMs = std::max<int64_t>(1LL, traceEndMs - traceStartMs);
+    const int64_t mainElapsedMs = std::max<int64_t>(1LL, traceEndMs - mainStartMs);
+    const int64_t mainStepsPerSec = (static_cast<int64_t>(mainStepsExecuted) * 1000LL) / mainElapsedMs;
     if (hitStepBudget) {
         out += "  -> Stop reason: STEP_BUDGET_REACHED (no trap; initSteps=" +
                std::to_string(initStepsUsed) + ", mainSteps=" +
                std::to_string(mainStepsExecuted) + ", budget=" +
-               std::to_string(limit) + ")\n";
+               std::to_string(limit) + ", elapsed=" +
+               std::to_string(totalElapsedMs) + "ms, mainSpeed=" +
+               std::to_string(mainStepsPerSec) + " steps/s)\n";
+    } else {
+        out += "  -> Exec timing: total=" + std::to_string(totalElapsedMs) +
+               "ms, main=" + std::to_string(mainElapsedMs) +
+               "ms, mainSpeed=" + std::to_string(mainStepsPerSec) +
+               " steps/s (initSteps=" + std::to_string(initStepsUsed) +
+               ", mainSteps=" + std::to_string(mainStepsExecuted) + ")\n";
     }
     if (bzeroCount > 16u || memsetCount > 16u || memcpyCount > 16u || strlenCount > 16u || strcmpCount > 16u) {
         out += "  -> HLE memory/string totals: _bzero=" + std::to_string(bzeroCount) +
@@ -2470,9 +2517,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         out += "--- Recent tail instructions (" + std::to_string(tailCount) +
                " of " + std::to_string(suppressedPcLines) + " post-head steps) ---\n";
         const size_t startIdx = (tailCount < kTailRingCap) ? 0u : tailWriteIdx;
+        std::ostringstream ts;
         for (size_t k = 0; k < tailCount; ++k) {
-            out += "  " + tailPcRing[(startIdx + k) % kTailRingCap] + "\n";
+            const size_t slot = (startIdx + k) % kTailRingCap;
+            ts << "  PC=0x" << std::hex << tailPcRing[slot]
+               << " [0x" << std::setw(8) << std::setfill('0') << tailInsnRing[slot]
+               << std::dec << "]\n";
         }
+        out += ts.str();
     }
     {
         const std::string vfsSummary = loko2k::formatGuestVfsSummary();

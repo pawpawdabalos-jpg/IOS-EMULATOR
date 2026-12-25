@@ -42,7 +42,7 @@ public:
     void shutdown();
     EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
     void enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
-    EngineStatus stepInstruction(std::string& outTrace, std::string& outError);
+    EngineStatus stepInstruction(std::string& outTrace, std::string& outError, bool wantTrace = true);
     void resumeFromShim(uint64_t returnValueX0);
     void resumeAt(uint64_t nextPc);
     void completeDataBindLoad(uint32_t destReg, uint64_t value);

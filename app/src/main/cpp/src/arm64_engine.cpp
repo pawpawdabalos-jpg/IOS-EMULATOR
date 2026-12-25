@@ -95,6 +95,43 @@ std::string formatMemAddrDetail(uint64_t addr, uint32_t rn, uint64_t base, int64
        << (off < 0 ? (0ULL - static_cast<uint64_t>(off)) : static_cast<uint64_t>(off));
     return eo.str();
 }
+
+struct FastTraceSink {
+    std::ostringstream* os = nullptr;
+
+    template <typename T>
+    inline FastTraceSink& operator<<(const T& val) {
+        if (__builtin_expect(os != nullptr, 0)) {
+            *os << val;
+        }
+        return *this;
+    }
+
+    inline FastTraceSink& operator<<(std::ostream& (*manip)(std::ostream&)) {
+        if (__builtin_expect(os != nullptr, 0)) {
+            *os << manip;
+        }
+        return *this;
+    }
+
+    inline FastTraceSink& operator<<(std::basic_ios<char>& (*manip)(std::basic_ios<char>&)) {
+        if (__builtin_expect(os != nullptr, 0)) {
+            *os << manip;
+        }
+        return *this;
+    }
+
+    inline FastTraceSink& operator<<(std::ios_base& (*manip)(std::ios_base&)) {
+        if (__builtin_expect(os != nullptr, 0)) {
+            *os << manip;
+        }
+        return *this;
+    }
+
+    inline std::string str() const {
+        return __builtin_expect(os != nullptr, 0) ? os->str() : std::string();
+    }
+};
 } // namespace
 
 Arm64Engine::~Arm64Engine() {
@@ -209,7 +246,7 @@ void Arm64Engine::restoreState(const Arm64CpuState& s) {
     lastTrapDestReg_ = 0;
 }
 
-EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError) {
+EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError, bool wantTrace) {
     if (!memoryBase_ || state_.pc + 4 > memorySize_) {
         outError = "ARM64 PC out of mapped guest memory bounds";
         state_.halted = true;
@@ -220,8 +257,14 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     uint32_t insn = 0;
     std::memcpy(&insn, memoryBase_ + curPc, sizeof(insn));
 
-    std::ostringstream tr;
-    tr << "PC=0x" << std::hex << curPc << " [0x" << std::setw(8) << std::setfill('0') << insn << std::dec << "] ";
+    thread_local std::ostringstream tlTrace;
+    FastTraceSink tr{wantTrace ? &tlTrace : nullptr};
+    if (__builtin_expect(wantTrace, 0)) {
+        tlTrace.str(std::string());
+        tlTrace.clear();
+        tlTrace << std::dec << "PC=0x" << std::hex << curPc
+                << " [0x" << std::setw(8) << std::setfill('0') << insn << std::dec << "] ";
+    }
 
     auto failMem = [&](const char* op, uint64_t addr, uint32_t rn, uint64_t base, int64_t off, uint32_t rt) -> EngineStatus {
         const std::string detail = formatMemAddrDetail(addr, rn, base, off);
@@ -297,7 +340,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         uint64_t val = (rm < 31) ? state_.x[rm] : 0;
         if (!sf) val &= 0xFFFFFFFFULL;
         if (rd < 31) state_.x[rd] = val;
-        tr << "MOV" << (sf ? " X" : " W") << rd << ", " << (rm < 31 ? (sf ? "X" : "W") + std::to_string(rm) : (sf ? "XZR" : "WZR"));
+        if (__builtin_expect(wantTrace, 0)) {
+            tr << "MOV" << (sf ? " X" : " W") << rd << ", ";
+            if (rm < 31) tr << (sf ? "X" : "W") << rm;
+            else tr << (sf ? "XZR" : "WZR");
+        }
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -855,7 +902,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         int32_t sval = 0;
         std::memcpy(&sval, memoryBase_ + addr, 4);
         if (rt < 31) state_.x[rt] = static_cast<uint64_t>(static_cast<int64_t>(sval));
-        tr << "LDRSW X" << rt << ", [" << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+        if (__builtin_expect(wantTrace, 0)) {
+            tr << "LDRSW X" << rt << ", [";
+            if (rn == 31) tr << "SP";
+            else tr << "X" << rn;
+            tr << ", #0x" << std::hex << off << "]";
+        }
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -1329,7 +1381,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         if (rt < 31) {
             state_.x[rt] = to64 ? static_cast<uint64_t>(sval) : static_cast<uint64_t>(static_cast<uint32_t>(sval));
         }
-        tr << (isHalf ? "LDRSH" : "LDRSB") << (to64 ? " X" : " W") << rt << ", [" << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
+        if (__builtin_expect(wantTrace, 0)) {
+            tr << (isHalf ? "LDRSH" : "LDRSB") << (to64 ? " X" : " W") << rt << ", [";
+            if (rn == 31) tr << "SP";
+            else tr << "X" << rn;
+            tr << ", #0x" << std::hex << off << "]";
+        }
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -1410,7 +1467,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         else if (a < b) nzcv = 0x80000000ULL;             // less: N=1
         else nzcv = 0x20000000ULL;                        // greater: C=1
         state_.pstate = (state_.pstate & ~0xF0000000ULL) | nzcv;
-        tr << "FCMP " << (isD ? "D" : "S") << rn << ", " << (isZero ? "#0.0" : (std::string(isD ? "D" : "S") + std::to_string(rm)));
+        if (__builtin_expect(wantTrace, 0)) {
+            tr << "FCMP " << (isD ? "D" : "S") << rn << ", ";
+            if (isZero) tr << "#0.0";
+            else tr << (isD ? "D" : "S") << rm;
+        }
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
@@ -2452,7 +2513,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
             std::memcpy(memoryBase_ + addr, &val, width);
         }
-        tr << (isLoad ? "LDAR" : "STLR") << "(sz=" << width << ") " << (rt < 31 ? "X" + std::to_string(rt) : "ZR");
+        if (__builtin_expect(wantTrace, 0)) {
+            tr << (isLoad ? "LDAR" : "STLR") << "(sz=" << width << ") ";
+            if (rt < 31) tr << "X" << rt;
+            else tr << "ZR";
+        }
         outTrace = tr.str();
         state_.pc += 4;
         state_.instructionsExecuted++;
