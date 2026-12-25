@@ -3704,14 +3704,122 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
-    // NEON Scalar Three-Same Integer: ADD, SUB, CMEQ, CMGT, CMGE, CMHI, CMHS (64b D)
+    // NEON Scalar Three-Same Integer (64b D) & FP (S/D):
+    //   Int: ADD, SUB, CMEQ, CMGT, CMGE, CMHI, CMHS
+    //   FP:  FABD, FMULX, FCMEQ, FCMGE, FCMGT, FACGE, FACGT, FRECPS, FRSQRTS
     if ((insn & 0xDF200400u) == 0x5E200400u) {
         const bool isU = (insn & 0x20000000u) != 0;
+        const bool bit23 = (insn & 0x00800000u) != 0;
+        const bool sz = (insn & 0x00400000u) != 0;
         const uint32_t size = (insn >> 22) & 0x3u;
         const uint32_t rm = (insn >> 16) & 0x1Fu;
         const uint32_t opc = (insn >> 11) & 0x1Fu;
         const uint32_t rn = (insn >> 5) & 0x1Fu;
         const uint32_t rd = insn & 0x1Fu;
+
+        if (opc == 0x1Au || opc == 0x1Bu || opc == 0x1Cu || opc == 0x1Du || opc == 0x1Fu) {
+            bool handled = false;
+            bool writeCmp = false;
+            bool cmpHit = false;
+            const char* mnem = "S3SF";
+            uint64_t outLo = 0ULL;
+            if (!sz) {
+                float fa = 0.0f, fb = 0.0f, fres = 0.0f;
+                const uint32_t ra = static_cast<uint32_t>(state_.v[rn].lo);
+                const uint32_t rb = static_cast<uint32_t>(state_.v[rm].lo);
+                std::memcpy(&fa, &ra, 4);
+                std::memcpy(&fb, &rb, 4);
+                if (opc == 0x1Au && isU && bit23) { fres = std::fabs(fa - fb); mnem = "FABD"; handled = true; }
+                else if (opc == 0x1Bu && !isU && !bit23) {
+                    fres = ((std::isinf(fa) && fb == 0.0f) || (fa == 0.0f && std::isinf(fb)))
+                        ? (std::signbit(fa) != std::signbit(fb) ? -2.0f : 2.0f)
+                        : (fa * fb);
+                    mnem = "FMULX";
+                    handled = true;
+                } else if (opc == 0x1Cu) {
+                    writeCmp = true;
+                    if (!isU && !bit23) { cmpHit = (fa == fb); mnem = "FCMEQ"; handled = true; }
+                    else if (isU && !bit23) { cmpHit = (fa >= fb); mnem = "FCMGE"; handled = true; }
+                    else if (isU && bit23) { cmpHit = (fa > fb); mnem = "FCMGT"; handled = true; }
+                } else if (opc == 0x1Du && isU) {
+                    writeCmp = true;
+                    if (!bit23) { cmpHit = (std::fabs(fa) >= std::fabs(fb)); mnem = "FACGE"; handled = true; }
+                    else { cmpHit = (std::fabs(fa) > std::fabs(fb)); mnem = "FACGT"; handled = true; }
+                } else if (opc == 0x1Fu && !isU) {
+                    if (!bit23) {
+                        fres = ((std::isinf(fa) && fb == 0.0f) || (fa == 0.0f && std::isinf(fb)))
+                            ? 2.0f : (2.0f - fa * fb);
+                        mnem = "FRECPS";
+                        handled = true;
+                    } else {
+                        fres = ((std::isinf(fa) && fb == 0.0f) || (fa == 0.0f && std::isinf(fb)))
+                            ? 1.5f : ((3.0f - fa * fb) * 0.5f);
+                        mnem = "FRSQRTS";
+                        handled = true;
+                    }
+                }
+                if (handled) {
+                    if (writeCmp) {
+                        outLo = cmpHit ? 0xFFFFFFFFULL : 0ULL;
+                    } else {
+                        uint32_t outBits = 0u;
+                        std::memcpy(&outBits, &fres, 4);
+                        outLo = static_cast<uint64_t>(outBits);
+                    }
+                }
+            } else {
+                double da = 0.0, db = 0.0, dres = 0.0;
+                std::memcpy(&da, &state_.v[rn].lo, 8);
+                std::memcpy(&db, &state_.v[rm].lo, 8);
+                if (opc == 0x1Au && isU && bit23) { dres = std::fabs(da - db); mnem = "FABD"; handled = true; }
+                else if (opc == 0x1Bu && !isU && !bit23) {
+                    dres = ((std::isinf(da) && db == 0.0) || (da == 0.0 && std::isinf(db)))
+                        ? (std::signbit(da) != std::signbit(db) ? -2.0 : 2.0)
+                        : (da * db);
+                    mnem = "FMULX";
+                    handled = true;
+                } else if (opc == 0x1Cu) {
+                    writeCmp = true;
+                    if (!isU && !bit23) { cmpHit = (da == db); mnem = "FCMEQ"; handled = true; }
+                    else if (isU && !bit23) { cmpHit = (da >= db); mnem = "FCMGE"; handled = true; }
+                    else if (isU && bit23) { cmpHit = (da > db); mnem = "FCMGT"; handled = true; }
+                } else if (opc == 0x1Du && isU) {
+                    writeCmp = true;
+                    if (!bit23) { cmpHit = (std::fabs(da) >= std::fabs(db)); mnem = "FACGE"; handled = true; }
+                    else { cmpHit = (std::fabs(da) > std::fabs(db)); mnem = "FACGT"; handled = true; }
+                } else if (opc == 0x1Fu && !isU) {
+                    if (!bit23) {
+                        dres = ((std::isinf(da) && db == 0.0) || (da == 0.0 && std::isinf(db)))
+                            ? 2.0 : (2.0 - da * db);
+                        mnem = "FRECPS";
+                        handled = true;
+                    } else {
+                        dres = ((std::isinf(da) && db == 0.0) || (da == 0.0 && std::isinf(db)))
+                            ? 1.5 : ((3.0 - da * db) * 0.5);
+                        mnem = "FRSQRTS";
+                        handled = true;
+                    }
+                }
+                if (handled) {
+                    if (writeCmp) {
+                        outLo = cmpHit ? ~0ULL : 0ULL;
+                    } else {
+                        std::memcpy(&outLo, &dres, 8);
+                    }
+                }
+            }
+            if (handled) {
+                state_.v[rd].lo = outLo;
+                state_.v[rd].hi = 0ULL;
+                const char regCh = sz ? 'D' : 'S';
+                tr << mnem << " " << regCh << rd << ", " << regCh << rn << ", " << regCh << rm;
+                outTrace = tr.str();
+                state_.pc += 4;
+                state_.instructionsExecuted++;
+                return EngineStatus::Ok;
+            }
+        }
+
         if (size == 3u) {
             const uint64_t ua = state_.v[rn].lo;
             const uint64_t ub = state_.v[rm].lo;
