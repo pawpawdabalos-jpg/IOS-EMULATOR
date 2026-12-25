@@ -253,6 +253,16 @@ void logHle(HleDispatchContext& ctx, const std::string& msg) {
             }
             return;
         }
+    } else if (msg.rfind("HLE _malloc", 0) == 0 || msg.rfind("HLE _calloc", 0) == 0 ||
+               msg.rfind("HLE _realloc", 0) == 0 || msg.rfind("HLE _free", 0) == 0 ||
+               msg.rfind("HLE _valloc", 0) == 0) {
+        ctx.allocLogCount++;
+        if (ctx.allocLogCount > 24u) {
+            if (ctx.allocLogCount == 25u) {
+                ctx.traceOut += "  -> (further _malloc/_calloc/_realloc/_free logs suppressed)\n";
+            }
+            return;
+        }
     }
     ctx.traceOut += "  -> " + msg + "\n";
 }

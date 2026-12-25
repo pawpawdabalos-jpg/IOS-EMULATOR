@@ -225,6 +225,7 @@ struct HleDispatchContext {
     std::string& traceOut;
     size_t timeZoneLogCount = 0;
     size_t memcmpLogCount = 0;
+    size_t allocLogCount = 0;
 };
 
 // Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)

@@ -932,7 +932,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     bool hitStepBudget = false;
     int curInitSteps = 0;
     int mainHeadLogged = 0;
-    constexpr int kMaxInitTotalSteps = 1800000;
+    constexpr int kMaxInitTotalSteps = 60000000; // Covers all 1,303 constructors at 45k cap each (58.6M worst case)
     constexpr int kMaxInitLoopIter = kMaxInitTotalSteps + 100000;
     constexpr int kMaxStepsPerInit = 45000;
     constexpr size_t kMaxInitTrapLogs = 15u;
@@ -952,15 +952,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         if (initIdx >= mapRep.initFuncOffsets.size() || initStepsUsed >= kMaxInitTotalSteps) {
             const size_t skipped = (initIdx < mapRep.initFuncOffsets.size())
                 ? (mapRep.initFuncOffsets.size() - initIdx) : 0u;
+            const int64_t initEndMs = nowMonotonicMs();
+            const int64_t initElapsedMs = std::max<int64_t>(0LL, initEndMs - traceStartMs);
+            const uint64_t heapUsedMB = (nextHeapAddr > 0x20000000ULL)
+                ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
+            const uint64_t heapCapMB = (heapArenaEnd > 0x20000000ULL)
+                ? ((heapArenaEnd - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
             out += "=== C++ static constructors complete: total=" +
                    std::to_string(mapRep.initFuncOffsets.size()) +
                    " | ok=" + std::to_string(initOkCount) +
                    " | trapped=" + std::to_string(initTrapCount) +
                    " | timedOut=" + std::to_string(initTimeoutCount) +
                    " | skipped=" + std::to_string(skipped) +
-                   " | steps=" + std::to_string(initStepsUsed) + " ===\n";
+                   " | steps=" + std::to_string(initStepsUsed) +
+                   " | initMs=" + std::to_string(initElapsedMs) +
+                   " | heap=" + std::to_string(heapUsedMB) + "/" + std::to_string(heapCapMB) + "MB ===\n";
             inInitPhase = false;
-            mainStartMs = nowMonotonicMs();
+            mainStartMs = initEndMs;
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
             return;
@@ -2567,12 +2575,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " _strcmp/_strncmp=" + std::to_string(strcmpCount) + "\n";
     }
     if (autopoolPushCount > 0 || autopoolPopCount > 0 || hleCtx.timeZoneLogCount > 0 ||
-        hleCtx.memcmpLogCount > 0 || pthreadCreateCount > 0 || pthreadWaitCount > 0 ||
-        sleepYieldCount > 0 || timeQueryCount > 0) {
+        hleCtx.memcmpLogCount > 0 || hleCtx.allocLogCount > 0 || pthreadCreateCount > 0 ||
+        pthreadWaitCount > 0 || sleepYieldCount > 0 || timeQueryCount > 0) {
         out += "  -> HLE runtime/sync totals: autopoolPush=" + std::to_string(autopoolPushCount) +
                " autopoolPop=" + std::to_string(autopoolPopCount) +
                " NSTimeZone=" + std::to_string(hleCtx.timeZoneLogCount) +
                " _memcmp=" + std::to_string(hleCtx.memcmpLogCount) +
+               " allocs=" + std::to_string(hleCtx.allocLogCount) +
                " pthread_create=" + std::to_string(pthreadCreateCount) +
                " wait/join=" + std::to_string(pthreadWaitCount) +
                " sleep/yield=" + std::to_string(sleepYieldCount) +
