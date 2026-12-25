@@ -923,26 +923,32 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t sz = (symName == "_malloc_zone_malloc") ? st.x[1] : st.x[0];
         const uint64_t align = (symName == "_valloc") ? 4096ULL : 16ULL;
         const uint64_t ptr = allocGuestHeap(ctx, sz, false, align);
+        std::ostringstream sn;
         if (ptr != 0) {
-            std::ostringstream sn;
             sn << "HLE " << symName << "(" << std::dec << sz << ") -> 0x" << std::hex << ptr;
-            logHle(ctx, sn.str());
-            ctx.cpu.resumeFromShim(ptr);
-            return true;
+        } else {
+            const uint64_t rem = (ctx.heapArenaEnd > ctx.nextHeapAddr) ? (ctx.heapArenaEnd - ctx.nextHeapAddr) : 0ULL;
+            sn << "HLE " << symName << "(" << std::dec << sz << ") -> NULL (OOM; rem=" << (rem / (1024ULL * 1024ULL)) << "MB)";
         }
+        logHle(ctx, sn.str());
+        ctx.cpu.resumeFromShim(ptr);
+        return true;
     }
     if (symName == "_calloc" || symName == "_malloc_zone_calloc") {
         const uint64_t cnt = (symName == "_malloc_zone_calloc") ? st.x[1] : st.x[0];
         const uint64_t sz = (symName == "_malloc_zone_calloc") ? st.x[2] : st.x[1];
         const uint64_t total = (cnt > 0 && sz > 0 && cnt > (kMaxSingleAlloc / sz)) ? (kMaxSingleAlloc + 1ULL) : (cnt * sz);
         const uint64_t ptr = allocGuestHeap(ctx, total, true);
+        std::ostringstream sn;
         if (ptr != 0) {
-            std::ostringstream sn;
             sn << "HLE " << symName << "(" << std::dec << cnt << ", " << sz << ") -> 0x" << std::hex << ptr;
-            logHle(ctx, sn.str());
-            ctx.cpu.resumeFromShim(ptr);
-            return true;
+        } else {
+            const uint64_t rem = (ctx.heapArenaEnd > ctx.nextHeapAddr) ? (ctx.heapArenaEnd - ctx.nextHeapAddr) : 0ULL;
+            sn << "HLE " << symName << "(" << std::dec << cnt << ", " << sz << ") -> NULL (OOM; rem=" << (rem / (1024ULL * 1024ULL)) << "MB)";
         }
+        logHle(ctx, sn.str());
+        ctx.cpu.resumeFromShim(ptr);
+        return true;
     }
     if (symName == "_free" || symName == "_malloc_zone_free") {
         const uint64_t p = (symName == "_malloc_zone_free") ? st.x[1] : st.x[0];
@@ -956,6 +962,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t oldPtr = (symName == "_malloc_zone_realloc") ? st.x[1] : st.x[0];
         const uint64_t newSz = (symName == "_malloc_zone_realloc") ? st.x[2] : st.x[1];
         const uint64_t newPtr = allocGuestHeap(ctx, newSz, true);
+        std::ostringstream sn;
         if (newPtr != 0) {
             if (oldPtr >= kHeapArenaStart && oldPtr < ctx.heapArenaEnd && oldPtr < memSize) {
                 const uint64_t oldSz = getGuestAllocSize(ctx, oldPtr);
@@ -965,12 +972,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     std::memcpy(mem + newPtr, mem + oldPtr, copyCap);
                 }
             }
-            std::ostringstream sn;
             sn << "HLE " << symName << "(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> 0x" << std::hex << newPtr;
-            logHle(ctx, sn.str());
-            ctx.cpu.resumeFromShim(newPtr);
-            return true;
+        } else {
+            const uint64_t rem = (ctx.heapArenaEnd > ctx.nextHeapAddr) ? (ctx.heapArenaEnd - ctx.nextHeapAddr) : 0ULL;
+            sn << "HLE " << symName << "(0x" << std::hex << oldPtr << ", " << std::dec << newSz << ") -> NULL (OOM; rem=" << (rem / (1024ULL * 1024ULL)) << "MB)";
         }
+        logHle(ctx, sn.str());
+        ctx.cpu.resumeFromShim(newPtr);
+        return true;
     }
     if (symName == "_malloc_size" || symName == "_malloc_usable_size" || symName == "_malloc_zone_size") {
         const uint64_t p = (symName == "_malloc_zone_size") ? st.x[1] : st.x[0];

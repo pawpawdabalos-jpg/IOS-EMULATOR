@@ -431,7 +431,11 @@ std::string resolveClassNameForAlloc(
 std::string describeGuestOffset(
     const loko2k::MachOImage& img,
     uint64_t baseVm,
-    uint64_t addr
+    uint64_t addr,
+    uint64_t heapEnd = 0x78000000ULL,
+    uint64_t cStrStart = 0x7E700000ULL,
+    uint64_t cStrEnd = 0x7E7FFF00ULL,
+    uint64_t arenaSize = 0x80000000ULL
 ) {
     if (addr == 0) return "NULL";
     for (const auto& sec : img.sections) {
@@ -452,9 +456,10 @@ std::string describeGuestOffset(
     }
     if (addr >= 0x1F800000ULL && addr < 0x1F900000ULL) return "hleObjcObj";
     if (addr >= 0x1F900000ULL && addr < 0x1FA00000ULL) return "hleFilePtr";
-    if (addr >= 0x20000000ULL && addr < 0x3E000000ULL) return "guestHeap";
-    if (addr >= 0x3E700000ULL && addr < 0x3E7FFF00ULL) return "guestCString";
-    if (addr >= 0x3F000000ULL && addr < 0x40000000ULL) return "guestStack";
+    if (addr >= 0x20000000ULL && addr < heapEnd) return "guestHeap";
+    if (addr >= cStrStart && addr < cStrEnd) return "guestCString";
+    const uint64_t stackStart = arenaSize > 0x01000000ULL ? (arenaSize - 0x01000000ULL) : 0x3F000000ULL;
+    if (addr >= stackStart && addr < arenaSize) return "guestStack";
     return "other";
 }
 } // namespace
@@ -640,10 +645,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return env->NewStringUTF(out.c_str());
     }
 
-    const size_t arenaBytes = 1024ULL * 1024ULL * 1024ULL; // 1 GB demand-paged trace arena
+    size_t arenaBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL; // 2 GB demand-paged trace arena
     if (gCpu.initialize(arenaBytes, 1) != loko2k::EngineStatus::Ok) {
-        out = "Failed to allocate 1 GB ARM64 trace arena via mmap().";
-        return env->NewStringUTF(out.c_str());
+        arenaBytes = 1024ULL * 1024ULL * 1024ULL; // Fallback to 1 GB arena
+        if (gCpu.initialize(arenaBytes, 1) != loko2k::EngineStatus::Ok) {
+            out = "Failed to allocate ARM64 trace arena via mmap().";
+            return env->NewStringUTF(out.c_str());
+        }
     }
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
@@ -749,10 +757,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
     }
     uint64_t lastInspectedClassPtr = 0;
+    const bool is2GbArena = arenaBytes >= (2ULL * 1024ULL * 1024ULL * 1024ULL);
     uint64_t nextHeapAddr = 0x20000000ULL;
-    const uint64_t heapArenaEnd = 0x3E000000ULL; // 480 MB real guest heap arena
-    uint64_t nextCStringAddr = 0x3E700000ULL;
-    const uint64_t cStringArenaEnd = 0x3E7FFF00ULL;
+    const uint64_t heapArenaEnd = is2GbArena ? 0x78000000ULL : 0x3E000000ULL; // 1408 MB or 480 MB real guest heap
+    uint64_t nextCStringAddr = is2GbArena ? 0x7E700000ULL : 0x3E700000ULL;
+    const uint64_t cStringArenaEnd = is2GbArena ? 0x7E7FFF00ULL : 0x3E7FFF00ULL;
     bool enteredAppDelegate = false;
     uint64_t appDelegateHandle = 0;
     uint64_t appDelegateClassPtr = 0;
@@ -996,12 +1005,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const uint64_t x16 = st.x[16];
         td << "TRAP CONTEXT:\n";
         td << "  X0=0x" << std::hex << x0 << std::dec
-           << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, x0) << "]";
+           << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, x0, heapArenaEnd, is2GbArena ? 0x7E700000ULL : 0x3E700000ULL, cStringArenaEnd, arenaBytes) << "]";
         if (x0 != 0 && x0 + 8u <= gCpu.memorySize() && (x0 & (1ULL << 63)) == 0) {
             uint64_t q0 = 0;
             std::memcpy(&q0, gCpu.memoryBase() + x0, 8);
             td << " *(X0)=0x" << std::hex << q0 << std::dec
-               << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, q0) << "]";
+               << " [" << describeGuestOffset(img, mapRep.mappedBaseVm, q0, heapArenaEnd, is2GbArena ? 0x7E700000ULL : 0x3E700000ULL, cStringArenaEnd, arenaBytes) << "]";
         }
         td << "\n";
         if ((x16 & (1ULL << 63)) != 0) {
@@ -2553,19 +2562,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     const int64_t totalElapsedMs = std::max<int64_t>(1LL, traceEndMs - traceStartMs);
     const int64_t mainElapsedMs = std::max<int64_t>(1LL, traceEndMs - mainStartMs);
     const int64_t mainStepsPerSec = (static_cast<int64_t>(mainStepsExecuted) * 1000LL) / mainElapsedMs;
+    const uint64_t finalHeapUsedMB = (nextHeapAddr > 0x20000000ULL)
+        ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
+    const uint64_t finalHeapCapMB = (heapArenaEnd > 0x20000000ULL)
+        ? ((heapArenaEnd - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
     if (hitStepBudget) {
         out += "  -> Stop reason: STEP_BUDGET_REACHED (no trap; initSteps=" +
                std::to_string(initStepsUsed) + ", mainSteps=" +
                std::to_string(mainStepsExecuted) + ", budget=" +
                std::to_string(limit) + ", elapsed=" +
                std::to_string(totalElapsedMs) + "ms, mainSpeed=" +
-               std::to_string(mainStepsPerSec) + " steps/s)\n";
+               std::to_string(mainStepsPerSec) + " steps/s, heap=" +
+               std::to_string(finalHeapUsedMB) + "/" + std::to_string(finalHeapCapMB) + "MB)\n";
     } else {
         out += "  -> Exec timing: total=" + std::to_string(totalElapsedMs) +
                "ms, main=" + std::to_string(mainElapsedMs) +
                "ms, mainSpeed=" + std::to_string(mainStepsPerSec) +
                " steps/s (initSteps=" + std::to_string(initStepsUsed) +
-               ", mainSteps=" + std::to_string(mainStepsExecuted) + ")\n";
+               ", mainSteps=" + std::to_string(mainStepsExecuted) +
+               ", heap=" + std::to_string(finalHeapUsedMB) + "/" + std::to_string(finalHeapCapMB) + "MB)\n";
     }
     if (bzeroCount > 16u || memsetCount > 16u || memcpyCount > 16u || strlenCount > 16u || strcmpCount > 16u) {
         out += "  -> HLE memory/string totals: _bzero=" + std::to_string(bzeroCount) +
