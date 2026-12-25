@@ -59,26 +59,94 @@ uint64_t allocGuestCStr(HleDispatchContext& ctx, const std::string& val) {
     return outPtr;
 }
 
+void recordBigAllocDiag(HleDispatchContext& ctx, uint64_t aligned, uint64_t outPtr, bool isOom) {
+    if (aligned < 0x00100000ULL) return;
+    const auto& st = ctx.cpu.state();
+    const uint64_t lr = st.x[30];
+    ctx.heapBigAllocCount++;
+    ctx.heapBigAllocBytes += aligned;
+    ctx.heapLastBigCallerLr = lr;
+
+    bool foundLr = false;
+    for (auto& e : ctx.bigAllocByLr) {
+        if (e.lr == lr && e.size == aligned) {
+            e.count++;
+            if (isOom) e.oomCount++;
+            foundLr = true;
+            break;
+        }
+    }
+    if (!foundLr && ctx.bigAllocByLr.size() < 16u) {
+        ctx.bigAllocByLr.push_back(BigAllocCallerStat{lr, aligned, 1ULL, isOom ? 1ULL : 0ULL});
+    }
+
+    bool foundInit = false;
+    for (auto& e : ctx.bigAllocByInit) {
+        if (e.initIdx == ctx.currentInitIdx) {
+            e.count++;
+            e.bytes += aligned;
+            if (isOom) e.oomCount++;
+            foundInit = true;
+            break;
+        }
+    }
+    if (!foundInit && ctx.bigAllocByInit.size() < 16u) {
+        ctx.bigAllocByInit.push_back(BigAllocInitStat{ctx.currentInitIdx, 1ULL, aligned, isOom ? 1ULL : 0ULL});
+    }
+
+    const bool isMain = (ctx.currentInitIdx < 0);
+    const bool captureSample = isMain
+        ? (ctx.bigAllocMainSampleCount < 2u)
+        : (ctx.bigAllocInitSampleCount < 4u);
+    if (captureSample) {
+        if (isMain) ctx.bigAllocMainSampleCount++;
+        else ctx.bigAllocInitSampleCount++;
+        const uint8_t* mem = ctx.cpu.memoryBase();
+        const size_t memSize = ctx.cpu.memorySize();
+        std::ostringstream ss;
+        if (isMain) ss << "main";
+        else ss << "init[" << ctx.currentInitIdx << "]";
+        ss << " sz=0x" << std::hex << aligned << " -> ";
+        if (isOom || outPtr == 0) ss << "OOM";
+        else ss << "0x" << outPtr;
+        ss << " LR=0x" << lr << " FP=0x" << st.x[29] << " SP=0x" << st.sp
+           << " X19=0x" << st.x[19] << " X20=0x" << st.x[20]
+           << " X21=0x" << st.x[21] << " X22=0x" << st.x[22];
+        // Unwind up to 4 guest ARM64 frame records: { prevFP, savedLR }
+        uint64_t fp = st.x[29];
+        bool firstFrame = true;
+        for (int depth = 0; depth < 4; ++depth) {
+            if (fp == 0 || (fp & 0x7ULL) != 0 || !inGuestRange(fp, 16ULL, memSize)) break;
+            uint64_t prevFp = 0;
+            uint64_t savedLr = 0;
+            std::memcpy(&prevFp, mem + fp, 8);
+            std::memcpy(&savedLr, mem + fp + 8ULL, 8);
+            if (savedLr == 0) break;
+            ss << (firstFrame ? " bt=" : "<-") << "0x" << savedLr;
+            firstFrame = false;
+            if (prevFp <= fp) break;
+            fp = prevFp;
+        }
+        ctx.bigAllocSamples.push_back(ss.str());
+    }
+}
+
 uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, uint64_t align = 16ULL) {
     if (size > kMaxSingleAlloc) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, size, 0, true);
         return 0;
     }
     const uint64_t effAlign = (align >= 16ULL && align <= 0x10000ULL && (align & (align - 1ULL)) == 0) ? align : 16ULL;
     const uint64_t aligned = (size == 0) ? 16ULL : ((size + 15ULL) & ~15ULL);
     if (aligned > kMaxSingleAlloc) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, aligned, 0, true);
         return 0;
     }
     const uint64_t memSize = ctx.cpu.memorySize();
     uint8_t* mem = ctx.cpu.memoryBase();
 
-    // Track large allocations (>= 1 MB) to diagnose init-phase heap pressure
-    if (aligned >= 0x00100000ULL) {
-        ctx.heapBigAllocCount++;
-        ctx.heapBigAllocBytes += aligned;
-        ctx.heapLastBigCallerLr = ctx.cpu.state().x[30];
-    }
     if (aligned > ctx.heapMaxSingleAlloc) {
         ctx.heapMaxSingleAlloc = aligned;
     }
@@ -107,12 +175,14 @@ uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, u
             }
             ctx.heapReusedCount++;
             ctx.heapReusedBytes += blk.size;
+            recordBigAllocDiag(ctx, aligned, blk.ptr, false);
             return blk.ptr;
         }
     }
 
     if (ctx.nextHeapAddr > ctx.heapArenaEnd || ctx.heapArenaEnd - ctx.nextHeapAddr < 16ULL) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, aligned, 0, true);
         return 0;
     }
     const uint64_t afterHdr = ctx.nextHeapAddr + 16ULL;
@@ -120,15 +190,18 @@ uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, u
     const uint64_t pad = (rem == 0) ? 0ULL : (effAlign - rem);
     if (ctx.heapArenaEnd - afterHdr < pad) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, aligned, 0, true);
         return 0;
     }
     const uint64_t outPtr = afterHdr + pad;
     if (ctx.heapArenaEnd - outPtr < aligned || !inGuestRange(outPtr, aligned, memSize)) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, aligned, 0, true);
         return 0;
     }
     if (!inGuestRange(outPtr - 16ULL, 16ULL, memSize)) {
         ctx.heapOomCount++;
+        recordBigAllocDiag(ctx, aligned, 0, true);
         return 0;
     }
     std::memcpy(mem + outPtr - 16ULL, &aligned, 8);
@@ -138,6 +211,7 @@ uint64_t allocGuestHeap(HleDispatchContext& ctx, uint64_t size, bool zeroInit, u
     if (zeroInit && aligned <= 0x00400000ULL) {
         std::memset(mem + outPtr, 0, static_cast<size_t>(aligned));
     }
+    recordBigAllocDiag(ctx, aligned, outPtr, false);
     return outPtr;
 }
 
@@ -1737,6 +1811,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "__ZdlPv" || symName == "__ZdaPv" ||
         symName == "__ZdlPvm" || symName == "__ZdaPvm") {
+        if (st.x[0] != 0 && freeGuestHeap(ctx, st.x[0])) {
+            ctx.operatorDeleteFreeCount++;
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }

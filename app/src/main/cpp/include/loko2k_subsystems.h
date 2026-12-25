@@ -218,6 +218,20 @@ struct GuestFreeBlock {
     uint64_t size = 0;
 };
 
+struct BigAllocCallerStat {
+    uint64_t lr = 0;
+    uint64_t size = 0;
+    uint64_t count = 0;
+    uint64_t oomCount = 0;
+};
+
+struct BigAllocInitStat {
+    int initIdx = -1;
+    uint64_t count = 0;
+    uint64_t bytes = 0;
+    uint64_t oomCount = 0;
+};
+
 struct HleDispatchContext {
     IosRuntime& runtime;
     Arm64Engine& cpu;
@@ -241,6 +255,13 @@ struct HleDispatchContext {
     uint64_t heapMaxSingleAlloc = 0;
     uint64_t heapLastBigCallerLr = 0;
     size_t heapOomCount = 0;
+    int currentInitIdx = -1;
+    std::vector<BigAllocCallerStat> bigAllocByLr;
+    std::vector<BigAllocInitStat> bigAllocByInit;
+    std::vector<std::string> bigAllocSamples;
+    size_t bigAllocInitSampleCount = 0;
+    size_t bigAllocMainSampleCount = 0;
+    uint64_t operatorDeleteFreeCount = 0;
 };
 
 // Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)

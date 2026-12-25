@@ -990,12 +990,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 out += hds.str();
             }
             inInitPhase = false;
+            hleCtx.currentInitIdx = -1;
             mainStartMs = initEndMs;
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
             return;
         }
         curInitSteps = 0;
+        hleCtx.currentInitIdx = static_cast<int>(initIdx);
         initLogMark = out.size();
         gCpu.restoreState(initBaseState);
         gCpu.enterMethod(mapRep.initFuncOffsets[initIdx], 0, 0, 0, 0);
@@ -1004,10 +1006,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     if (inInitPhase) {
         out += "=== Running C++ static constructors (" + std::to_string(mapRep.initFuncOffsets.size()) + ") ===\n";
         curInitSteps = 0;
+        hleCtx.currentInitIdx = 0;
         initLogMark = out.size();
         gCpu.restoreState(initBaseState);
         gCpu.enterMethod(mapRep.initFuncOffsets[0], 0, 0, 0, 0);
     } else {
+        hleCtx.currentInitIdx = -1;
         out += "--- Executing real A64 instructions at LC_MAIN ---\n";
     }
 
@@ -2622,6 +2626,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         std::ostringstream hfs;
         hfs << "  -> HLE heap stats: frees=" << hleCtx.heapFreeCount
             << " (" << (hleCtx.heapFreedBytes / (1024ULL * 1024ULL)) << "MB)"
+            << " delFree=" << hleCtx.operatorDeleteFreeCount
             << " reused=" << hleCtx.heapReusedCount
             << " (" << (hleCtx.heapReusedBytes / (1024ULL * 1024ULL)) << "MB)"
             << " big>=1MB=" << hleCtx.heapBigAllocCount
@@ -2630,6 +2635,69 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " lastBigLR=0x" << std::hex << hleCtx.heapLastBigCallerLr << std::dec
             << " oom=" << hleCtx.heapOomCount << "\n";
         out += hfs.str();
+    }
+    if (hleCtx.heapBigAllocCount > 0) {
+        std::ostringstream bs;
+        if (!hleCtx.bigAllocByLr.empty()) {
+            auto lrStats = hleCtx.bigAllocByLr;
+            std::sort(lrStats.begin(), lrStats.end(), [](const loko2k::BigAllocCallerStat& a, const loko2k::BigAllocCallerStat& b) {
+                return a.count > b.count;
+            });
+            bs << "--- Big allocs (>=1MB) by caller LR ---\n";
+            const size_t n = std::min<size_t>(8u, lrStats.size());
+            for (size_t i = 0; i < n; ++i) {
+                bs << "  LR=0x" << std::hex << lrStats[i].lr
+                   << " sz=0x" << lrStats[i].size << std::dec
+                   << " calls=" << lrStats[i].count
+                   << " oom=" << lrStats[i].oomCount << "\n";
+            }
+        }
+        if (!hleCtx.bigAllocByInit.empty()) {
+            auto initStats = hleCtx.bigAllocByInit;
+            std::sort(initStats.begin(), initStats.end(), [](const loko2k::BigAllocInitStat& a, const loko2k::BigAllocInitStat& b) {
+                return a.count > b.count;
+            });
+            bs << "--- Big allocs (>=1MB) by phase/initFunc ---\n";
+            const size_t n = std::min<size_t>(8u, initStats.size());
+            for (size_t i = 0; i < n; ++i) {
+                if (initStats[i].initIdx < 0) {
+                    bs << "  LC_MAIN";
+                } else {
+                    const size_t idx = static_cast<size_t>(initStats[i].initIdx);
+                    bs << "  init[" << idx << "]";
+                    if (idx < mapRep.initFuncOffsets.size()) {
+                        bs << "@0x" << std::hex << mapRep.initFuncOffsets[idx] << std::dec;
+                    }
+                }
+                bs << ": calls=" << initStats[i].count
+                   << " (" << (initStats[i].bytes / (1024ULL * 1024ULL)) << "MB)"
+                   << " oom=" << initStats[i].oomCount << "\n";
+            }
+        }
+        if (!hleCtx.bigAllocSamples.empty()) {
+            bs << "--- Big alloc samples ---\n";
+            for (const auto& s : hleCtx.bigAllocSamples) {
+                bs << "  " << s << "\n";
+            }
+        }
+        if (hleCtx.heapBigAllocCount >= 16ULL && hleCtx.heapLastBigCallerLr >= 0x90ULL &&
+            hleCtx.heapLastBigCallerLr + 0x44ULL <= gCpu.memorySize()) {
+            const uint64_t dumpStart = (hleCtx.heapLastBigCallerLr - 0x90ULL) & ~3ULL;
+            const uint64_t dumpEnd = (hleCtx.heapLastBigCallerLr + 0x40ULL) & ~3ULL;
+            const uint8_t* mem = gCpu.memoryBase();
+            bs << "--- Code dump around lastBigLR=0x" << std::hex << hleCtx.heapLastBigCallerLr << " ---\n";
+            for (uint64_t a = dumpStart; a <= dumpEnd && a + 4ULL <= gCpu.memorySize(); a += 16ULL) {
+                bs << "  0x" << a << ":";
+                for (uint64_t off = 0; off < 16ULL && a + off <= dumpEnd && a + off + 4ULL <= gCpu.memorySize(); off += 4ULL) {
+                    uint32_t w = 0;
+                    std::memcpy(&w, mem + a + off, 4);
+                    bs << " " << std::setw(8) << std::setfill('0') << w;
+                }
+                bs << std::setfill(' ') << "\n";
+            }
+            bs << std::dec;
+        }
+        out += bs.str();
     }
     if (pageSampleTotal > 0) {
         std::vector<PageSample> activePages;
