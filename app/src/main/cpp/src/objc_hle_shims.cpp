@@ -4491,8 +4491,13 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "blitCommandEncoder" || sel == "computeCommandEncoder";
     }
     if (clsName == "MTLBuffer") {
-        return sel == "contents" || sel == "length" || sel == "device" ||
-            sel == "didModifyRange:" || sel == "label" || sel == "setLabel:" ||
+        return sel == "contents" || sel == "length" || sel == "allocatedSize" ||
+            sel == "device" || sel == "storageMode" || sel == "cpuCacheMode" ||
+            sel == "resourceOptions" || sel == "hazardTrackingMode" ||
+            sel == "gpuAddress" || sel == "setPurgeableState:" ||
+            sel == "heap" || sel == "heapOffset" ||
+            sel == "didModifyRange:" || sel == "addDebugMarker:range:" ||
+            sel == "removeAllDebugMarkers" || sel == "label" || sel == "setLabel:" ||
             sel == "newTextureWithDescriptor:offset:bytesPerRow:";
     }
     if (clsName == "MTLTexture" || clsName == "MTLTextureDescriptor" ||
@@ -7619,9 +7624,21 @@ bool tryHandleExtendedObjcMsgSend(
 
     if (instCls == "MTLBuffer") {
         if (selStr == "contents") { uint64_t p = 0; ctx.runtime.getObjProp(rx, "ptr", p); ctx.cpu.resumeFromShim(p); return true; }
-        if (selStr == "length") { uint64_t l = 0; ctx.runtime.getObjProp(rx, "len", l); ctx.cpu.resumeFromShim(l); return true; }
+        if (selStr == "length" || selStr == "allocatedSize") { uint64_t l = 0; ctx.runtime.getObjProp(rx, "len", l); ctx.cpu.resumeFromShim(l); return true; }
         if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
-        if (selStr == "didModifyRange:" || selStr == "setLabel:") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "gpuAddress") { uint64_t p = 0; ctx.runtime.getObjProp(rx, "ptr", p); ctx.cpu.resumeFromShim(p); return true; }
+        if (selStr == "storageMode" || selStr == "cpuCacheMode" || selStr == "resourceOptions" ||
+            selStr == "hazardTrackingMode" || selStr == "heap" || selStr == "heapOffset") {
+            ctx.cpu.resumeFromShim(0); return true;
+        }
+        if (selStr == "setPurgeableState:") {
+            ctx.cpu.resumeFromShim(2ULL); // MTLPurgeableStateNonVolatile
+            return true;
+        }
+        if (selStr == "didModifyRange:" || selStr == "addDebugMarker:range:" ||
+            selStr == "removeAllDebugMarkers" || selStr == "setLabel:") {
+            ctx.cpu.resumeFromShim(0); return true;
+        }
         if (selStr == "label") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("")); return true; }
         if (selStr == "newTextureWithDescriptor:offset:bytesPerRow:") {
             ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLTexture", 0)); return true;

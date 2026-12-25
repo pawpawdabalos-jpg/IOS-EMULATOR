@@ -901,7 +901,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    const int limit = maxSteps > 0 && maxSteps <= 8000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 24000000 ? maxSteps : 4096;
 
     // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
     bool inInitPhase = !mapRep.initFuncOffsets.empty();
@@ -910,6 +910,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t initTrapCount = 0;
     size_t initTimeoutCount = 0;
     int initStepsUsed = 0;
+    int mainStepsExecuted = 0;
+    bool hitStepBudget = false;
     int curInitSteps = 0;
     int mainHeadLogged = 0;
     constexpr int kMaxInitTotalSteps = 1800000;
@@ -978,7 +980,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     std::string traceLine;
     std::string stepErr;
-    for (int i = 0; i < limit; ++i) {
+    const int maxLoopIter = (kMaxInitTotalSteps + 10000) + limit;
+    for (int i = 0; i < maxLoopIter; ++i) {
+        if (!inInitPhase && mainStepsExecuted >= limit) {
+            hitStepBudget = true;
+            break;
+        }
         if (inInitPhase && curInitSteps >= kMaxStepsPerInit) {
             initTimeoutCount++;
             if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
@@ -1034,14 +1041,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         if (inInitPhase) {
             initStepsUsed++;
             curInitSteps++;
-        } else if (mainHeadLogged < 220) {
-            out += "  " + traceLine + "\n";
-            mainHeadLogged++;
         } else {
-            suppressedPcLines++;
-            tailPcRing[tailWriteIdx] = std::move(traceLine);
-            tailWriteIdx = (tailWriteIdx + 1u) % kTailRingCap;
-            if (tailCount < kTailRingCap) tailCount++;
+            mainStepsExecuted++;
+            if (mainHeadLogged < 220) {
+                out += "  " + traceLine + "\n";
+                mainHeadLogged++;
+            } else {
+                suppressedPcLines++;
+                tailPcRing[tailWriteIdx] = std::move(traceLine);
+                tailWriteIdx = (tailWriteIdx + 1u) % kTailRingCap;
+                if (tailCount < kTailRingCap) tailCount++;
+            }
         }
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
             if (!callReturnStack.empty()) {
@@ -2439,6 +2449,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += formatTrapDiagnostics();
             break;
         }
+    }
+    if (hitStepBudget) {
+        out += "  -> Stop reason: STEP_BUDGET_REACHED (no trap; initSteps=" +
+               std::to_string(initStepsUsed) + ", mainSteps=" +
+               std::to_string(mainStepsExecuted) + ", budget=" +
+               std::to_string(limit) + ")\n";
     }
     if (bzeroCount > 16u || memsetCount > 16u || memcpyCount > 16u || strlenCount > 16u || strcmpCount > 16u) {
         out += "  -> HLE memory/string totals: _bzero=" + std::to_string(bzeroCount) +
