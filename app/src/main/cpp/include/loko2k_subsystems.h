@@ -43,6 +43,16 @@ public:
     EngineStatus loadEntry(uint64_t entryPc, uint64_t initialSp);
     void enterMethod(uint64_t methodPc, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3);
     EngineStatus stepInstruction(std::string& outTrace, std::string& outError, bool wantTrace = true);
+    uint32_t runFastSlice(
+        uint32_t maxSteps,
+        uint64_t* tailPc,
+        uint32_t* tailInsn,
+        size_t tailMask,
+        size_t& tailIdx,
+        size_t& tailCount,
+        EngineStatus& outStatus,
+        std::string& outError
+    );
     void resumeFromShim(uint64_t returnValueX0);
     void resumeAt(uint64_t nextPc);
     void completeDataBindLoad(uint32_t destReg, uint64_t value);

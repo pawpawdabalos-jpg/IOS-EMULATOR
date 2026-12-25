@@ -246,6 +246,357 @@ void Arm64Engine::restoreState(const Arm64CpuState& s) {
     lastTrapDestReg_ = 0;
 }
 
+uint32_t Arm64Engine::runFastSlice(
+    uint32_t maxSteps,
+    uint64_t* tailPc,
+    uint32_t* tailInsn,
+    size_t tailMask,
+    size_t& tailIdx,
+    size_t& tailCount,
+    EngineStatus& outStatus,
+    std::string& outError
+) {
+    uint8_t* const mem = memoryBase_;
+    const size_t memSize = memorySize_;
+    if (!mem || maxSteps == 0u) {
+        if (!mem) {
+            outError = "ARM64 PC out of mapped guest memory bounds";
+            state_.halted = true;
+            outStatus = EngineStatus::MemoryAllocationFailed;
+        } else {
+            outStatus = EngineStatus::Ok;
+        }
+        return 0u;
+    }
+
+    uint64_t pc = state_.pc;
+    uint64_t sp = state_.sp;
+    uint64_t pstate = state_.pstate;
+    uint64_t* const x = state_.x.data();
+    uint64_t execCount = state_.instructionsExecuted;
+    std::string unusedTrace;
+
+    auto finish = [&](uint32_t executed, EngineStatus st) -> uint32_t {
+        state_.pc = pc;
+        state_.sp = sp;
+        state_.pstate = pstate;
+        state_.instructionsExecuted = execCount;
+        if (tailPc != nullptr && tailInsn != nullptr && executed > 0u) {
+            tailIdx &= tailMask;
+            const size_t cap = tailMask + 1u;
+            const size_t avail = (tailCount < cap) ? (cap - tailCount) : 0u;
+            tailCount += (executed < avail) ? executed : avail;
+        }
+        outStatus = st;
+        return executed;
+    };
+
+    for (uint32_t step = 0; step < maxSteps; ++step) {
+        if (__builtin_expect(pc + 4u > memSize, 0)) {
+            outError = "ARM64 PC out of mapped guest memory bounds";
+            state_.halted = true;
+            return finish(step, EngineStatus::MemoryAllocationFailed);
+        }
+
+        uint32_t insn = 0;
+        std::memcpy(&insn, mem + pc, 4);
+
+        if (tailPc != nullptr && tailInsn != nullptr) {
+            const size_t slot = tailIdx & tailMask;
+            tailPc[slot] = pc;
+            tailInsn[slot] = insn;
+            tailIdx++;
+        }
+
+        // 1. STR / LDR (unsigned immediate, 32-bit & 64-bit)
+        if ((insn & 0xBF800000u) == 0xB9000000u) {
+            const bool is64 = (insn & 0x40000000u) != 0;
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const uint64_t off = static_cast<uint64_t>((insn >> 10) & 0xFFFu) << (is64 ? 3 : 2);
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = base + off;
+            const size_t width = is64 ? 8u : 4u;
+            if (__builtin_expect(isLoad && is64 && off == 0u && (base & (1ULL << 63)) != 0u, 0)) {
+                goto fallback_step;
+            }
+            if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                goto fallback_step;
+            }
+            if (isLoad) {
+                uint64_t val = 0;
+                std::memcpy(&val, mem + addr, width);
+                if (rt < 31u) x[rt] = val;
+            } else {
+                const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                std::memcpy(mem + addr, &val, width);
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 2. ADD / SUB / ADDS / SUBS (immediate)
+        if ((insn & 0x1F000000u) == 0x11000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSub = (insn & 0x40000000u) != 0;
+            const bool setFlags = (insn & 0x20000000u) != 0;
+            uint64_t imm12 = (insn >> 10) & 0xFFFu;
+            if (insn & 0x00400000u) imm12 <<= 12;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t lhs = (rn == 31u) ? sp : x[rn];
+            uint64_t res = isSub ? (lhs - imm12) : (lhs + imm12);
+            if (!sf) res &= 0xFFFFFFFFULL;
+            if (rd == 31u) {
+                if (!setFlags) sp = res;
+            } else {
+                x[rd] = res;
+            }
+            if (setFlags) {
+                const uint64_t lhsMasked = sf ? lhs : (lhs & 0xFFFFFFFFULL);
+                const uint64_t rhsMasked = sf ? imm12 : (imm12 & 0xFFFFFFFFULL);
+                setAddSubFlags(pstate, sf, isSub, lhsMasked, rhsMasked, res);
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 3. B / BL imm26
+        if ((insn & 0x7C000000u) == 0x14000000u) {
+            const bool link = (insn & 0x80000000u) != 0;
+            int32_t imm26 = static_cast<int32_t>(insn & 0x03FFFFFFu);
+            if (imm26 & 0x02000000) imm26 |= static_cast<int32_t>(0xFC000000u);
+            if (link) x[30] = pc + 4u;
+            pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + static_cast<int64_t>(imm26) * 4);
+            execCount++;
+            continue;
+        }
+
+        // 4. B.cond imm19
+        if ((insn & 0xFF000010u) == 0x54000000u) {
+            const uint32_t cond = insn & 0xFu;
+            int64_t imm19 = static_cast<int64_t>((insn >> 5) & 0x7FFFFu);
+            if (imm19 & (1LL << 18)) imm19 |= ~((1LL << 19) - 1);
+            pc = evalCond(pstate, cond)
+                ? static_cast<uint64_t>(static_cast<int64_t>(pc) + imm19 * 4)
+                : (pc + 4u);
+            execCount++;
+            continue;
+        }
+
+        // 5. CBZ / CBNZ (32/64-bit)
+        if ((insn & 0x7E000000u) == 0x34000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isNz = (insn & 0x01000000u) != 0;
+            const uint32_t rt = insn & 0x1Fu;
+            int64_t imm19 = static_cast<int64_t>((insn >> 5) & 0x7FFFFu);
+            if (imm19 & (1LL << 18)) imm19 |= ~((1LL << 19) - 1);
+            uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+            if (!sf) val &= 0xFFFFFFFFULL;
+            const bool take = isNz ? (val != 0ULL) : (val == 0ULL);
+            pc = take
+                ? static_cast<uint64_t>(static_cast<int64_t>(pc) + imm19 * 4)
+                : (pc + 4u);
+            execCount++;
+            continue;
+        }
+
+        // 6. MOV (register alias: ORR Xd/Wd, XZR/WZR, Xm/Wm)
+        if ((insn & 0x7FE0FFE0u) == 0x2A0003E0u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            uint64_t val = (rm < 31u) ? x[rm] : 0ULL;
+            if (!sf) val &= 0xFFFFFFFFULL;
+            if (rd < 31u) x[rd] = val;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 7. ADD / SUB / ADDS / SUBS (shifted register)
+        if ((insn & 0x1F200000u) == 0x0B000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSub = (insn & 0x40000000u) != 0;
+            const bool setFlags = (insn & 0x20000000u) != 0;
+            const uint32_t shift = (insn >> 22) & 0x3u;
+            const uint32_t imm6 = (insn >> 10) & 0x3Fu;
+            const uint32_t maxBits = sf ? 64u : 32u;
+            if (shift <= 2u && imm6 < maxBits) {
+                const uint32_t rm = (insn >> 16) & 0x1Fu;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+                uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
+                if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+                if (shift == 0u) rhs <<= imm6;
+                else if (shift == 1u) rhs >>= imm6;
+                else rhs = sf ? static_cast<uint64_t>(static_cast<int64_t>(rhs) >> imm6)
+                              : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<uint32_t>(rhs)) >> imm6));
+                uint64_t res = isSub ? (lhs - rhs) : (lhs + rhs);
+                if (!sf) res &= 0xFFFFFFFFULL;
+                if (rd < 31u) x[rd] = res;
+                if (setFlags) setAddSubFlags(pstate, sf, isSub, lhs, rhs, res);
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 8. LDRB / STRB (unsigned immediate)
+        if ((insn & 0xFF800000u) == 0x39000000u) {
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const uint64_t off = (insn >> 10) & 0xFFFu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = base + off;
+            if (__builtin_expect(addr > memSize || memSize - addr < 1u, 0)) {
+                goto fallback_step;
+            }
+            if (isLoad) {
+                if (rt < 31u) x[rt] = mem[addr];
+            } else {
+                mem[addr] = static_cast<uint8_t>((rt < 31u) ? (x[rt] & 0xFFu) : 0u);
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 9. STP / LDP (32-bit & 64-bit GPR)
+        if ((insn & 0x7E000000u) == 0x28000000u && (insn & 0x40000000u) == 0u) {
+            const uint32_t mode = (insn >> 23) & 0x3u;
+            if (mode == 1u || mode == 2u || mode == 3u) {
+                const bool is64 = (insn & 0x80000000u) != 0;
+                const size_t width = is64 ? 8u : 4u;
+                const bool isLoad = (insn & 0x00400000u) != 0;
+                int64_t imm7 = static_cast<int64_t>((insn >> 15) & 0x7Fu);
+                if (imm7 & (1LL << 6)) imm7 |= ~((1LL << 7) - 1);
+                const int64_t off = imm7 * static_cast<int64_t>(width);
+                const uint32_t rt2 = (insn >> 10) & 0x1Fu;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = (mode == 1u) ? base : static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+                if (__builtin_expect(addr > memSize || memSize - addr < width * 2u, 0)) {
+                    goto fallback_step;
+                }
+                if (isLoad) {
+                    uint64_t v1 = 0, v2 = 0;
+                    std::memcpy(&v1, mem + addr, width);
+                    std::memcpy(&v2, mem + addr + width, width);
+                    if (rt < 31u) x[rt] = v1;
+                    if (rt2 < 31u) x[rt2] = v2;
+                } else {
+                    const uint64_t v1 = (rt < 31u) ? x[rt] : 0ULL;
+                    const uint64_t v2 = (rt2 < 31u) ? x[rt2] : 0ULL;
+                    std::memcpy(mem + addr, &v1, width);
+                    std::memcpy(mem + addr + width, &v2, width);
+                }
+                if (mode == 1u || mode == 3u) {
+                    const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+                    if (rn == 31u) sp = updated; else x[rn] = updated;
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 10. ADRP / ADR
+        if ((insn & 0x1F000000u) == 0x10000000u) {
+            const bool isAdrp = (insn & 0x80000000u) != 0;
+            const uint32_t rd = insn & 0x1Fu;
+            int64_t immlo = (insn >> 29) & 0x3u;
+            int64_t immhi = (insn >> 5) & 0x7FFFFu;
+            int64_t imm = (immhi << 2) | immlo;
+            if (imm & (1LL << 20)) imm |= ~((1LL << 21) - 1);
+            const uint64_t result = isAdrp
+                ? ((pc & ~0xFFFULL) + (static_cast<uint64_t>(imm) << 12))
+                : static_cast<uint64_t>(static_cast<int64_t>(pc) + imm);
+            if (rd < 31u) x[rd] = result;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 11. MOVZ / MOVN / MOVK
+        if ((insn & 0x1F800000u) == 0x12800000u) {
+            const uint32_t opc = (insn >> 29) & 0x3u;
+            if (opc == 0u || opc == 2u || opc == 3u) {
+                const bool sf = (insn & 0x80000000u) != 0;
+                const uint32_t hw = (insn >> 21) & 0x3u;
+                const uint64_t imm16 = (insn >> 5) & 0xFFFFu;
+                const uint32_t rd = insn & 0x1Fu;
+                const uint32_t shift = hw * 16u;
+                if (opc == 2u || opc == 0u) {
+                    uint64_t val = imm16 << shift;
+                    if (opc == 0u) val = ~val;
+                    if (!sf) val &= 0xFFFFFFFFULL;
+                    if (rd < 31u) x[rd] = val;
+                } else if (rd < 31u) {
+                    const uint64_t mask = ~(0xFFFFULL << shift);
+                    uint64_t val = (x[rd] & mask) | (imm16 << shift);
+                    if (!sf) val &= 0xFFFFFFFFULL;
+                    x[rd] = val;
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 12. RET Xn
+        if ((insn & 0xFFFFFC1Fu) == 0xD65F0000u) {
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            pc = (rn < 31u) ? x[rn] : 0ULL;
+            execCount++;
+            if (pc == 0ULL) {
+                state_.halted = true;
+                return finish(step + 1u, EngineStatus::Ok);
+            }
+            continue;
+        }
+
+        // 13. TBZ / TBNZ
+        if ((insn & 0x7E000000u) == 0x36000000u) {
+            const bool isNz = (insn & 0x01000000u) != 0;
+            const uint32_t bitPos = (((insn >> 31) & 1u) << 5) | ((insn >> 19) & 0x1Fu);
+            const uint32_t rt = insn & 0x1Fu;
+            int64_t imm14 = static_cast<int64_t>((insn >> 5) & 0x3FFFu);
+            if (imm14 & (1LL << 13)) imm14 |= ~((1LL << 14) - 1);
+            const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+            const bool bitSet = ((val >> bitPos) & 1ULL) != 0;
+            const bool take = isNz ? bitSet : !bitSet;
+            pc = take
+                ? static_cast<uint64_t>(static_cast<int64_t>(pc) + imm14 * 4)
+                : (pc + 4u);
+            execCount++;
+            continue;
+        }
+
+    fallback_step:
+        state_.pc = pc;
+        state_.sp = sp;
+        state_.pstate = pstate;
+        state_.instructionsExecuted = execCount;
+        EngineStatus fbRc = stepInstruction(unusedTrace, outError, false);
+        pc = state_.pc;
+        sp = state_.sp;
+        pstate = state_.pstate;
+        execCount = state_.instructionsExecuted;
+        if (fbRc != EngineStatus::Ok || state_.halted) {
+            return finish(step + 1u, fbRc);
+        }
+    }
+
+    return finish(maxSteps, EngineStatus::Ok);
+}
+
 EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError, bool wantTrace) {
     if (!memoryBase_ || state_.pc + 4 > memorySize_) {
         outError = "ARM64 PC out of mapped guest memory bounds";

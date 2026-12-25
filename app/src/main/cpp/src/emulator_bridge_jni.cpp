@@ -917,7 +917,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    const int limit = maxSteps > 0 && maxSteps <= 128000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 256000000 ? maxSteps : 4096;
 
     // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
     bool inInitPhase = !mapRep.initFuncOffsets.empty();
@@ -1078,47 +1078,49 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
         }
         const bool wantTrace = (!inInitPhase && mainHeadLogged < 220);
-        const uint64_t preStepPc = gCpu.state().pc;
-        uint32_t preStepInsn = 0;
-        if (!inInitPhase && !wantTrace && gCpu.memoryBase() && preStepPc + 4 <= gCpu.memorySize()) {
-            std::memcpy(&preStepInsn, gCpu.memoryBase() + preStepPc, sizeof(preStepInsn));
-        }
-        auto rc = gCpu.stepInstruction(traceLine, stepErr, wantTrace);
-        if (inInitPhase) {
-            initStepsUsed++;
-            curInitSteps++;
-        } else {
+        loko2k::EngineStatus rc = loko2k::EngineStatus::Ok;
+        if (wantTrace) {
+            rc = gCpu.stepInstruction(traceLine, stepErr, true);
             mainStepsExecuted++;
             mainNonStepIter = 0;
-            if ((mainStepsExecuted & 0xFFFu) == 0) {
-                const uint64_t page = preStepPc & ~0xFFFULL;
-                pageSampleTotal++;
-                bool found = false;
-                for (auto& ps : pageSamples) {
-                    if (ps.hits == 0) {
-                        ps.page = page;
-                        ps.hits = 1;
-                        found = true;
-                        break;
-                    }
-                    if (ps.page == page) {
-                        ps.hits++;
-                        found = true;
-                        break;
-                    }
+            out += "  " + traceLine + "\n";
+            mainHeadLogged++;
+        } else if (inInitPhase) {
+            const int remInit = std::max(1, kMaxStepsPerInit - curInitSteps);
+            const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remInit));
+            const uint32_t done = gCpu.runFastSlice(
+                sliceCap, nullptr, nullptr, kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
+            );
+            initStepsUsed += static_cast<int>(done);
+            curInitSteps += static_cast<int>(done);
+            if (done > 1u) initLoopIter += static_cast<int>(done - 1u);
+        } else {
+            const int remMain = std::max(1, limit - mainStepsExecuted);
+            const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remMain));
+            const uint64_t samplePage = gCpu.state().pc & ~0xFFFULL;
+            pageSampleTotal++;
+            bool found = false;
+            for (auto& ps : pageSamples) {
+                if (ps.hits == 0) {
+                    ps.page = samplePage;
+                    ps.hits = 1;
+                    found = true;
+                    break;
                 }
-                if (!found) pageSampleOverflow++;
+                if (ps.page == samplePage) {
+                    ps.hits++;
+                    found = true;
+                    break;
+                }
             }
-            if (wantTrace) {
-                out += "  " + traceLine + "\n";
-                mainHeadLogged++;
-            } else {
-                suppressedPcLines++;
-                tailPcRing[tailWriteIdx] = preStepPc;
-                tailInsnRing[tailWriteIdx] = preStepInsn;
-                tailWriteIdx = (tailWriteIdx + 1u) % kTailRingCap;
-                if (tailCount < kTailRingCap) tailCount++;
-            }
+            if (!found) pageSampleOverflow++;
+            const uint32_t done = gCpu.runFastSlice(
+                sliceCap, tailPcRing.data(), tailInsnRing.data(),
+                kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
+            );
+            mainStepsExecuted += static_cast<int>(done);
+            suppressedPcLines += done;
+            if (done > 0u) mainNonStepIter = 0;
         }
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
             if (!callReturnStack.empty()) {
