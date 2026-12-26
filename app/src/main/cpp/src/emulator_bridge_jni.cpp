@@ -471,7 +471,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 0.1.0-alpha (arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r4 (coop-rr-v4 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -659,6 +659,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
+    out += "EngineRev: coop-rr-v4 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1416,13 +1417,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 wt << std::setfill(' ') << std::dec << "]";
             }
             if (reason.find("OOB") != std::string::npos) {
+                uint64_t hdr0 = 0;
+                uint32_t hdr18 = 0;
+                if (gCpu.memorySize() >= 0x20ULL) {
+                    std::memcpy(&hdr0, gCpu.memoryBase(), 8);
+                    std::memcpy(&hdr18, gCpu.memoryBase() + 0x18ULL, 4);
+                }
                 wt << " [regs: X8=0x" << std::hex << wst.x[8]
                    << " X9=0x" << wst.x[9]
                    << " X10=0x" << wst.x[10]
                    << " X11=0x" << wst.x[11]
                    << " X19=0x" << wst.x[19]
                    << " X24=0x" << wst.x[24]
+                   << " hdr0=0x" << hdr0
+                   << " hdr18=0x" << hdr18
                    << std::dec << "]";
+                if ((wst.x[8] >> 32) == 0x0100000cULL) {
+                    wt << " [hint: NULL-ptr read of Mach-O header @ 0x0]";
+                }
+                if (gCpu.nullWriteCount() > 0) {
+                    wt << " [nullW: cnt=" << gCpu.nullWriteCount()
+                       << " firstPC=0x" << std::hex << gCpu.firstNullWritePc()
+                       << " LR=0x" << gCpu.firstNullWriteLr()
+                       << " addr=0x" << gCpu.firstNullWriteAddr()
+                       << " val=0x" << gCpu.firstNullWriteVal()
+                       << std::dec << "]";
+                }
             }
             wt << "\n";
             out += wt.str();
@@ -3331,6 +3351,24 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " lastBigLR=0x" << std::hex << hleCtx.heapLastBigCallerLr << std::dec
             << " oom=" << hleCtx.heapOomCount << "\n";
         out += hfs.str();
+    }
+    if (gCpu.nullWriteCount() > 0) {
+        uint64_t hdr0 = 0;
+        uint32_t hdr18 = 0;
+        if (gCpu.memorySize() >= 0x20ULL) {
+            std::memcpy(&hdr0, gCpu.memoryBase(), 8);
+            std::memcpy(&hdr18, gCpu.memoryBase() + 0x18ULL, 4);
+        }
+        std::ostringstream nws;
+        nws << "  -> Mach-O hdr nullW guard: blocked=" << gCpu.nullWriteCount()
+            << " firstPC=0x" << std::hex << gCpu.firstNullWritePc()
+            << " LR=0x" << gCpu.firstNullWriteLr()
+            << " addr=0x" << gCpu.firstNullWriteAddr()
+            << " val=0x" << gCpu.firstNullWriteVal()
+            << " hdr0=0x" << hdr0
+            << " hdr18=0x" << hdr18
+            << std::dec << "\n";
+        out += nws.str();
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;

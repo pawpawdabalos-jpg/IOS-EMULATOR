@@ -170,6 +170,11 @@ void Arm64Engine::shutdown() {
     lastTrapTarget_ = 0;
     lastTrapIsDataBind_ = false;
     lastTrapDestReg_ = 0;
+    nullWriteCount_ = 0;
+    firstNullWritePc_ = 0;
+    firstNullWriteLr_ = 0;
+    firstNullWriteAddr_ = 0;
+    firstNullWriteVal_ = 0;
     state_ = {};
 }
 
@@ -182,6 +187,11 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     lastTrapTarget_ = 0;
     lastTrapIsDataBind_ = false;
     lastTrapDestReg_ = 0;
+    nullWriteCount_ = 0;
+    firstNullWritePc_ = 0;
+    firstNullWriteLr_ = 0;
+    firstNullWriteAddr_ = 0;
+    firstNullWriteVal_ = 0;
     return EngineStatus::Ok;
 }
 
@@ -330,7 +340,17 @@ uint32_t Arm64Engine::runFastSlice(
                 if (rt < 31u) x[rt] = val;
             } else {
                 const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
-                std::memcpy(mem + addr, &val, width);
+                if (__builtin_expect(addr < 0x20ULL, 0)) {
+                    if (nullWriteCount_ == 0) {
+                        firstNullWritePc_ = pc;
+                        firstNullWriteLr_ = x[30];
+                        firstNullWriteAddr_ = addr;
+                        firstNullWriteVal_ = val;
+                    }
+                    nullWriteCount_++;
+                } else {
+                    std::memcpy(mem + addr, &val, width);
+                }
             }
             pc += 4u;
             execCount++;
@@ -432,7 +452,7 @@ uint32_t Arm64Engine::runFastSlice(
                 uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
                 uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
                 if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
-                if (shift == 0u) rhs <<= imm6;
+                if (shift == 0u) { rhs <<= imm6; if (!sf) rhs &= 0xFFFFFFFFULL; }
                 else if (shift == 1u) rhs >>= imm6;
                 else rhs = sf ? static_cast<uint64_t>(static_cast<int64_t>(rhs) >> imm6)
                               : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<uint32_t>(rhs)) >> imm6));
@@ -460,7 +480,18 @@ uint32_t Arm64Engine::runFastSlice(
             if (isLoad) {
                 if (rt < 31u) x[rt] = mem[addr];
             } else {
-                mem[addr] = static_cast<uint8_t>((rt < 31u) ? (x[rt] & 0xFFu) : 0u);
+                const uint8_t bval = static_cast<uint8_t>((rt < 31u) ? (x[rt] & 0xFFu) : 0u);
+                if (__builtin_expect(addr < 0x20ULL, 0)) {
+                    if (nullWriteCount_ == 0) {
+                        firstNullWritePc_ = pc;
+                        firstNullWriteLr_ = x[30];
+                        firstNullWriteAddr_ = addr;
+                        firstNullWriteVal_ = bval;
+                    }
+                    nullWriteCount_++;
+                } else {
+                    mem[addr] = bval;
+                }
             }
             pc += 4u;
             execCount++;
@@ -494,8 +525,18 @@ uint32_t Arm64Engine::runFastSlice(
                 } else {
                     const uint64_t v1 = (rt < 31u) ? x[rt] : 0ULL;
                     const uint64_t v2 = (rt2 < 31u) ? x[rt2] : 0ULL;
-                    std::memcpy(mem + addr, &v1, width);
-                    std::memcpy(mem + addr + width, &v2, width);
+                    if (__builtin_expect(addr < 0x20ULL, 0)) {
+                        if (nullWriteCount_ == 0) {
+                            firstNullWritePc_ = pc;
+                            firstNullWriteLr_ = x[30];
+                            firstNullWriteAddr_ = addr;
+                            firstNullWriteVal_ = v1;
+                        }
+                        nullWriteCount_++;
+                    } else {
+                        std::memcpy(mem + addr, &v1, width);
+                        std::memcpy(mem + addr + width, &v2, width);
+                    }
                 }
                 if (mode == 1u || mode == 3u) {
                     const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
@@ -1131,7 +1172,17 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &val, width);
+            if (__builtin_expect(addr < 0x20ULL, 0)) {
+                if (nullWriteCount_ == 0) {
+                    firstNullWritePc_ = curPc;
+                    firstNullWriteLr_ = state_.x[30];
+                    firstNullWriteAddr_ = addr;
+                    firstNullWriteVal_ = val;
+                }
+                nullWriteCount_++;
+            } else {
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
         }
         tr << (isLoad ? "LDUR" : "STUR") << (is64 ? " X" : " W") << rt << ", ["
            << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #" << imm9 << "]";
@@ -1280,7 +1331,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             uint64_t lhs = (rn < 31) ? state_.x[rn] : 0;
             uint64_t rhs = (rm < 31) ? state_.x[rm] : 0;
             if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
-            if (shift == 0u) rhs <<= imm6;
+            if (shift == 0u) { rhs <<= imm6; if (!sf) rhs &= 0xFFFFFFFFULL; }
             else if (shift == 1u) rhs >>= imm6;
             else rhs = sf ? static_cast<uint64_t>(static_cast<int64_t>(rhs) >> imm6)
                           : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<uint32_t>(rhs)) >> imm6));

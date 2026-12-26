@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.model.CheckStatus
 import com.example.core.model.DeviceTelemetry
 import com.example.core.model.PreflightCheckItem
@@ -550,7 +551,10 @@ fun LaunchDiagnosticsOverlayScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(outcome.statusLabel, style = MaterialTheme.typography.titleLarge, color = cardAccent, modifier = Modifier.weight(1f))
-                                TextPill("exit=${outcome.exitCode}", accent = cardAccent)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextPill("v${BuildConfig.VERSION_NAME}", accent = CyanTelemetry)
+                                    TextPill("exit=${outcome.exitCode}", accent = cardAccent)
+                                }
                             }
                             if (tracedRealEntry && !outcome.executed) {
                                 Text(

@@ -64,6 +64,11 @@ public:
     uint64_t lastTrapTarget() const { return lastTrapTarget_; }
     bool lastTrapIsDataBind() const { return lastTrapIsDataBind_; }
     uint32_t lastTrapDestReg() const { return lastTrapDestReg_; }
+    uint64_t nullWriteCount() const { return nullWriteCount_; }
+    uint64_t firstNullWritePc() const { return firstNullWritePc_; }
+    uint64_t firstNullWriteLr() const { return firstNullWriteLr_; }
+    uint64_t firstNullWriteAddr() const { return firstNullWriteAddr_; }
+    uint64_t firstNullWriteVal() const { return firstNullWriteVal_; }
     const Arm64CpuState& state() const { return state_; }
     void restoreState(const Arm64CpuState& s);
 
@@ -73,6 +78,11 @@ private:
     uint64_t lastTrapTarget_ = 0;
     bool lastTrapIsDataBind_ = false;
     uint32_t lastTrapDestReg_ = 0;
+    uint64_t nullWriteCount_ = 0;
+    uint64_t firstNullWritePc_ = 0;
+    uint64_t firstNullWriteLr_ = 0;
+    uint64_t firstNullWriteAddr_ = 0;
+    uint64_t firstNullWriteVal_ = 0;
     int32_t threadCount_ = 1;
     Arm64CpuState state_{};
 };
