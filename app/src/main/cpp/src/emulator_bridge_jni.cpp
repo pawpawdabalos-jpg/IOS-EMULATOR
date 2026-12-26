@@ -2052,7 +2052,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                             else if (sym.name == "_pthread_cond_wait" || sym.name == "_pthread_cond_timedwait" || sym.name == "_pthread_join") pthreadWaitCount++;
                             else if (sym.name == "_usleep" || sym.name == "_sleep" || sym.name == "_nanosleep" || sym.name == "_sched_yield") sleepYieldCount++;
-                            else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_gettimeofday") timeQueryCount++;
+                            else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_clock_gettime_nsec_np" || sym.name == "_gettimeofday") timeQueryCount++;
                         }
                         bool extCHalted = false;
                         if (loko2k::tryHandleExtendedCFunction(hleCtx, sym.name, extCHalted)) {

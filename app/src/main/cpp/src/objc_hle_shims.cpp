@@ -1354,10 +1354,45 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    if (symName == "_clock_gettime") {
+    if (symName == "_clock_gettime" || symName == "_clock_gettime_nsec_np") {
+        auto mapDarwinClockId = [](uint64_t darwinClk) -> clockid_t {
+            switch (darwinClk) {
+                case 0:  return CLOCK_REALTIME;            // CLOCK_REALTIME
+                case 4:                                    // CLOCK_MONOTONIC_RAW
+                case 10:                                   // CLOCK_MONOTONIC_RAW_APPROX
+#ifdef CLOCK_MONOTONIC_RAW
+                    return CLOCK_MONOTONIC_RAW;
+#else
+                    return CLOCK_MONOTONIC;
+#endif
+                case 12:                                   // CLOCK_PROCESS_CPUTIME_ID
+#ifdef CLOCK_PROCESS_CPUTIME_ID
+                    return CLOCK_PROCESS_CPUTIME_ID;
+#else
+                    return CLOCK_MONOTONIC;
+#endif
+                case 16:                                   // CLOCK_THREAD_CPUTIME_ID
+#ifdef CLOCK_THREAD_CPUTIME_ID
+                    return CLOCK_THREAD_CPUTIME_ID;
+#else
+                    return CLOCK_MONOTONIC;
+#endif
+                case 6:                                    // CLOCK_MONOTONIC
+                case 8:                                    // CLOCK_UPTIME_RAW
+                case 9:                                    // CLOCK_UPTIME_RAW_APPROX
+                default: return CLOCK_MONOTONIC;
+            }
+        };
         struct timespec ts{};
-        const clockid_t clk = (st.x[0] == 0) ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+        const clockid_t clk = mapDarwinClockId(st.x[0]);
         const int rc = ::clock_gettime(clk, &ts);
+        if (symName == "_clock_gettime_nsec_np") {
+            const uint64_t ns = (rc == 0)
+                ? (static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec))
+                : 0ULL;
+            ctx.cpu.resumeFromShim(ns);
+            return true;
+        }
         if (rc == 0 && inGuestRange(st.x[1], 16, memSize)) {
             const int64_t sec = static_cast<int64_t>(ts.tv_sec);
             const int64_t nsec = static_cast<int64_t>(ts.tv_nsec);
