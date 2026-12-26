@@ -4336,6 +4336,117 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // Advanced SIMD load/store single structure (LD1..LD4 / ST1..ST4 lane & LD1R..LD4R replicate, no-offset & post-index)
+    if ((insn & 0xBF9F0000u) == 0x0D000000u || (insn & 0xBF800000u) == 0x0D800000u) {
+        const bool isPost = (insn & 0x00800000u) != 0;
+        const bool q = (insn & 0x40000000u) != 0;
+        const bool isLoad = (insn & 0x00400000u) != 0;
+        const uint32_t R = (insn >> 21) & 0x1u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opcode = (insn >> 13) & 0x7u;
+        const uint32_t S = (insn >> 12) & 0x1u;
+        const uint32_t size = (insn >> 10) & 0x3u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+        const uint32_t selem = (((opcode & 1u) << 1) | R) + 1u;
+        const uint32_t scale = opcode >> 1;
+
+        bool valid = true;
+        bool replicate = false;
+        size_t esize = 0u;
+        uint32_t index = 0u;
+        char esuf = 'B';
+
+        if (scale == 0u) {
+            esize = 1u;
+            index = ((q ? 1u : 0u) << 3) | (S << 2) | size;
+            esuf = 'B';
+        } else if (scale == 1u) {
+            if ((size & 1u) != 0u) valid = false;
+            esize = 2u;
+            index = ((q ? 1u : 0u) << 2) | (S << 1) | (size >> 1);
+            esuf = 'H';
+        } else if (scale == 2u) {
+            if ((size & 1u) != 0u) {
+                valid = false;
+            } else if ((size & 2u) == 0u) {
+                esize = 4u;
+                index = ((q ? 1u : 0u) << 1) | S;
+                esuf = 'S';
+            } else {
+                if (S != 0u) valid = false;
+                esize = 8u;
+                index = q ? 1u : 0u;
+                esuf = 'D';
+            }
+        } else { // scale == 3u -> LD1R..LD4R
+            if (!isLoad || S != 0u) valid = false;
+            replicate = true;
+            esize = size_t{1} << size;
+            esuf = (size == 0u) ? 'B' : (size == 1u ? 'H' : (size == 2u ? 'S' : 'D'));
+        }
+
+        if (valid && esize > 0u) {
+            const size_t totalBytes = static_cast<size_t>(selem) * esize;
+            const uint64_t addr = (rn == 31u) ? state_.sp : state_.x[rn];
+            const char* mnem = replicate
+                ? (selem == 1u ? "LD1R" : (selem == 2u ? "LD2R" : (selem == 3u ? "LD3R" : "LD4R")))
+                : (isLoad
+                    ? (selem == 1u ? "LD1" : (selem == 2u ? "LD2" : (selem == 3u ? "LD3" : "LD4")))
+                    : (selem == 1u ? "ST1" : (selem == 2u ? "ST2" : (selem == 3u ? "ST3" : "ST4"))));
+            if (addr > memorySize_ || memorySize_ - addr < totalBytes) {
+                return failMem(mnem, addr, rn, addr, 0, rt);
+            }
+            if (replicate) {
+                const size_t datasize = q ? 16u : 8u;
+                const uint32_t elems = static_cast<uint32_t>(datasize / esize);
+                for (uint32_t s = 0; s < selem; ++s) {
+                    const uint32_t reg = (rt + s) & 31u;
+                    uint8_t buf[16]{};
+                    for (uint32_t e = 0; e < elems; ++e) {
+                        std::memcpy(buf + static_cast<size_t>(e) * esize, memoryBase_ + addr + static_cast<size_t>(s) * esize, esize);
+                    }
+                    std::memcpy(&state_.v[reg].lo, buf, 8);
+                    if (q) std::memcpy(&state_.v[reg].hi, buf + 8, 8);
+                    else state_.v[reg].hi = 0ULL;
+                }
+            } else {
+                const size_t laneOff = static_cast<size_t>(index) * esize;
+                for (uint32_t s = 0; s < selem; ++s) {
+                    const uint32_t reg = (rt + s) & 31u;
+                    uint8_t buf[16]{};
+                    std::memcpy(buf, &state_.v[reg].lo, 8);
+                    std::memcpy(buf + 8, &state_.v[reg].hi, 8);
+                    if (isLoad) {
+                        std::memcpy(buf + laneOff, memoryBase_ + addr + static_cast<size_t>(s) * esize, esize);
+                        std::memcpy(&state_.v[reg].lo, buf, 8);
+                        std::memcpy(&state_.v[reg].hi, buf + 8, 8);
+                    } else {
+                        std::memcpy(memoryBase_ + addr + static_cast<size_t>(s) * esize, buf + laneOff, esize);
+                    }
+                }
+            }
+            if (isPost) {
+                const uint64_t inc = (rm == 31u) ? static_cast<uint64_t>(totalBytes) : state_.x[rm];
+                const uint64_t nextAddr = addr + inc;
+                if (rn == 31u) state_.sp = nextAddr; else state_.x[rn] = nextAddr;
+            }
+            if (replicate) {
+                tr << mnem << " {V" << rt << "." << ((q ? 16u : 8u) / esize) << esuf << " x" << selem << "}, [X" << rn << "]";
+            } else {
+                tr << mnem << " {V" << rt << "." << esuf << " x" << selem << "}[" << index << "], [X" << rn << "]";
+            }
+            if (isPost) {
+                if (rm == 31u) tr << ", #" << totalBytes;
+                else tr << ", X" << rm;
+            }
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // SVC #imm16 (Darwin/iOS syscall trap)
     if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
         const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
