@@ -6,13 +6,16 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <exception>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #define LOG_TAG "LOKO2K_Native"
@@ -728,6 +731,112 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 8);
         if (libs.empty()) {
             out += "Metal Libraries (.metallib): none found within bundle depth<=7 or game parent dir (" + gRuntime.appBundlePath() + ")\n";
+            // List top-level bundle files and peek largest archive (e.g. 0A) for header & embedded MTLB/AIR
+            DIR* bdir = ::opendir(gRuntime.appBundlePath().c_str());
+            if (bdir) {
+                struct EntryInfo { std::string name; std::string path; uint64_t size; bool isDir; };
+                std::vector<EntryInfo> entries;
+                while (struct dirent* de = ::readdir(bdir)) {
+                    const std::string name = de->d_name;
+                    if (name == "." || name == "..") continue;
+                    const std::string full = gRuntime.appBundlePath() + "/" + name;
+                    struct stat st{};
+                    if (::stat(full.c_str(), &st) == 0) {
+                        entries.push_back({name, full, static_cast<uint64_t>(st.st_size), S_ISDIR(st.st_mode)});
+                    }
+                }
+                ::closedir(bdir);
+                std::sort(entries.begin(), entries.end(), [](const EntryInfo& a, const EntryInfo& b) {
+                    return a.size > b.size;
+                });
+                if (!entries.empty()) {
+                    std::ostringstream bl;
+                    bl << "Bundle Top Entries (" << entries.size() << "): ";
+                    const size_t showE = std::min<size_t>(10u, entries.size());
+                    for (size_t i = 0; i < showE; ++i) {
+                        if (i > 0) bl << ", ";
+                        bl << entries[i].name;
+                        if (entries[i].isDir) {
+                            bl << "/";
+                        } else if (entries[i].size >= 1024ULL * 1024ULL) {
+                            bl << "(" << (entries[i].size / (1024ULL * 1024ULL)) << "MB)";
+                        } else {
+                            bl << "(" << (entries[i].size / 1024ULL) << "KB)";
+                        }
+                    }
+                    bl << "\n";
+                    for (const auto& e : entries) {
+                        if (!e.isDir && e.size >= 1024ULL * 1024ULL) {
+                            FILE* fp = std::fopen(e.path.c_str(), "rb");
+                            if (fp) {
+                                uint8_t hdr[64]{};
+                                const size_t hn = std::fread(hdr, 1, sizeof(hdr), fp);
+                                bl << "Archive Peek " << e.name << " (" << (e.size / (1024ULL * 1024ULL)) << "MB) hdr:";
+                                for (size_t j = 0; j < std::min<size_t>(24u, hn); ++j) {
+                                    bl << " " << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(hdr[j]);
+                                }
+                                bl << std::setfill(' ') << std::dec << " | ascii=\"";
+                                for (size_t j = 0; j < std::min<size_t>(16u, hn); ++j) {
+                                    const uint8_t c = hdr[j];
+                                    bl << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+                                }
+                                bl << "\"\n";
+                                // Bounded 32MB prefix scan for validated MTLB or LLVM bitcode wrapper magic
+                                constexpr size_t kScanCap = 32u * 1024u * 1024u;
+                                constexpr size_t kChunk = 256u * 1024u;
+                                std::vector<uint8_t> buf(kChunk + 32u);
+                                size_t scanned = 0;
+                                size_t carry = 0;
+                                uint64_t mtlbHits = 0;
+                                uint64_t firstMtlbOff = 0;
+                                uint64_t bcHits = 0;
+                                uint64_t firstBcOff = 0;
+                                std::fseek(fp, 0, SEEK_SET);
+                                while (scanned < kScanCap) {
+                                    const size_t want = std::min(kChunk, kScanCap - scanned);
+                                    const size_t got = std::fread(buf.data() + carry, 1, want, fp);
+                                    if (got == 0) break;
+                                    const size_t total = carry + got;
+                                    const uint64_t baseOff = static_cast<uint64_t>(scanned) - static_cast<uint64_t>(carry);
+                                    for (size_t p = 0; p + 24u <= total; ++p) {
+                                        if (buf[p] == 'M' && buf[p + 1] == 'T' && buf[p + 2] == 'L' && buf[p + 3] == 'B') {
+                                            uint16_t verMaj = 0;
+                                            uint64_t mSize = 0;
+                                            std::memcpy(&verMaj, buf.data() + p + 6, 2);
+                                            std::memcpy(&mSize, buf.data() + p + 16, 8);
+                                            const uint16_t majMasked = static_cast<uint16_t>(verMaj & 0x7FFFu);
+                                            if (majMasked >= 1u && majMasked <= 4u && mSize >= 64ULL && mSize <= e.size) {
+                                                if (mtlbHits == 0) firstMtlbOff = baseOff + p;
+                                                mtlbHits++;
+                                            }
+                                        } else if ((buf[p] == 0xDE && buf[p + 1] == 0xC0 && buf[p + 2] == 0x17 && buf[p + 3] == 0x0B) ||
+                                                   (buf[p] == 'B' && buf[p + 1] == 'C' && buf[p + 2] == 0xC0 && buf[p + 3] == 0xDE)) {
+                                            if (bcHits == 0) firstBcOff = baseOff + p;
+                                            bcHits++;
+                                        }
+                                    }
+                                    scanned += got;
+                                    if (total >= 24u) {
+                                        carry = 24u;
+                                        std::memmove(buf.data(), buf.data() + total - carry, carry);
+                                    } else {
+                                        carry = total;
+                                    }
+                                }
+                                std::fclose(fp);
+                                bl << "  Prefix scan (" << (scanned / (1024ULL * 1024ULL)) << "MB): validMTLB="
+                                   << mtlbHits;
+                                if (mtlbHits > 0) bl << " (first@0x" << std::hex << firstMtlbOff << std::dec << ")";
+                                bl << " | bcWrap=" << bcHits;
+                                if (bcHits > 0) bl << " (first@0x" << std::hex << firstBcOff << std::dec << ")";
+                                bl << "\n";
+                            }
+                            break;
+                        }
+                    }
+                    out += bl.str();
+                }
+            }
         } else {
             out += "Metal Libraries (.metallib): " + std::to_string(libs.size()) + " found\n";
             for (const auto& lib : libs) {
@@ -782,9 +891,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t autopoolPushCount = 0;
     size_t autopoolPopCount = 0;
     size_t pthreadCreateCount = 0;
+    uint64_t firstPthreadFn = 0;
     size_t pthreadWaitCount = 0;
     size_t sleepYieldCount = 0;
     size_t timeQueryCount = 0;
+    std::unordered_map<uint32_t, uint64_t> mainSymCounts;
     struct PageSample {
         uint64_t page = 0;
         uint32_t hits = 0;
@@ -1508,7 +1619,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             continue;
                         }
                         if (!inInitPhase) {
-                            if (sym.name == "_pthread_create") pthreadCreateCount++;
+                            mainSymCounts[ordinal]++;
+                            if (sym.name == "_pthread_create") {
+                                pthreadCreateCount++;
+                                if (firstPthreadFn == 0) firstPthreadFn = gCpu.state().x[2];
+                            }
                             else if (sym.name == "_pthread_cond_wait" || sym.name == "_pthread_cond_timedwait" || sym.name == "_pthread_join") pthreadWaitCount++;
                             else if (sym.name == "_usleep" || sym.name == "_sleep" || sym.name == "_nanosleep" || sym.name == "_sched_yield") sleepYieldCount++;
                             else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_gettimeofday") timeQueryCount++;
@@ -2782,6 +2897,51 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                << ": " << activePages[k].hits << " (" << std::fixed << std::setprecision(1) << pct << "%)\n";
         }
         out += hs.str();
+    }
+    if (!mainSymCounts.empty()) {
+        std::vector<std::pair<uint32_t, uint64_t>> symVec(mainSymCounts.begin(), mainSymCounts.end());
+        std::sort(symVec.begin(), symVec.end(), [](const auto& a, const auto& b) {
+            return a.second > b.second;
+        });
+        std::ostringstream ss;
+        ss << "--- Top HLE imports (LC_MAIN) ---\n";
+        const size_t n = std::min<size_t>(12u, symVec.size());
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t ord = symVec[i].first;
+            const std::string sname = (ord < img.chainedImports.size() && !img.chainedImports[ord].name.empty())
+                ? img.chainedImports[ord].name : ("ord#" + std::to_string(ord));
+            ss << "  " << sname << ": " << symVec[i].second << "\n";
+        }
+        const uint64_t lx16 = gCpu.state().x[16];
+        if ((lx16 & 0xFFFF000000000000ULL) == 0x8010000000000000ULL) {
+            const uint32_t ord = static_cast<uint32_t>(lx16 & 0xFFFFFFULL);
+            const std::string sname = (ord < img.chainedImports.size() && !img.chainedImports[ord].name.empty())
+                ? img.chainedImports[ord].name : ("ord#" + std::to_string(ord));
+            ss << "  Last X16: " << sname << " (0x" << std::hex << lx16 << std::dec << ")\n";
+        }
+        out += ss.str();
+    }
+    if (hitStepBudget) {
+        const uint8_t* mem = gCpu.memoryBase();
+        const size_t msz = gCpu.memorySize();
+        auto dumpRange = [&](const char* label, uint64_t startAddr, uint64_t endAddr) {
+            if (startAddr < 4ULL || endAddr <= startAddr || endAddr + 4ULL > msz) return;
+            std::ostringstream cd;
+            cd << "--- " << label << " (0x" << std::hex << startAddr << "..0x" << endAddr << ") ---\n";
+            for (uint64_t a = startAddr; a <= endAddr && a + 4ULL <= msz; a += 16ULL) {
+                cd << "  0x" << a << ":";
+                for (uint64_t off = 0; off < 16ULL && a + off <= endAddr && a + off + 4ULL <= msz; off += 4ULL) {
+                    uint32_t w = 0;
+                    std::memcpy(&w, mem + a + off, 4);
+                    cd << " " << std::setw(8) << std::setfill('0') << w;
+                }
+                cd << std::setfill(' ') << "\n";
+            }
+            out += cd.str();
+        };
+        const uint64_t stopPc = gCpu.state().pc & ~3ULL;
+        if (stopPc >= 0x20ULL) dumpRange("Spin PC dump", stopPc - 0x20ULL, stopPc + 0x30ULL);
+        if (firstPthreadFn >= 0x4ULL) dumpRange("pthread worker entry", firstPthreadFn & ~3ULL, (firstPthreadFn & ~3ULL) + 0x40ULL);
     }
     if (nilMsgSendCount > 25) {
         out += "  -> (" + std::to_string(nilMsgSendCount - 25) + " additional objc_msgSend(nil) no-ops suppressed)\n";
