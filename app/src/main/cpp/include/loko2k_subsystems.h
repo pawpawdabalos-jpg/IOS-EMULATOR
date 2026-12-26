@@ -302,6 +302,12 @@ struct HleDispatchContext {
     size_t mutexContendCount = 0;
     size_t condSignalCount = 0;
     size_t condBroadcastCount = 0;
+    size_t condWakeMatchCount = 0;
+    size_t condWakeMissCount = 0;
+    size_t mainCondWaitCount = 0;
+    uint64_t lastMainCondAddr = 0;
+    uint64_t lastMainCondMutexAddr = 0;
+    std::vector<std::string> condSyncLog;
     std::unordered_map<uint64_t, CoopMutexState> coopMutexes;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;

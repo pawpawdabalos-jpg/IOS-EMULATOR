@@ -1157,6 +1157,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             const bool broadcast = hleCtx.coopSignalBroadcast;
             hleCtx.coopSignalCondAddr = 0;
             hleCtx.coopSignalBroadcast = false;
+            size_t woke = 0;
             for (auto& w : coopWorkers) {
                 if (w.state == 4 && w.waitCondAddr == c) {
                     w.waitCondAddr = 0;
@@ -1166,8 +1167,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     rec.state = 0;
                     rec.waitingOn = 0;
                     rec.wakeCount++;
+                    woke++;
                     if (!broadcast) break;
                 }
+            }
+            if (woke > 0) {
+                hleCtx.condWakeMatchCount += woke;
+            } else {
+                hleCtx.condWakeMissCount++;
+            }
+            if (hleCtx.condSyncLog.size() < 24u) {
+                std::ostringstream cs;
+                cs << "  -> flush " << (broadcast ? "BCAST" : "SIG")
+                   << " cond=0x" << std::hex << c << std::dec
+                   << " woke=" << woke;
+                hleCtx.condSyncLog.push_back(cs.str());
             }
         }
     };
@@ -1361,7 +1375,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (!rec.threadName.empty()) wt << " (" << rec.threadName << ")";
             wt << " trapped at PC=0x" << std::hex << rec.lastPc
                << " LR=0x" << wst.x[30]
-               << " X16=0x" << wst.x[16] << std::dec
+               << " X16=0x" << wst.x[16]
+               << " X0=0x" << wst.x[0]
+               << " X1=0x" << wst.x[1]
+               << " X2=0x" << wst.x[2] << std::dec
                << " (" << reason << ")";
             if (rec.lastPc >= 8ULL && rec.lastPc + 4ULL <= gCpu.memorySize()) {
                 wt << " [stub:";
@@ -1430,12 +1447,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             inInitPhase = false;
             hleCtx.currentInitIdx = -1;
             hleCtx.coopMutexes.clear();
+            hleCtx.coopMutexes.reserve(256u);
             hleCtx.currentHeldMutexCount = 0;
             hleCtx.coopWaitMutexAddr = 0;
             hleCtx.coopWaitCondAddr = 0;
             hleCtx.coopCondRelockMutexAddr = 0;
             hleCtx.coopWakeMutexAddr = 0;
             hleCtx.coopSignalCondAddr = 0;
+            hleCtx.condWakeMatchCount = 0;
+            hleCtx.condWakeMissCount = 0;
+            hleCtx.mainCondWaitCount = 0;
+            hleCtx.lastMainCondAddr = 0;
+            hleCtx.lastMainCondMutexAddr = 0;
+            hleCtx.condSyncLog.clear();
             mainStartMs = initEndMs;
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
@@ -1464,6 +1488,28 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     std::string traceLine;
     std::string stepErr;
+    auto formatWorkerBindTrapReason = [&](uint64_t tgt, uint32_t ordinal, const std::string& fallback) -> std::string {
+        std::ostringstream rs;
+        if (ordinal < img.chainedImports.size()) {
+            const auto& sym = img.chainedImports[ordinal];
+            rs << (sym.name.empty() ? "<unnamed>" : sym.name)
+               << " [dylib=" << resolveDylibLabel(img, sym.libOrdinal)
+               << ", ord=0x" << std::hex << ordinal << std::dec
+               << (sym.weakImport ? ", weak" : "") << "]";
+            if (sym.name == "_objc_msgSend" || sym.name == "_objc_msgSendSuper" || sym.name == "_objc_msgSendSuper2") {
+                const std::string sel = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), gCpu.state().x[1], 64);
+                if (!sel.empty()) rs << " sel=\"" << sel << "\"";
+            }
+        } else {
+            rs << "ord=0x" << std::hex << ordinal << std::dec
+               << " out_of_range(" << img.chainedImports.size() << ")";
+        }
+        rs << " tgt=0x" << std::hex << tgt << std::dec;
+        if (fallback.find("deref chained bind") != std::string::npos) {
+            rs << " (" << fallback << ")";
+        }
+        return rs.str();
+    };
     auto formatTrapDiagnostics = [&]() -> std::string {
         std::ostringstream td;
         const auto& st = gCpu.state();
@@ -1756,7 +1802,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 continue;
                             }
                             if (!inInitPhase && activeCoopIdx >= 0) {
-                                finishActiveWorker(3, stepErr);
+                                finishActiveWorker(3, formatWorkerBindTrapReason(tgt, ordinal, stepErr));
                                 continue;
                             }
                             out += "TRAP: " + stepErr + "\n";
@@ -3098,7 +3144,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         continue;
                     }
                     if (!inInitPhase && activeCoopIdx >= 0) {
-                        finishActiveWorker(3, stepErr);
+                        finishActiveWorker(3, formatWorkerBindTrapReason(tgt, ordinal, stepErr));
                         continue;
                     }
                     out += "TRAP: " + stepErr + "\n";
@@ -3231,6 +3277,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " mtxContend=" + std::to_string(hleCtx.mutexContendCount) +
                " condSig=" + std::to_string(hleCtx.condSignalCount) +
                " condBcast=" + std::to_string(hleCtx.condBroadcastCount) +
+               " condWake=" + std::to_string(hleCtx.condWakeMatchCount) + "/" +
+               std::to_string(hleCtx.condWakeMissCount) +
+               " mainCondWait=" + std::to_string(hleCtx.mainCondWaitCount) +
                " sleep/yield=" + std::to_string(sleepYieldCount) +
                " timeQueries=" + std::to_string(timeQueryCount) + "\n";
     }
@@ -3398,6 +3447,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ps << "\n";
         }
         out += ps.str();
+    }
+    if (!hleCtx.condSyncLog.empty() || hleCtx.lastMainCondAddr != 0) {
+        std::ostringstream cs;
+        cs << "--- Condvar sync trace (" << hleCtx.condSyncLog.size() << " samples";
+        if (hleCtx.lastMainCondAddr != 0) {
+            cs << ", lastMainCond=0x" << std::hex << hleCtx.lastMainCondAddr
+               << " mtx=0x" << hleCtx.lastMainCondMutexAddr << std::dec;
+        }
+        cs << ") ---\n";
+        for (const auto& line : hleCtx.condSyncLog) {
+            cs << "  " << line << "\n";
+        }
+        out += cs.str();
     }
     if (hitStepBudget) {
         const uint8_t* mem = gCpu.memoryBase();

@@ -1737,7 +1737,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_pthread_cond_signal" || symName == "_pthread_cond_broadcast") {
-        if (symName == "_pthread_cond_broadcast") {
+        const bool isBcast = (symName == "_pthread_cond_broadcast");
+        if (isBcast) {
             ctx.condBroadcastCount++;
             ctx.coopSignalBroadcast = true;
         } else {
@@ -1745,6 +1746,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.coopSignalBroadcast = false;
         }
         ctx.coopSignalCondAddr = st.x[0];
+        if (ctx.currentInitIdx < 0 && ctx.condSyncLog.size() < 24u) {
+            std::ostringstream cs;
+            cs << "tid=0x" << std::hex << ctx.currentMachThreadId
+               << (isBcast ? " BCAST" : " SIG")
+               << " cond=0x" << st.x[0]
+               << " lr=0x" << st.x[30];
+            ctx.condSyncLog.push_back(cs.str());
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -2111,6 +2120,27 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t cond = st.x[0];
         const uint64_t mtx = st.x[1];
         const bool isTimed = (symName == "_pthread_cond_timedwait");
+        if (ctx.currentInitIdx < 0 && ctx.condSyncLog.size() < 24u) {
+            uint64_t ownerTid = 0;
+            uint32_t depth = 0;
+            if (mtx != 0) {
+                auto itOwner = ctx.coopMutexes.find(mtx);
+                if (itOwner != ctx.coopMutexes.end()) {
+                    ownerTid = itOwner->second.ownerTid;
+                    depth = itOwner->second.depth;
+                }
+            }
+            std::ostringstream cs;
+            cs << "tid=0x" << std::hex << ctx.currentMachThreadId
+               << (isTimed ? " TWAIT" : " WAIT")
+               << " cond=0x" << cond
+               << " mtx=0x" << mtx
+               << " owner=0x" << ownerTid
+               << std::dec << " d=" << depth
+               << " held=" << ctx.currentHeldMutexCount
+               << std::hex << " lr=0x" << st.x[30];
+            ctx.condSyncLog.push_back(cs.str());
+        }
         if (ctx.currentMachThreadId != 0x102ULL) {
             // Release associated mutex while parked so main/other workers can signal.
             if (mtx != 0) {
@@ -2136,6 +2166,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             return true;
         }
         // Main thread: yield to runnable workers without parking indefinitely.
+        ctx.mainCondWaitCount++;
+        ctx.lastMainCondAddr = cond;
+        ctx.lastMainCondMutexAddr = mtx;
         ctx.coopYieldRequested = true;
         ctx.cpu.resumeFromShim(0);
         return true;
