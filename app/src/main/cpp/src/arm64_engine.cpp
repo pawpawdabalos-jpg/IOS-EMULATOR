@@ -3314,6 +3314,70 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // NEON Extract Narrow: XTN/XTN2, SQXTUN/SQXTUN2, SQXTN/SQXTN2, UQXTN/UQXTN2
+    // (fixes 0x0e612885 = XTN V5.4H, V4.4S at PC=0x2375f0)
+    if ((insn & 0x9F3FFC00u) == 0x0E212800u || (insn & 0x9F3FFC00u) == 0x0E214800u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const uint32_t size = (insn >> 22) & 0x3u;
+        const bool isSatSame = ((insn >> 12) & 0x1Fu) == 0x14u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (size <= 2u) {
+            const size_t dstEb = size_t{1} << size;
+            const size_t srcEb = dstEb * 2u;
+            const size_t lanes = 8u / dstEb;
+            const uint64_t umax = (dstEb == 1u) ? 0xFFULL : ((dstEb == 2u) ? 0xFFFFULL : 0xFFFFFFFFULL);
+            const int64_t smin = (dstEb == 1u) ? -128LL : ((dstEb == 2u) ? -32768LL : -2147483648LL);
+            const int64_t smax = (dstEb == 1u) ? 127LL : ((dstEb == 2u) ? 32767LL : 2147483647LL);
+            uint8_t src[16]{};
+            uint8_t part[8]{};
+            std::memcpy(src, &state_.v[rn].lo, 8);
+            std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            for (size_t i = 0; i < lanes; ++i) {
+                const size_t srcOff = i * srcEb;
+                const size_t dstOff = i * dstEb;
+                if (!isU && !isSatSame) { // XTN / XTN2
+                    std::memcpy(part + dstOff, src + srcOff, dstEb);
+                } else if (isU && isSatSame) { // UQXTN / UQXTN2
+                    uint64_t uv = 0;
+                    if (srcEb == 2u) { uint16_t t = 0; std::memcpy(&t, src + srcOff, 2); uv = t; }
+                    else if (srcEb == 4u) { uint32_t t = 0; std::memcpy(&t, src + srcOff, 4); uv = t; }
+                    else { std::memcpy(&uv, src + srcOff, 8); }
+                    if (uv > umax) uv = umax;
+                    std::memcpy(part + dstOff, &uv, dstEb);
+                } else {
+                    int64_t sv = 0;
+                    if (srcEb == 2u) { int16_t t = 0; std::memcpy(&t, src + srcOff, 2); sv = t; }
+                    else if (srcEb == 4u) { int32_t t = 0; std::memcpy(&t, src + srcOff, 4); sv = t; }
+                    else { std::memcpy(&sv, src + srcOff, 8); }
+                    if (isU) { // SQXTUN / SQXTUN2
+                        uint64_t uv = (sv < 0) ? 0ULL : static_cast<uint64_t>(sv);
+                        if (uv > umax) uv = umax;
+                        std::memcpy(part + dstOff, &uv, dstEb);
+                    } else { // SQXTN / SQXTN2
+                        if (sv < smin) sv = smin;
+                        else if (sv > smax) sv = smax;
+                        const uint64_t outU = static_cast<uint64_t>(sv);
+                        std::memcpy(part + dstOff, &outU, dstEb);
+                    }
+                }
+            }
+            if (isQ) {
+                std::memcpy(&state_.v[rd].hi, part, 8);
+            } else {
+                std::memcpy(&state_.v[rd].lo, part, 8);
+                state_.v[rd].hi = 0ULL;
+            }
+            const char* mnem = isSatSame ? (isU ? "UQXTN" : "SQXTN") : (isU ? "SQXTUN" : "XTN");
+            tr << mnem << (isQ ? "2" : "") << " V" << rd << ", V" << rn;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // NEON Across-Lanes Reductions: SADDLV, UADDLV, ADDV, SMAXV, UMAXV, SMINV, UMINV
     if ((insn & 0x9F3FFC00u) == 0x0E303800u || (insn & 0x9F3FFC00u) == 0x0E30A800u ||
         (insn & 0x9F3FFC00u) == 0x0E31A800u || (insn & 0x9F3FFC00u) == 0x0E31B800u) {
