@@ -1099,6 +1099,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     CoopThread mainSaved{};
     int activeCoopIdx = -1; // -1 = main thread, >=0 = coopWorkers[activeCoopIdx]
     size_t nextCoopPick = 0;
+    size_t workersRunSinceMain = 0;
     int workerStepsTotal = 0;
     int curWorkerQuantumUsed = 0;
     int stepsSinceMainYield = 0;
@@ -1290,9 +1291,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         hleCtx.coopWaitIsTimed = false;
         stepsSinceMainYield = 0;
         timeQueriesAtLastYield = timeQueryCount;
+        workersRunSinceMain = 0;
     };
 
-    auto trySwitchToNextWorker = [&](uint64_t preferTid = 0) -> bool {
+    auto trySwitchToNextWorker = [&](uint64_t preferTid = 0, bool allowWrapToStart = true) -> bool {
         if (inInitPhase || workerStepsTotal >= kWorkerTotalCap) return false;
         flushCoopSyncEvents();
         materializeCoopWorkers();
@@ -1316,7 +1318,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 w.heldMutexCount++;
                 w.relockMutexAddr = 0;
             }
-            nextCoopPick = (idx + 1u) % n;
+            nextCoopPick = idx + 1u;
+            workersRunSinceMain++;
             saveCurrentCoopThread();
             activeCoopIdx = static_cast<int>(idx);
             curWorkerQuantumUsed = 0;
@@ -1334,7 +1337,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             rec.yieldCount++;
             return true;
         };
-        if (preferTid != 0) {
+        if (preferTid != 0 && preferTid != hleCtx.currentMachThreadId) {
             for (size_t idx = 0; idx < n; ++idx) {
                 if (coopWorkers[idx].machTid == preferTid) {
                     if (coopWorkers[idx].state == 4 && coopWorkers[idx].waitCondAddr == 0) {
@@ -1346,10 +1349,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
             }
         }
-        for (size_t off = 0; off < n; ++off) {
-            const size_t idx = (nextCoopPick + off) % n;
+        if (!allowWrapToStart && workersRunSinceMain >= n) {
+            nextCoopPick = 0;
+            return false;
+        }
+        if (nextCoopPick >= n) {
+            nextCoopPick = 0;
+            if (!allowWrapToStart) return false;
+        }
+        for (size_t idx = nextCoopPick; idx < n; ++idx) {
             if (tryPickIdx(idx)) return true;
         }
+        if (!allowWrapToStart) {
+            nextCoopPick = 0;
+            return false;
+        }
+        for (size_t idx = 0; idx < nextCoopPick && idx < n; ++idx) {
+            if (tryPickIdx(idx)) return true;
+        }
+        nextCoopPick = 0;
         return false;
     };
 
@@ -1380,7 +1398,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                << " X1=0x" << wst.x[1]
                << " X2=0x" << wst.x[2] << std::dec
                << " (" << reason << ")";
-            if (rec.lastPc >= 8ULL && rec.lastPc + 4ULL <= gCpu.memorySize()) {
+            if (rec.lastPc >= 0x28ULL && rec.lastPc + 4ULL <= gCpu.memorySize()) {
+                wt << " [code-0x28:";
+                for (int off = -0x28; off <= 0; off += 4) {
+                    uint32_t insn = 0;
+                    std::memcpy(&insn, gCpu.memoryBase() + rec.lastPc + off, 4);
+                    wt << " " << std::hex << std::setw(8) << std::setfill('0') << insn;
+                }
+                wt << std::setfill(' ') << std::dec << "]";
+            } else if (rec.lastPc >= 8ULL && rec.lastPc + 4ULL <= gCpu.memorySize()) {
                 wt << " [stub:";
                 for (int off = -8; off <= 0; off += 4) {
                     uint32_t insn = 0;
@@ -1388,6 +1414,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     wt << " " << std::hex << std::setw(8) << std::setfill('0') << insn;
                 }
                 wt << std::setfill(' ') << std::dec << "]";
+            }
+            if (reason.find("OOB") != std::string::npos) {
+                wt << " [regs: X8=0x" << std::hex << wst.x[8]
+                   << " X9=0x" << wst.x[9]
+                   << " X10=0x" << wst.x[10]
+                   << " X11=0x" << wst.x[11]
+                   << " X19=0x" << wst.x[19]
+                   << " X24=0x" << wst.x[24]
+                   << std::dec << "]";
             }
             wt << "\n";
             out += wt.str();
@@ -1707,7 +1742,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                       workerStepsTotal >= kWorkerTotalCap))) {
                     hleCtx.coopYieldRequested = false;
                     saveCurrentCoopThread();
-                    if (!trySwitchToNextWorker()) {
+                    if (!trySwitchToNextWorker(0, false)) {
                         restoreMainCoopThread();
                     }
                     continue;
@@ -2077,7 +2112,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         if (it != hleCtx.coopMutexes.end()) preferTid = it->second.ownerTid;
                                     }
                                     saveCurrentCoopThread();
-                                    if (!trySwitchToNextWorker(preferTid)) {
+                                    if (!trySwitchToNextWorker(preferTid, false)) {
                                         restoreMainCoopThread();
                                     }
                                     continue;
