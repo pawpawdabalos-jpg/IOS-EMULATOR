@@ -941,10 +941,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     bool hitStepBudget = false;
     int curInitSteps = 0;
     int mainHeadLogged = 0;
-    constexpr int kMaxInitTotalSteps = 60000000; // Covers all 1,303 constructors at 45k cap each (58.6M worst case)
+    constexpr int kMaxInitTotalSteps = 60000000;
     constexpr int kMaxInitLoopIter = kMaxInitTotalSteps + 100000;
-    constexpr int kMaxStepsPerInit = 45000;
+    constexpr int kMaxStepsPerInit = 150000;
+    constexpr int kMaxStepsInit0 = 2000000; // Root pool bootstrapper (init[0]) initializes ~8,000+ slab entries
+    constexpr int64_t kMaxInitElapsedMs = 4000LL;
+    auto maxStepsForInit = [&](size_t idx) -> int {
+        return (idx == 0u) ? kMaxStepsInit0 : kMaxStepsPerInit;
+    };
     constexpr size_t kMaxInitTrapLogs = 15u;
+    uint64_t lastBzeroDst = 0;
+    uint64_t lastBzeroLen = 0;
+    uint64_t init0FinalPc = 0;
+    uint64_t init0FinalLr = 0;
+    bool init0TimedOut = false;
     auto nowMonotonicMs = []() -> int64_t {
         struct timespec ts{};
         clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -956,9 +966,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     const loko2k::Arm64CpuState initBaseState = gCpu.state();
     size_t initLogMark = out.size();
 
+    auto logInit0Ok = [&]() {
+        const uint64_t heapUsedMB = (nextHeapAddr > 0x20000000ULL)
+            ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
+        std::ostringstream ok0;
+        ok0 << "  OK initFunc[0] @ 0x" << std::hex
+            << (mapRep.initFuncOffsets.empty() ? 0ULL : mapRep.initFuncOffsets[0]) << std::dec
+            << " completed in " << curInitSteps << " steps"
+            << " (bzero=" << bzeroCount
+            << ", lastBzero=0x" << std::hex << lastBzeroDst << std::dec
+            << "+" << lastBzeroLen
+            << ", heap=" << heapUsedMB << "MB)\n";
+        out += ok0.str();
+    };
+
     auto beginNextInitOrMain = [&]() {
         callReturnStack.clear();
-        if (initIdx >= mapRep.initFuncOffsets.size() || initStepsUsed >= kMaxInitTotalSteps) {
+        const int64_t elapsedInitMs = nowMonotonicMs() - traceStartMs;
+        if (initIdx >= mapRep.initFuncOffsets.size() || initStepsUsed >= kMaxInitTotalSteps ||
+            elapsedInitMs >= kMaxInitElapsedMs) {
             const size_t skipped = (initIdx < mapRep.initFuncOffsets.size())
                 ? (mapRep.initFuncOffsets.size() - initIdx) : 0u;
             const int64_t initEndMs = nowMonotonicMs();
@@ -1055,15 +1081,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             hitStepBudget = true;
             break;
         }
-        if (inInitPhase && curInitSteps >= kMaxStepsPerInit) {
+        if (inInitPhase && curInitSteps >= maxStepsForInit(initIdx)) {
             initTimeoutCount++;
+            if (initIdx == 0u) {
+                init0TimedOut = true;
+                init0FinalPc = gCpu.state().pc;
+                init0FinalLr = gCpu.state().x[30];
+            }
             if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
                 std::ostringstream itl;
                 itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                     << mapRep.initFuncOffsets[initIdx] << std::dec
-                    << " timed out at PC=0x" << std::hex << gCpu.state().pc
+                    << " timed out (" << curInitSteps << " steps) at PC=0x"
+                    << std::hex << gCpu.state().pc
                     << " LR=0x" << gCpu.state().x[30]
-                    << " X0=0x" << gCpu.state().x[0] << std::dec << "\n";
+                    << " X0=0x" << gCpu.state().x[0] << std::dec;
+                if (initIdx == 0u) {
+                    itl << " [bzero=" << bzeroCount
+                        << " lastBzero=0x" << std::hex << lastBzeroDst << std::dec
+                        << "+" << lastBzeroLen << "]";
+                }
+                itl << "\n";
                 out += itl.str();
             }
             initIdx++;
@@ -1077,6 +1115,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 if (resumePc == 0) {
                     if (inInitPhase) {
                         if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                        if (initIdx == 0u) logInit0Ok();
                         initOkCount++;
                         initIdx++;
                         beginNextInitOrMain();
@@ -1100,6 +1139,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             } else {
                 if (inInitPhase) {
                     if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                    if (initIdx == 0u) logInit0Ok();
                     initOkCount++;
                     initIdx++;
                     beginNextInitOrMain();
@@ -1123,7 +1163,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += "  " + traceLine + "\n";
             mainHeadLogged++;
         } else if (inInitPhase) {
-            const int remInit = std::max(1, kMaxStepsPerInit - curInitSteps);
+            const int remInit = std::max(1, maxStepsForInit(initIdx) - curInitSteps);
             const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remInit));
             const uint32_t done = gCpu.runFastSlice(
                 sliceCap, nullptr, nullptr, kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
@@ -1166,6 +1206,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 if (resumePc == 0) {
                     if (inInitPhase) {
                         if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                        if (initIdx == 0u) logInit0Ok();
                         initOkCount++;
                         initIdx++;
                         beginNextInitOrMain();
@@ -1186,6 +1227,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             if (inInitPhase) {
                 if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
+                if (initIdx == 0u) logInit0Ok();
                 initOkCount++;
                 initIdx++;
                 beginNextInitOrMain();
@@ -1280,6 +1322,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 } else if (bzeroCount == 16u) {
                                     out += "  -> (further _bzero calls suppressed)\n";
                                 }
+                                lastBzeroDst = dst;
+                                lastBzeroLen = len;
                                 bzeroCount++;
                                 gCpu.resumeFromShim(0);
                                 continue;
@@ -2698,6 +2742,25 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             bs << std::dec;
         }
         out += bs.str();
+    }
+    if (init0TimedOut && init0FinalPc >= 0x40ULL && init0FinalPc + 0x84ULL <= gCpu.memorySize()) {
+        const uint64_t dumpStart = (init0FinalPc - 0x40ULL) & ~3ULL;
+        const uint64_t dumpEnd = (init0FinalPc + 0x80ULL) & ~3ULL;
+        const uint8_t* mem = gCpu.memoryBase();
+        std::ostringstream d0;
+        d0 << "--- Code dump around init[0] PC=0x" << std::hex << init0FinalPc
+           << " (LR=0x" << init0FinalLr << ") ---\n";
+        for (uint64_t a = dumpStart; a <= dumpEnd && a + 4ULL <= gCpu.memorySize(); a += 16ULL) {
+            d0 << "  0x" << a << ":";
+            for (uint64_t off = 0; off < 16ULL && a + off <= dumpEnd && a + off + 4ULL <= gCpu.memorySize(); off += 4ULL) {
+                uint32_t w = 0;
+                std::memcpy(&w, mem + a + off, 4);
+                d0 << " " << std::setw(8) << std::setfill('0') << w;
+            }
+            d0 << std::setfill(' ') << "\n";
+        }
+        d0 << std::dec;
+        out += d0.str();
     }
     if (pageSampleTotal > 0) {
         std::vector<PageSample> activePages;
