@@ -707,6 +707,15 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // CLREX / DSB / DMB / ISB / SB barriers (0xD5033x5F/9F/BF/DF/FF -> mask 0xFFFFF01F == 0xD503301F)
+    if ((insn & 0xFFFFF01Fu) == 0xD503301Fu) {
+        tr << "BARRIER/CLREX (no-op in cooperative A64 engine)";
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
     // RET Xn (default X30)
     if ((insn & 0xFFFFFC1Fu) == 0xD65F0000u) {
         const uint32_t rn = (insn >> 5) & 0x1Fu;

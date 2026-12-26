@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r6 (coop-rr-v6 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r7 (coop-rr-v7 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v6 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON\n";
+    out += "EngineRev: coop-rr-v7 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1071,6 +1071,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const auto& ist = gCpu.state();
         s << " LR=0x" << std::hex << ist.x[30]
           << " X0=0x" << ist.x[0]
+          << " X1=0x" << ist.x[1]
           << " X21=0x" << ist.x[21];
         uint64_t fp = ist.x[29];
         const uint8_t* memBase = gCpu.memoryBase();
@@ -1807,9 +1808,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     continue;
                 }
                 if (hleCtx.coopYieldRequested ||
+                    curWorkerQuantumUsed >= kWorkerQuantumSteps * 2 ||
+                    workerStepsTotal >= kWorkerTotalCap ||
                     (hleCtx.currentHeldMutexCount == 0 &&
-                     (curWorkerQuantumUsed >= kWorkerQuantumSteps ||
-                      workerStepsTotal >= kWorkerTotalCap))) {
+                     curWorkerQuantumUsed >= kWorkerQuantumSteps)) {
                     hleCtx.coopYieldRequested = false;
                     saveCurrentCoopThread();
                     if (!trySwitchToNextWorker(0, false)) {
@@ -1956,6 +1958,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (sym.name == "_bzero") {
                             const uint64_t dst = gCpu.state().x[0];
                             const uint64_t len = gCpu.state().x[1];
+                            if (len == 0) {
+                                gCpu.resumeFromShim(0);
+                                continue;
+                            }
                             if (dst != 0 && len <= 0x04000000ULL &&
                                 dst <= gCpu.memorySize() && gCpu.memorySize() - dst >= len) {
                                 std::memset(gCpu.memoryBase() + dst, 0, static_cast<size_t>(len));
@@ -1972,6 +1978,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 gCpu.resumeFromShim(0);
                                 continue;
                             }
+                        }
+                        if (sym.name == "__ZNSt3__112__next_primeEm") {
+                            uint64_t n = gCpu.state().x[0];
+                            if (n <= 2ULL) {
+                                n = 2ULL;
+                            } else {
+                                if ((n & 1ULL) == 0ULL) n++;
+                                while (n < 0xFFFFFFFFFFFFFFC5ULL) {
+                                    bool isPrime = true;
+                                    for (uint64_t d = 3ULL; d <= n / d; d += 2ULL) {
+                                        if ((n % d) == 0ULL) {
+                                            isPrime = false;
+                                            break;
+                                        }
+                                    }
+                                    if (isPrime) break;
+                                    n += 2ULL;
+                                }
+                            }
+                            gCpu.resumeFromShim(n);
+                            continue;
                         }
                         if (sym.name == "_memset") {
                             const uint64_t dst = gCpu.state().x[0];
@@ -3493,6 +3520,24 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         nws << std::dec << "\n";
         out += nws.str();
+    }
+    if (initTrapCount > 0 && gCpu.memoryBase()) {
+        auto dumpWindow = [&](const char* label, uint64_t startPc, size_t count) {
+            if (startPc + count * 4u > gCpu.memorySize()) return;
+            std::ostringstream ds;
+            ds << "  -> InitTrap code " << label << " @ 0x" << std::hex << startPc << ":";
+            for (size_t i = 0; i < count; ++i) {
+                uint32_t insn = 0;
+                std::memcpy(&insn, gCpu.memoryBase() + startPc + i * 4u, 4);
+                ds << " " << std::setw(8) << std::setfill('0') << insn;
+            }
+            ds << std::setfill(' ') << std::dec << "\n";
+            out += ds.str();
+        };
+        dumpWindow("0x184a60", 0x184a60ULL, 12u);
+        dumpWindow("0x1850e0", 0x1850e0ULL, 12u);
+        dumpWindow("0x70bc8", 0x70bc8ULL, 12u);
+        dumpWindow("0x8d9c54", 0x8d9c54ULL, 12u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;
