@@ -2921,6 +2921,22 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         out += ss.str();
     }
+    if (!hleCtx.spawnedThreads.empty()) {
+        std::ostringstream ps;
+        ps << "--- Spawned pthread workers (" << hleCtx.spawnedThreads.size() << ") ---\n";
+        const size_t showT = std::min<size_t>(20u, hleCtx.spawnedThreads.size());
+        for (size_t i = 0; i < showT; ++i) {
+            const auto& rec = hleCtx.spawnedThreads[i];
+            ps << "  #" << i << " ";
+            if (rec.initIdx < 0) ps << "main";
+            else ps << "init[" << rec.initIdx << "]";
+            ps << " fn=0x" << std::hex << rec.startFn
+               << " arg=0x" << rec.arg
+               << " [arg+0x70]=0x" << rec.guestEntry70
+               << " [arg+0x38]=0x" << rec.stackSize38 << std::dec << "\n";
+        }
+        out += ps.str();
+    }
     if (hitStepBudget) {
         const uint8_t* mem = gCpu.memoryBase();
         const size_t msz = gCpu.memorySize();

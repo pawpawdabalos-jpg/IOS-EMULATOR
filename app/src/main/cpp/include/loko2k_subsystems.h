@@ -232,6 +232,15 @@ struct BigAllocInitStat {
     uint64_t oomCount = 0;
 };
 
+struct SpawnedThreadRecord {
+    uint64_t startFn = 0;
+    uint64_t arg = 0;
+    uint64_t guestEntry70 = 0;
+    uint64_t stackSize38 = 0;
+    uint64_t tidHandle = 0;
+    int initIdx = -1;
+};
+
 struct HleDispatchContext {
     IosRuntime& runtime;
     Arm64Engine& cpu;
@@ -262,6 +271,9 @@ struct HleDispatchContext {
     size_t bigAllocInitSampleCount = 0;
     size_t bigAllocMainSampleCount = 0;
     uint64_t operatorDeleteFreeCount = 0;
+    uint64_t cachedMainThread = 0;
+    std::array<uint64_t, 64> tlsSlots{};
+    std::vector<SpawnedThreadRecord> spawnedThreads;
 };
 
 // Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)

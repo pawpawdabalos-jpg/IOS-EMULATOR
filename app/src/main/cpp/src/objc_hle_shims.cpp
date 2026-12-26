@@ -1061,6 +1061,48 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     uint8_t* mem = ctx.cpu.memoryBase();
     const size_t memSize = ctx.cpu.memorySize();
 
+    // Hot-path dispatch for the highest-frequency LC_MAIN imports (>1.16M calls per run)
+    if (symName.size() >= 13u) {
+        const char c1 = symName[1];
+        if (c1 == 'p') {
+            if (symName == "_pthread_mach_thread_np") {
+                ctx.cpu.resumeFromShim(0x102ULL);
+                return true;
+            }
+            if (symName == "_pthread_self") {
+                if (ctx.cachedMainThread == 0) {
+                    ctx.cachedMainThread = ctx.runtime.getOrCreateSingleton("NSThread");
+                }
+                ctx.cpu.resumeFromShim(ctx.cachedMainThread);
+                return true;
+            }
+            if (symName == "_pthread_mutex_lock" || symName == "_pthread_mutex_unlock") {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (symName == "_pthread_getspecific" && st.x[0] < ctx.tlsSlots.size()) {
+                ctx.cpu.resumeFromShim(ctx.tlsSlots[static_cast<size_t>(st.x[0])]);
+                return true;
+            }
+        } else if (c1 == 'm' && symName == "_mach_thread_self") {
+            ctx.cpu.resumeFromShim(0x102ULL);
+            return true;
+        } else if (c1 == 'g' && symName == "_gettimeofday") {
+            struct timeval tv{};
+            ::gettimeofday(&tv, nullptr);
+            if (inGuestRange(st.x[0], 16, memSize)) {
+                const int64_t sec = static_cast<int64_t>(tv.tv_sec);
+                const int32_t usec = static_cast<int32_t>(tv.tv_usec);
+                const int32_t pad = 0;
+                std::memcpy(mem + st.x[0], &sec, 8);
+                std::memcpy(mem + st.x[0] + 8, &usec, 4);
+                std::memcpy(mem + st.x[0] + 12, &pad, 4);
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
     if (symName == "_malloc" || symName == "_valloc" || symName == "_malloc_zone_malloc") {
         const uint64_t sz = (symName == "_malloc_zone_malloc") ? st.x[1] : st.x[0];
         const uint64_t align = (symName == "_valloc") ? 4096ULL : 16ULL;
@@ -2011,6 +2053,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_pthread_key_delete") { ctx.cpu.resumeFromShim(0); return true; }
     if (symName == "_pthread_setspecific") {
+        if (st.x[0] < ctx.tlsSlots.size()) {
+            ctx.tlsSlots[static_cast<size_t>(st.x[0])] = st.x[1];
+        }
         const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
         ctx.runtime.setObjProp(tls, "k_" + std::to_string(st.x[0]), st.x[1]);
         ctx.cpu.resumeFromShim(0);
@@ -2026,8 +2071,23 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_pthread_create") {
         const uint64_t outTid = st.x[0];
         const uint64_t startFn = st.x[2];
+        const uint64_t arg = st.x[3];
         const uint64_t th = ctx.runtime.createObjectInstance("NSThread", 0);
         if (outTid != 0 && outTid + 8 <= memSize) std::memcpy(mem + outTid, &th, 8);
+        if (ctx.spawnedThreads.size() < 64u) {
+            SpawnedThreadRecord rec{};
+            rec.startFn = startFn;
+            rec.arg = arg;
+            rec.tidHandle = th;
+            rec.initIdx = ctx.currentInitIdx;
+            if (arg != 0 && inGuestRange(arg + 0x70ULL, 8u, memSize)) {
+                std::memcpy(&rec.guestEntry70, mem + arg + 0x70ULL, 8);
+            }
+            if (arg != 0 && inGuestRange(arg + 0x38ULL, 8u, memSize)) {
+                std::memcpy(&rec.stackSize38, mem + arg + 0x38ULL, 8);
+            }
+            ctx.spawnedThreads.push_back(rec);
+        }
         std::ostringstream tn;
         tn << "HLE _pthread_create(fn=0x" << std::hex << startFn << ") (deferred in single-thread trace)";
         logHle(ctx, tn.str());
