@@ -4247,6 +4247,95 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // Advanced SIMD load/store multiple structures (LD1..LD4 / ST1..ST4, no-offset & post-index)
+    if ((insn & 0xBFBF0000u) == 0x0C000000u || (insn & 0xBFA00000u) == 0x0C800000u) {
+        const bool isPost = (insn & 0x00800000u) != 0;
+        const bool q = (insn & 0x40000000u) != 0;
+        const bool isLoad = (insn & 0x00400000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opcode = (insn >> 12) & 0xFu;
+        const uint32_t size = (insn >> 10) & 0x3u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rt = insn & 0x1Fu;
+
+        uint32_t rpts = 0;
+        uint32_t selem = 0;
+        switch (opcode) {
+            case 0x0u: rpts = 1u; selem = 4u; break; // LD4/ST4
+            case 0x2u: rpts = 4u; selem = 1u; break; // LD1/ST1 (4 regs)
+            case 0x4u: rpts = 1u; selem = 3u; break; // LD3/ST3
+            case 0x6u: rpts = 3u; selem = 1u; break; // LD1/ST1 (3 regs)
+            case 0x7u: rpts = 1u; selem = 1u; break; // LD1/ST1 (1 reg)
+            case 0x8u: rpts = 1u; selem = 2u; break; // LD2/ST2
+            case 0xAu: rpts = 2u; selem = 1u; break; // LD1/ST1 (2 regs)
+            default: break;
+        }
+        const bool validScale = !(size == 3u && !q && selem != 1u);
+        if (rpts > 0u && selem > 0u && validScale) {
+            const size_t esize = size_t{1} << size;
+            const size_t datasize = q ? 16u : 8u;
+            const uint32_t elems = static_cast<uint32_t>(datasize / esize);
+            const uint32_t nregs = rpts * selem;
+            const size_t totalBytes = static_cast<size_t>(nregs) * datasize;
+            const uint64_t addr = (rn == 31u) ? state_.sp : state_.x[rn];
+            const char* mnem = isLoad
+                ? (selem == 1u ? "LD1" : (selem == 2u ? "LD2" : (selem == 3u ? "LD3" : "LD4")))
+                : (selem == 1u ? "ST1" : (selem == 2u ? "ST2" : (selem == 3u ? "ST3" : "ST4")));
+            if (addr > memorySize_ || memorySize_ - addr < totalBytes) {
+                return failMem(mnem, addr, rn, addr, 0, rt);
+            }
+            uint8_t regBuf[4][16]{};
+            if (!isLoad) {
+                for (uint32_t k = 0; k < nregs; ++k) {
+                    const uint32_t reg = (rt + k) & 31u;
+                    std::memcpy(regBuf[k], &state_.v[reg].lo, 8);
+                    if (q) std::memcpy(regBuf[k] + 8, &state_.v[reg].hi, 8);
+                }
+            }
+            size_t off = 0u;
+            for (uint32_t r = 0; r < rpts; ++r) {
+                for (uint32_t e = 0; e < elems; ++e) {
+                    for (uint32_t s = 0; s < selem; ++s) {
+                        const uint32_t k = r + s;
+                        const size_t regOff = static_cast<size_t>(e) * esize;
+                        if (isLoad) {
+                            std::memcpy(regBuf[k] + regOff, memoryBase_ + addr + off, esize);
+                        } else {
+                            std::memcpy(memoryBase_ + addr + off, regBuf[k] + regOff, esize);
+                        }
+                        off += esize;
+                    }
+                }
+            }
+            if (isLoad) {
+                for (uint32_t k = 0; k < nregs; ++k) {
+                    const uint32_t reg = (rt + k) & 31u;
+                    std::memcpy(&state_.v[reg].lo, regBuf[k], 8);
+                    if (q) {
+                        std::memcpy(&state_.v[reg].hi, regBuf[k] + 8, 8);
+                    } else {
+                        state_.v[reg].hi = 0ULL;
+                    }
+                }
+            }
+            if (isPost) {
+                const uint64_t inc = (rm == 31u) ? static_cast<uint64_t>(totalBytes) : state_.x[rm];
+                const uint64_t nextAddr = addr + inc;
+                if (rn == 31u) state_.sp = nextAddr; else state_.x[rn] = nextAddr;
+            }
+            const char esuf = (size == 0u) ? 'B' : (size == 1u ? 'H' : (size == 2u ? 'S' : 'D'));
+            tr << mnem << " {V" << rt << "." << elems << esuf << " x" << nregs << "}, [X" << rn << "]";
+            if (isPost) {
+                if (rm == 31u) tr << ", #" << totalBytes;
+                else tr << ", X" << rm;
+            }
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // SVC #imm16 (Darwin/iOS syscall trap)
     if ((insn & 0xFFE0001Fu) == 0xD4000001u) {
         const uint32_t imm16 = (insn >> 5) & 0xFFFFu;
