@@ -202,6 +202,8 @@ private:
     double displayHeightPt_ = 0.0;
     double displayScale_ = 1.0;
     uint64_t nextObjectHandle_ = 0x1F800000ULL;
+    std::array<uint64_t, 16> autoPoolRing_{};
+    size_t autoPoolCursor_ = 0;
     std::string appExecutablePath_;
     std::string appBundlePath_;
     std::string appBundleDirName_;
@@ -279,6 +281,10 @@ struct HleDispatchContext {
     size_t timeZoneLogCount = 0;
     size_t memcmpLogCount = 0;
     size_t allocLogCount = 0;
+    size_t mtlCommitCount = 0;
+    size_t mtlPresentCount = 0;
+    size_t mtlNextDrawableNilCount = 0;
+    size_t mtlHandlerCount = 0;
     std::vector<GuestFreeBlock> heapFreeList;
     size_t heapFreeCount = 0;
     size_t heapReusedCount = 0;

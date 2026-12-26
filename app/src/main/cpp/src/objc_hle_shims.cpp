@@ -405,6 +405,41 @@ void logHle(HleDispatchContext& ctx, const std::string& msg) {
             }
             return;
         }
+    } else if (msg.find(" nextDrawable] -> nil") != std::string::npos) {
+        ctx.mtlNextDrawableNilCount++;
+        if (ctx.mtlNextDrawableNilCount > 6u) {
+            if (ctx.mtlNextDrawableNilCount == 7u) {
+                ctx.traceOut += "  -> (further CAMetalLayer nextDrawable nil logs suppressed)\n";
+            }
+            return;
+        }
+    } else if (msg.rfind("HLE [MTLCommandBuffer presentDrawable:", 0) == 0) {
+        ctx.mtlPresentCount++;
+        if (ctx.mtlPresentCount > 6u) {
+            if (ctx.mtlPresentCount == 7u) {
+                ctx.traceOut += "  -> (further MTLCommandBuffer presentDrawable logs suppressed)\n";
+            }
+            return;
+        }
+    } else if (msg.rfind("HLE [MTLCommandBuffer addCompletedHandler:", 0) == 0 ||
+               msg.rfind("HLE [MTLCommandBuffer addScheduledHandler:", 0) == 0) {
+        ctx.mtlHandlerCount++;
+        if (ctx.mtlHandlerCount > 6u) {
+            if (ctx.mtlHandlerCount == 7u) {
+                ctx.traceOut += "  -> (further MTLCommandBuffer handler logs suppressed)\n";
+            }
+            return;
+        }
+    } else if (msg.rfind("HLE [MTLCommandBuffer commit]", 0) == 0 ||
+               msg.rfind("HLE [MTLCommandBuffer waitUntil", 0) == 0 ||
+               msg.rfind("HLE [MTLCommandBuffer enqueue]", 0) == 0) {
+        ctx.mtlCommitCount++;
+        if (ctx.mtlCommitCount > 6u) {
+            if (ctx.mtlCommitCount == 7u) {
+                ctx.traceOut += "  -> (further MTLCommandBuffer commit logs suppressed)\n";
+            }
+            return;
+        }
     }
     ctx.traceOut += "  -> " + msg + "\n";
 }

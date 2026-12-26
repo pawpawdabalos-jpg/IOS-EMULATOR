@@ -459,6 +459,7 @@ std::string describeGuestOffset(
     }
     if (addr >= 0x1F800000ULL && addr < 0x1F900000ULL) return "hleObjcObj";
     if (addr >= 0x1F900000ULL && addr < 0x1FA00000ULL) return "hleFilePtr";
+    if (addr >= 0x1FA00000ULL && addr < 0x20000000ULL) return "hleObjcObj";
     if (addr >= 0x20000000ULL && addr < heapEnd) return "guestHeap";
     if (addr >= cStrStart && addr < cStrEnd) return "guestCString";
     const uint64_t stackStart = arenaSize > 0x01000000ULL ? (arenaSize - 0x01000000ULL) : 0x3F000000ULL;
@@ -471,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r4 (coop-rr-v4 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r5 (coop-rr-v5 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -659,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v4 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=ON\n";
+    out += "EngineRev: coop-rr-v5 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=ON | objarena-fix=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -891,6 +892,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t strcmpCount = 0;
     size_t autopoolPushCount = 0;
     size_t autopoolPopCount = 0;
+    size_t objcRetainLogCount = 0;
+    size_t objcReleaseLogCount = 0;
+    size_t nsAutoPoolAllocCount = 0;
     size_t pthreadCreateCount = 0;
     uint64_t firstPthreadFn = 0;
     size_t pthreadWaitCount = 0;
@@ -1428,10 +1432,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    << " X10=0x" << wst.x[10]
                    << " X11=0x" << wst.x[11]
                    << " X19=0x" << wst.x[19]
+                   << " X20=0x" << wst.x[20]
+                   << " X21=0x" << wst.x[21]
+                   << " X22=0x" << wst.x[22]
+                   << " X23=0x" << wst.x[23]
                    << " X24=0x" << wst.x[24]
                    << " hdr0=0x" << hdr0
-                   << " hdr18=0x" << hdr18
-                   << std::dec << "]";
+                   << " hdr18=0x" << hdr18;
+                uint64_t fpWalk = wst.x[29];
+                if (fpWalk != 0 && fpWalk + 16ULL <= gCpu.memorySize()) {
+                    wt << " bt=";
+                    for (int depth = 0; depth < 6 && fpWalk >= 0x1000ULL && fpWalk + 16ULL <= gCpu.memorySize() && (fpWalk & 7ULL) == 0; ++depth) {
+                        uint64_t nextFp = 0, retLr = 0;
+                        std::memcpy(&nextFp, gCpu.memoryBase() + fpWalk, 8);
+                        std::memcpy(&retLr, gCpu.memoryBase() + fpWalk + 8, 8);
+                        if (depth > 0) wt << "<-";
+                        wt << "0x" << retLr;
+                        if (nextFp <= fpWalk || nextFp == 0) break;
+                        fpWalk = nextFp;
+                    }
+                }
+                wt << std::dec << "]";
                 if ((wst.x[8] >> 32) == 0x0100000cULL) {
                     wt << " [hint: NULL-ptr read of Mach-O header @ 0x0]";
                 }
@@ -2184,6 +2205,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 } else if (autopoolPopCount == 17u) {
                                     out += "  -> (further _objc_autoreleasePoolPop logs suppressed)\n";
                                 }
+                            } else if (sym.name == "_objc_release") {
+                                objcReleaseLogCount++;
+                                if (objcReleaseLogCount <= 12u) {
+                                    out += "  -> " + shimNote + "\n";
+                                } else if (objcReleaseLogCount == 13u) {
+                                    out += "  -> (further _objc_release logs suppressed)\n";
+                                }
+                            } else if (sym.name.rfind("_objc_retain", 0) == 0 ||
+                                       sym.name.rfind("_objc_autorelease", 0) == 0 ||
+                                       sym.name.rfind("_objc_claimAutoreleased", 0) == 0 ||
+                                       sym.name.rfind("_objc_unsafeClaim", 0) == 0) {
+                                objcRetainLogCount++;
+                                if (objcRetainLogCount <= 12u) {
+                                    out += "  -> " + shimNote + "\n";
+                                } else if (objcRetainLogCount == 13u) {
+                                    out += "  -> (further _objc_retain/_objc_autorelease logs suppressed)\n";
+                                }
                             } else {
                                 out += "  -> " + shimNote + "\n";
                             }
@@ -2205,10 +2243,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, "init") != 0;
                                 if (!guestOverridesInit) {
                                     const uint64_t instHandle = gRuntime.createObjectInstance(clsName, guestClsPtr);
-                                    std::ostringstream an;
-                                    an << "HLE " << sym.name << "(" << clsName << ") -> Instance(" << clsName
-                                       << ") handle=0x" << std::hex << instHandle;
-                                    out += "  -> " + an.str() + "\n";
+                                    const bool isPool = (clsName == "NSAutoreleasePool");
+                                    if (isPool) nsAutoPoolAllocCount++;
+                                    if (!isPool || nsAutoPoolAllocCount <= 8u) {
+                                        std::ostringstream an;
+                                        an << "HLE " << sym.name << "(" << clsName << ") -> Instance(" << clsName
+                                           << ") handle=0x" << std::hex << instHandle;
+                                        out += "  -> " + an.str() + "\n";
+                                    } else if (nsAutoPoolAllocCount == 9u) {
+                                        out += "  -> (further NSAutoreleasePool alloc/init logs suppressed)\n";
+                                    }
                                     gCpu.resumeFromShim(instHandle);
                                     continue;
                                 }
@@ -2623,9 +2667,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     const bool hasCustomInit = (instClsPtr != 0) &&
                                         (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, "init") != 0);
                                     if (!hasCustomInit) {
-                                        std::ostringstream in;
-                                        in << "HLE objc_msgSend([" << rxDesc << " init]) -> 0x" << std::hex << rx;
-                                        out += "  -> " + in.str() + "\n";
+                                        if (instCls != "NSAutoreleasePool" || nsAutoPoolAllocCount <= 8u) {
+                                            std::ostringstream in;
+                                            in << "HLE objc_msgSend([" << rxDesc << " init]) -> 0x" << std::hex << rx;
+                                            out += "  -> " + in.str() + "\n";
+                                        }
                                         gCpu.resumeFromShim(rx);
                                         continue;
                                     }
@@ -3352,6 +3398,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " oom=" << hleCtx.heapOomCount << "\n";
         out += hfs.str();
     }
+    if (hleCtx.mtlNextDrawableNilCount > 0 || hleCtx.mtlCommitCount > 0 ||
+        hleCtx.mtlPresentCount > 0 || hleCtx.mtlHandlerCount > 0 ||
+        nsAutoPoolAllocCount > 0 || objcRetainLogCount > 0 || objcReleaseLogCount > 0) {
+        out += "  -> HLE Metal/ARC totals: nextDrawableNil=" + std::to_string(hleCtx.mtlNextDrawableNilCount) +
+               " mtlCommit=" + std::to_string(hleCtx.mtlCommitCount) +
+               " mtlPresent=" + std::to_string(hleCtx.mtlPresentCount) +
+               " mtlHandlers=" + std::to_string(hleCtx.mtlHandlerCount) +
+               " nsAutoPool=" + std::to_string(nsAutoPoolAllocCount) +
+               " objcRetain=" + std::to_string(objcRetainLogCount) +
+               " objcRelease=" + std::to_string(objcReleaseLogCount) + "\n";
+    }
     if (gCpu.nullWriteCount() > 0) {
         uint64_t hdr0 = 0;
         uint32_t hdr18 = 0;
@@ -3366,8 +3423,28 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " addr=0x" << gCpu.firstNullWriteAddr()
             << " val=0x" << gCpu.firstNullWriteVal()
             << " hdr0=0x" << hdr0
-            << " hdr18=0x" << hdr18
-            << std::dec << "\n";
+            << " hdr18=0x" << hdr18;
+        const uint64_t nwPc = gCpu.firstNullWritePc();
+        if (nwPc >= 0x18ULL && nwPc + 0x0CULL <= gCpu.memorySize()) {
+            nws << " [pc-0x18:";
+            for (int off = -0x18; off <= 0x08; off += 4) {
+                uint32_t insn = 0;
+                std::memcpy(&insn, gCpu.memoryBase() + nwPc + off, 4);
+                nws << " " << std::setw(8) << std::setfill('0') << insn;
+            }
+            nws << std::setfill(' ') << "]";
+        }
+        const uint64_t nwLr = gCpu.firstNullWriteLr();
+        if (nwLr >= 0x10ULL && nwLr + 0x08ULL <= gCpu.memorySize()) {
+            nws << " [lr-0x10:";
+            for (int off = -0x10; off <= 0x04; off += 4) {
+                uint32_t insn = 0;
+                std::memcpy(&insn, gCpu.memoryBase() + nwLr + off, 4);
+                nws << " " << std::setw(8) << std::setfill('0') << insn;
+            }
+            nws << std::setfill(' ') << "]";
+        }
+        nws << std::dec << "\n";
         out += nws.str();
     }
     if (hleCtx.heapBigAllocCount > 0) {

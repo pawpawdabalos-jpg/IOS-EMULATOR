@@ -47,6 +47,8 @@ void IosRuntime::resetShimState() {
     windows_.clear();
     mainScreenHandle_ = 0;
     nextObjectHandle_ = 0x1F800000ULL;
+    autoPoolRing_.fill(0);
+    autoPoolCursor_ = 0;
     singletons_.clear();
     viewLayers_.clear();
     objProps_.clear();
@@ -65,9 +67,26 @@ void IosRuntime::resetShimState() {
     pendingThreads_.clear();
 }
 
+static uint64_t advanceObjHandleArena(uint64_t& cursor, uint64_t stride) {
+    // Layout: [0x1F800000..0x1F900000) Obj-C primary, [0x1F900000..0x1FA00000) kGuestFileBase,
+    //         [0x1FA00000..0x1FFE0000) Obj-C overflow, [0x20000000..) guestHeap.
+    constexpr uint64_t kFileStart = 0x1F900000ULL;
+    constexpr uint64_t kOverflowStart = 0x1FA00000ULL;
+    constexpr uint64_t kObjArenaEnd = 0x1FFE0000ULL;
+    if ((cursor < kFileStart && cursor + stride > kFileStart) ||
+        (cursor >= kFileStart && cursor < kOverflowStart)) {
+        cursor = kOverflowStart;
+    }
+    if (cursor + stride > kObjArenaEnd) {
+        cursor = kOverflowStart;
+    }
+    const uint64_t handle = cursor;
+    cursor += stride;
+    return handle;
+}
+
 uint64_t IosRuntime::createStringObject(const std::string& value) {
-    const uint64_t handle = nextObjectHandle_;
-    nextObjectHandle_ += 0x10ULL;
+    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x10ULL);
     stringObjects_[handle] = value;
     return handle;
 }
@@ -80,8 +99,16 @@ bool IosRuntime::lookupStringObject(uint64_t handle, std::string& outValue) cons
 }
 
 uint64_t IosRuntime::createObjectInstance(const std::string& className, uint64_t guestClassPtr) {
-    const uint64_t handle = nextObjectHandle_;
-    nextObjectHandle_ += 0x400ULL;
+    if (className == "NSAutoreleasePool" && guestClassPtr == 0) {
+        const size_t slot = autoPoolCursor_ & (autoPoolRing_.size() - 1u);
+        autoPoolCursor_++;
+        if (autoPoolRing_[slot] == 0) {
+            autoPoolRing_[slot] = advanceObjHandleArena(nextObjectHandle_, 0x40ULL);
+            objectInstances_[autoPoolRing_[slot]] = SyntheticObject{className, 0};
+        }
+        return autoPoolRing_[slot];
+    }
+    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x100ULL);
     objectInstances_[handle] = SyntheticObject{className, guestClassPtr};
     return handle;
 }
