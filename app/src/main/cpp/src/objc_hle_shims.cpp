@@ -1066,10 +1066,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const char c1 = symName[1];
         if (c1 == 'p') {
             if (symName == "_pthread_mach_thread_np") {
-                ctx.cpu.resumeFromShim(0x102ULL);
+                ctx.cpu.resumeFromShim(ctx.currentMachThreadId);
                 return true;
             }
             if (symName == "_pthread_self") {
+                if (ctx.currentPthreadHandle != 0) {
+                    ctx.cpu.resumeFromShim(ctx.currentPthreadHandle);
+                    return true;
+                }
                 if (ctx.cachedMainThread == 0) {
                     ctx.cachedMainThread = ctx.runtime.getOrCreateSingleton("NSThread");
                 }
@@ -1085,7 +1089,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 return true;
             }
         } else if (c1 == 'm' && symName == "_mach_thread_self") {
-            ctx.cpu.resumeFromShim(0x102ULL);
+            ctx.cpu.resumeFromShim(ctx.currentMachThreadId);
             return true;
         } else if (c1 == 'g' && symName == "_gettimeofday") {
             struct timeval tv{};
@@ -1349,6 +1353,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         symName == "_pthread_mutex_unlock" || symName == "_pthread_mutex_init" ||
         symName == "_pthread_mutex_destroy" || symName == "_pthread_mutexattr_init" ||
         symName == "_pthread_mutexattr_destroy" || symName == "_pthread_mutexattr_settype") {
+        if (symName == "_usleep" || symName == "_sched_yield") {
+            ctx.coopYieldRequested = true;
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -1681,6 +1688,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.runtime.setObjProp(st.x[0], "count", cnt - 1ULL);
             ctx.cpu.resumeFromShim(0);
         } else {
+            ctx.coopYieldRequested = true;
             ctx.cpu.resumeFromShim(1); // non-blocking honest timeout
         }
         return true;
@@ -1775,7 +1783,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_srand" || symName == "_srandom") { ctx.cpu.resumeFromShim(0); return true; }
-    if (symName == "_sleep" || symName == "_nanosleep") { ctx.cpu.resumeFromShim(0); return true; }
+    if (symName == "_sleep" || symName == "_nanosleep") { ctx.coopYieldRequested = true; ctx.cpu.resumeFromShim(0); return true; }
     if (symName == "_mach_continuous_time") {
         struct timespec ts{};
         clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1988,7 +1996,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
 
     // === POSIX / Darwin Threads & Locks ===
     if (symName == "_pthread_self") {
-        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSThread"));
+        if (ctx.currentPthreadHandle != 0) {
+            ctx.cpu.resumeFromShim(ctx.currentPthreadHandle);
+            return true;
+        }
+        if (ctx.cachedMainThread == 0) {
+            ctx.cachedMainThread = ctx.runtime.getOrCreateSingleton("NSThread");
+        }
+        ctx.cpu.resumeFromShim(ctx.cachedMainThread);
         return true;
     }
     if (symName == "_pthread_equal") {
@@ -1996,7 +2011,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "_pthread_main_np") {
-        ctx.cpu.resumeFromShim(1ULL);
+        ctx.cpu.resumeFromShim(ctx.currentMachThreadId == 0x102ULL ? 1ULL : 0ULL);
         return true;
     }
     if (symName == "_pthread_once") {
@@ -2034,6 +2049,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         symName == "_os_unfair_lock_unlock" || symName == "_OSSpinLockLock" ||
         symName == "_OSSpinLockUnlock" || symName == "_OSAtomicBarrier" ||
         symName == "_OSMemoryBarrier") {
+        if (symName == "_pthread_cond_wait" || symName == "_pthread_cond_timedwait" || symName == "_pthread_join") {
+            ctx.coopYieldRequested = true;
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -2056,12 +2074,18 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         if (st.x[0] < ctx.tlsSlots.size()) {
             ctx.tlsSlots[static_cast<size_t>(st.x[0])] = st.x[1];
         }
-        const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
-        ctx.runtime.setObjProp(tls, "k_" + std::to_string(st.x[0]), st.x[1]);
+        if (ctx.currentMachThreadId == 0x102ULL) {
+            const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
+            ctx.runtime.setObjProp(tls, "k_" + std::to_string(st.x[0]), st.x[1]);
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }
     if (symName == "_pthread_getspecific") {
+        if (st.x[0] < ctx.tlsSlots.size()) {
+            ctx.cpu.resumeFromShim(ctx.tlsSlots[static_cast<size_t>(st.x[0])]);
+            return true;
+        }
         const uint64_t tls = ctx.runtime.getOrCreateSingleton("LOKO2K_TLS");
         uint64_t v = 0;
         ctx.runtime.getObjProp(tls, "k_" + std::to_string(st.x[0]), v);
@@ -2074,14 +2098,23 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         const uint64_t arg = st.x[3];
         const uint64_t th = ctx.runtime.createObjectInstance("NSThread", 0);
         if (outTid != 0 && outTid + 8 <= memSize) std::memcpy(mem + outTid, &th, 8);
-        if (ctx.spawnedThreads.size() < 64u) {
+        if (ctx.spawnedThreads.size() < 32u) {
             SpawnedThreadRecord rec{};
             rec.startFn = startFn;
             rec.arg = arg;
             rec.tidHandle = th;
+            rec.machTid = 0x103ULL + static_cast<uint64_t>(ctx.spawnedThreads.size());
             rec.initIdx = ctx.currentInitIdx;
             if (arg != 0 && inGuestRange(arg + 0x70ULL, 8u, memSize)) {
                 std::memcpy(&rec.guestEntry70, mem + arg + 0x70ULL, 8);
+                if (rec.guestEntry70 != 0 && rec.guestEntry70 < memSize) {
+                    const std::string nm = readGuestCStr(mem, memSize, rec.guestEntry70, 48u);
+                    bool printable = !nm.empty();
+                    for (unsigned char ch : nm) {
+                        if (ch < 32u || ch >= 127u) { printable = false; break; }
+                    }
+                    if (printable) rec.threadName = nm;
+                }
             }
             if (arg != 0 && inGuestRange(arg + 0x38ULL, 8u, memSize)) {
                 std::memcpy(&rec.stackSize38, mem + arg + 0x38ULL, 8);
@@ -2089,7 +2122,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.spawnedThreads.push_back(rec);
         }
         std::ostringstream tn;
-        tn << "HLE _pthread_create(fn=0x" << std::hex << startFn << ") (deferred in single-thread trace)";
+        tn << "HLE _pthread_create(fn=0x" << std::hex << startFn << ") (queued for coop scheduler)";
         logHle(ctx, tn.str());
         ctx.cpu.resumeFromShim(0);
         return true;
@@ -3237,11 +3270,18 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
 
     // === Mach / Thread / Task / Host / VM / QoS / Semaphores ===
     if (symName == "_pthread_mach_thread_np" || symName == "_mach_thread_self") {
-        ctx.cpu.resumeFromShim(0x102ULL);
+        ctx.cpu.resumeFromShim(ctx.currentMachThreadId);
         return true;
     }
     if (symName == "_pthread_from_mach_thread_np") {
-        ctx.cpu.resumeFromShim(ctx.runtime.getOrCreateSingleton("NSThread"));
+        if (ctx.currentPthreadHandle != 0) {
+            ctx.cpu.resumeFromShim(ctx.currentPthreadHandle);
+            return true;
+        }
+        if (ctx.cachedMainThread == 0) {
+            ctx.cachedMainThread = ctx.runtime.getOrCreateSingleton("NSThread");
+        }
+        ctx.cpu.resumeFromShim(ctx.cachedMainThread);
         return true;
     }
     if (symName == "_mach_port_allocate") {
@@ -4022,12 +4062,15 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         symName == "_os_unfair_lock_assert_owner" || symName == "_os_unfair_lock_assert_not_owner" ||
         symName == "_os_unfair_recursive_lock_lock_with_options" ||
         symName == "_os_unfair_recursive_lock_unlock" || symName == "_os_activity_initiate") {
+        if (symName == "_pthread_exit" && ctx.currentMachThreadId != 0x102ULL) {
+            ctx.coopThreadExitRequested = true;
+        }
         ctx.cpu.resumeFromShim(0ULL);
         return true;
     }
     if (symName == "_pthread_threadid_np") {
         if (inGuestRange(st.x[1], 8, memSize)) {
-            const uint64_t tid = 0x102ULL;
+            const uint64_t tid = ctx.currentMachThreadId;
             std::memcpy(mem + st.x[1], &tid, 8);
         }
         ctx.cpu.resumeFromShim(0ULL);

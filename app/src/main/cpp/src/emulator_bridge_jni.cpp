@@ -1077,6 +1077,148 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     const loko2k::Arm64CpuState initBaseState = gCpu.state();
     size_t initLogMark = out.size();
 
+    // Cooperative ARM64 multi-thread scheduler state (isolated stacks + TLS + mach TIDs)
+    struct CoopThread {
+        loko2k::Arm64CpuState cpu{};
+        std::vector<uint64_t> callStack;
+        std::array<uint64_t, 64> tls{};
+        uint64_t machTid = 0;
+        uint64_t pthreadHandle = 0;
+        size_t spawnIdx = 0;
+        int state = 0; // 0=runnable, 2=finished, 3=trapped
+    };
+    const uint64_t workerStackBase = is2GbArena ? 0x79000000ULL : 0x3E800000ULL;
+    const uint64_t workerStackStride = is2GbArena ? 0x80000ULL : 0x40000ULL; // 512 KB / 256 KB
+    const size_t maxCoopWorkers = is2GbArena ? 24u : 12u;
+    std::vector<CoopThread> coopWorkers;
+    CoopThread mainSaved{};
+    int activeCoopIdx = -1; // -1 = main thread, >=0 = coopWorkers[activeCoopIdx]
+    size_t nextCoopPick = 0;
+    int workerStepsTotal = 0;
+    int curWorkerQuantumUsed = 0;
+    int stepsSinceMainYield = 0;
+    size_t timeQueriesAtLastYield = 0;
+    size_t workerTrapLogs = 0;
+    constexpr int kWorkerQuantumSteps = 16000;
+    constexpr int kMainYieldIntervalSteps = 200000;
+    constexpr size_t kMainYieldTimeQueries = 128u;
+    const int kWorkerTotalCap = limit / 2;
+
+    auto materializeCoopWorkers = [&]() {
+        while (coopWorkers.size() < hleCtx.spawnedThreads.size() && coopWorkers.size() < maxCoopWorkers) {
+            const size_t sidx = coopWorkers.size();
+            auto& rec = hleCtx.spawnedThreads[sidx];
+            if (rec.startFn == 0 || rec.startFn + 4ULL > gCpu.memorySize()) {
+                rec.state = 3;
+                rec.trapReason = "invalid startFn";
+                CoopThread dead{};
+                dead.spawnIdx = sidx;
+                dead.state = 3;
+                coopWorkers.push_back(std::move(dead));
+                continue;
+            }
+            const uint64_t stackTop = workerStackBase + static_cast<uint64_t>(sidx + 1u) * workerStackStride - 0x1000ULL;
+            if (stackTop + 0x100ULL > gCpu.memorySize()) break;
+            rec.stackTop = stackTop;
+            if (rec.machTid == 0) rec.machTid = 0x103ULL + static_cast<uint64_t>(sidx);
+            CoopThread ct{};
+            ct.cpu = initBaseState;
+            ct.cpu.sp = stackTop;
+            ct.cpu.pc = rec.startFn;
+            ct.cpu.x[0] = rec.arg;
+            ct.cpu.x[1] = 0;
+            ct.cpu.x[2] = 0;
+            ct.cpu.x[3] = 0;
+            ct.cpu.x[29] = 0;
+            ct.cpu.x[30] = 0; // return sentinel
+            ct.cpu.halted = false;
+            ct.machTid = rec.machTid;
+            ct.pthreadHandle = rec.tidHandle;
+            ct.spawnIdx = sidx;
+            ct.state = 0;
+            coopWorkers.push_back(std::move(ct));
+        }
+    };
+
+    auto saveCurrentCoopThread = [&]() {
+        if (activeCoopIdx < 0) {
+            mainSaved.cpu = gCpu.state();
+            mainSaved.callStack = callReturnStack;
+            mainSaved.tls = hleCtx.tlsSlots;
+            mainSaved.machTid = hleCtx.currentMachThreadId;
+            mainSaved.pthreadHandle = hleCtx.currentPthreadHandle;
+        } else {
+            auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
+            w.cpu = gCpu.state();
+            w.callStack = callReturnStack;
+            w.tls = hleCtx.tlsSlots;
+            auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+            rec.lastPc = w.cpu.pc;
+        }
+    };
+
+    auto restoreMainCoopThread = [&]() {
+        activeCoopIdx = -1;
+        gCpu.restoreState(mainSaved.cpu);
+        callReturnStack = mainSaved.callStack;
+        hleCtx.tlsSlots = mainSaved.tls;
+        hleCtx.currentMachThreadId = 0x102ULL;
+        hleCtx.currentPthreadHandle = mainSaved.pthreadHandle;
+        hleCtx.coopYieldRequested = false;
+        hleCtx.coopThreadExitRequested = false;
+        stepsSinceMainYield = 0;
+        timeQueriesAtLastYield = timeQueryCount;
+    };
+
+    auto trySwitchToNextWorker = [&]() -> bool {
+        if (inInitPhase || workerStepsTotal >= kWorkerTotalCap) return false;
+        materializeCoopWorkers();
+        if (coopWorkers.empty()) return false;
+        const size_t n = coopWorkers.size();
+        for (size_t off = 0; off < n; ++off) {
+            const size_t idx = (nextCoopPick + off) % n;
+            auto& w = coopWorkers[idx];
+            if (w.state == 0) {
+                nextCoopPick = (idx + 1u) % n;
+                saveCurrentCoopThread();
+                activeCoopIdx = static_cast<int>(idx);
+                curWorkerQuantumUsed = 0;
+                gCpu.restoreState(w.cpu);
+                callReturnStack = w.callStack;
+                hleCtx.tlsSlots = w.tls;
+                hleCtx.currentMachThreadId = w.machTid;
+                hleCtx.currentPthreadHandle = w.pthreadHandle;
+                hleCtx.coopYieldRequested = false;
+                hleCtx.coopThreadExitRequested = false;
+                auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                rec.state = 1;
+                rec.yieldCount++;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto finishActiveWorker = [&](int newState, const std::string& reason) {
+        if (activeCoopIdx < 0) return;
+        auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
+        w.state = newState;
+        auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+        rec.state = newState;
+        rec.lastPc = gCpu.state().pc;
+        if (!reason.empty()) rec.trapReason = reason;
+        if (newState == 3 && workerTrapLogs < 8u) {
+            workerTrapLogs++;
+            std::ostringstream wt;
+            wt << "  ! worker #" << w.spawnIdx;
+            if (!rec.threadName.empty()) wt << " (" << rec.threadName << ")";
+            wt << " trapped at PC=0x" << std::hex << rec.lastPc << std::dec
+               << " (" << reason << ")\n";
+            out += wt.str();
+        }
+        restoreMainCoopThread();
+    };
+
     auto logInit0Ok = [&]() {
         const uint64_t heapUsedMB = (nextHeapAddr > 0x20000000ULL)
             ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
@@ -1188,7 +1330,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 beginNextInitOrMain();
                 continue;
             }
-        } else if (mainStepsExecuted >= limit) {
+        } else if (mainStepsExecuted + workerStepsTotal >= limit) {
             hitStepBudget = true;
             break;
         }
@@ -1232,6 +1374,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         beginNextInitOrMain();
                         continue;
                     }
+                    if (activeCoopIdx >= 0) {
+                        finishActiveWorker(2, "returned");
+                        continue;
+                    }
                     if (++mainNonStepIter > 100000) {
                         out += "  -> Stop reason: LIFECYCLE_LOOP_GUARD\n";
                         break;
@@ -1240,7 +1386,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                if (!inInitPhase) {
+                if (!inInitPhase && activeCoopIdx < 0) {
                     std::ostringstream rt;
                     rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
                        << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -1254,6 +1400,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     initOkCount++;
                     initIdx++;
                     beginNextInitOrMain();
+                    continue;
+                }
+                if (activeCoopIdx >= 0) {
+                    finishActiveWorker(2, "returned");
                     continue;
                 }
                 if (++mainNonStepIter > 100000) {
@@ -1282,8 +1432,22 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             initStepsUsed += static_cast<int>(done);
             curInitSteps += static_cast<int>(done);
             if (done > 1u) initLoopIter += static_cast<int>(done - 1u);
+        } else if (activeCoopIdx >= 0) {
+            const int remWorker = std::max(1, std::min(kWorkerQuantumSteps - curWorkerQuantumUsed,
+                                                       std::min(kWorkerTotalCap - workerStepsTotal,
+                                                                limit - (mainStepsExecuted + workerStepsTotal))));
+            const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remWorker));
+            const uint32_t done = gCpu.runFastSlice(
+                sliceCap, nullptr, nullptr, kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
+            );
+            workerStepsTotal += static_cast<int>(done);
+            curWorkerQuantumUsed += static_cast<int>(done);
+            auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
+            auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+            rec.stepsExecuted += done;
+            rec.lastPc = gCpu.state().pc;
         } else {
-            const int remMain = std::max(1, limit - mainStepsExecuted);
+            const int remMain = std::max(1, limit - (mainStepsExecuted + workerStepsTotal));
             const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remMain));
             const uint64_t samplePage = gCpu.state().pc & ~0xFFFULL;
             pageSampleTotal++;
@@ -1307,8 +1471,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
             );
             mainStepsExecuted += static_cast<int>(done);
+            stepsSinceMainYield += static_cast<int>(done);
             suppressedPcLines += done;
             if (done > 0u) mainNonStepIter = 0;
+        }
+        if (rc == loko2k::EngineStatus::Ok && !gCpu.state().halted && !inInitPhase) {
+            if (activeCoopIdx >= 0) {
+                if (hleCtx.coopThreadExitRequested) {
+                    finishActiveWorker(2, "pthread_exit");
+                    continue;
+                }
+                if (hleCtx.coopYieldRequested ||
+                    curWorkerQuantumUsed >= kWorkerQuantumSteps ||
+                    workerStepsTotal >= kWorkerTotalCap) {
+                    hleCtx.coopYieldRequested = false;
+                    if (!trySwitchToNextWorker()) {
+                        saveCurrentCoopThread();
+                        restoreMainCoopThread();
+                    }
+                    continue;
+                }
+            } else if (mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap &&
+                       (hleCtx.coopYieldRequested ||
+                        stepsSinceMainYield >= kMainYieldIntervalSteps ||
+                        (timeQueryCount - timeQueriesAtLastYield) >= kMainYieldTimeQueries)) {
+                hleCtx.coopYieldRequested = false;
+                if (!trySwitchToNextWorker()) {
+                    stepsSinceMainYield = 0;
+                    timeQueriesAtLastYield = timeQueryCount;
+                }
+            }
         }
         if (rc == loko2k::EngineStatus::Ok && gCpu.state().halted) {
             if (!callReturnStack.empty()) {
@@ -1323,11 +1515,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         beginNextInitOrMain();
                         continue;
                     }
+                    if (activeCoopIdx >= 0) {
+                        finishActiveWorker(2, "returned");
+                        continue;
+                    }
                     if (tryAdvanceAppLifecycle()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                if (!inInitPhase) {
+                if (!inInitPhase && activeCoopIdx < 0) {
                     std::ostringstream rt;
                     rt << "  <- returned to PC=0x" << std::hex << resumePc
                        << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -1342,6 +1538,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 initOkCount++;
                 initIdx++;
                 beginNextInitOrMain();
+                continue;
+            }
+            if (activeCoopIdx >= 0) {
+                finishActiveWorker(2, "returned");
                 continue;
             }
             if (tryAdvanceAppLifecycle()) continue;
@@ -1377,6 +1577,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                                 initIdx++;
                                 beginNextInitOrMain();
+                                continue;
+                            }
+                            if (!inInitPhase && activeCoopIdx >= 0) {
+                                finishActiveWorker(3, stepErr);
                                 continue;
                             }
                             out += "TRAP: " + stepErr + "\n";
@@ -1630,7 +1834,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         }
                         bool extCHalted = false;
                         if (loko2k::tryHandleExtendedCFunction(hleCtx, sym.name, extCHalted)) {
-                            if (extCHalted) break;
+                            if (extCHalted) {
+                                if (!inInitPhase && activeCoopIdx >= 0) {
+                                    finishActiveWorker(2, "pthread_exit");
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (!inInitPhase) {
+                                if (activeCoopIdx >= 0 && hleCtx.coopThreadExitRequested) {
+                                    finishActiveWorker(2, "pthread_exit");
+                                    continue;
+                                }
+                                if (activeCoopIdx >= 0 && hleCtx.coopYieldRequested) {
+                                    hleCtx.coopYieldRequested = false;
+                                    if (!trySwitchToNextWorker()) {
+                                        saveCurrentCoopThread();
+                                        restoreMainCoopThread();
+                                    }
+                                    continue;
+                                }
+                                if (activeCoopIdx < 0 && hleCtx.coopYieldRequested &&
+                                    mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap) {
+                                    hleCtx.coopYieldRequested = false;
+                                    if (!trySwitchToNextWorker()) {
+                                        stepsSinceMainYield = 0;
+                                        timeQueriesAtLastYield = timeQueryCount;
+                                    }
+                                    continue;
+                                }
+                            }
                             continue;
                         }
                         uint64_t shimRet = 0;
@@ -2664,6 +2897,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         beginNextInitOrMain();
                         continue;
                     }
+                    if (!inInitPhase && activeCoopIdx >= 0) {
+                        finishActiveWorker(3, stepErr);
+                        continue;
+                    }
                     out += "TRAP: " + stepErr + "\n";
                     out += formatTrapDiagnostics();
                     std::ostringstream bd;
@@ -2732,10 +2969,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 beginNextInitOrMain();
                 continue;
             }
+            if (!inInitPhase && activeCoopIdx >= 0) {
+                finishActiveWorker(3, stepErr);
+                continue;
+            }
             out += "TRAP: " + stepErr + "\n";
             out += formatTrapDiagnostics();
             break;
         }
+    }
+    if (activeCoopIdx >= 0) {
+        saveCurrentCoopThread();
+        restoreMainCoopThread();
     }
     const int64_t traceEndMs = nowMonotonicMs();
     const int64_t totalElapsedMs = std::max<int64_t>(1LL, traceEndMs - traceStartMs);
@@ -2748,7 +2993,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     if (hitStepBudget) {
         out += "  -> Stop reason: STEP_BUDGET_REACHED (no trap; initSteps=" +
                std::to_string(initStepsUsed) + ", mainSteps=" +
-               std::to_string(mainStepsExecuted) + ", budget=" +
+               std::to_string(mainStepsExecuted) + ", workerSteps=" +
+               std::to_string(workerStepsTotal) + ", budget=" +
                std::to_string(limit) + ", elapsed=" +
                std::to_string(totalElapsedMs) + "ms, mainSpeed=" +
                std::to_string(mainStepsPerSec) + " steps/s, heap=" +
@@ -2759,6 +3005,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                "ms, mainSpeed=" + std::to_string(mainStepsPerSec) +
                " steps/s (initSteps=" + std::to_string(initStepsUsed) +
                ", mainSteps=" + std::to_string(mainStepsExecuted) +
+               ", workerSteps=" + std::to_string(workerStepsTotal) +
                ", heap=" + std::to_string(finalHeapUsedMB) + "/" + std::to_string(finalHeapCapMB) + "MB)\n";
     }
     if (bzeroCount > 16u || memsetCount > 16u || memcpyCount > 16u || strlenCount > 16u || strcmpCount > 16u) {
@@ -2923,17 +3170,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
     if (!hleCtx.spawnedThreads.empty()) {
         std::ostringstream ps;
-        ps << "--- Spawned pthread workers (" << hleCtx.spawnedThreads.size() << ") ---\n";
-        const size_t showT = std::min<size_t>(20u, hleCtx.spawnedThreads.size());
+        ps << "--- Spawned pthread workers (" << hleCtx.spawnedThreads.size()
+           << ", totalWorkerSteps=" << workerStepsTotal << ") ---\n";
+        const size_t showT = std::min<size_t>(24u, hleCtx.spawnedThreads.size());
         for (size_t i = 0; i < showT; ++i) {
             const auto& rec = hleCtx.spawnedThreads[i];
-            ps << "  #" << i << " ";
-            if (rec.initIdx < 0) ps << "main";
-            else ps << "init[" << rec.initIdx << "]";
-            ps << " fn=0x" << std::hex << rec.startFn
-               << " arg=0x" << rec.arg
-               << " [arg+0x70]=0x" << rec.guestEntry70
-               << " [arg+0x38]=0x" << rec.stackSize38 << std::dec << "\n";
+            const char* stName = (rec.state == 2) ? "DONE" : (rec.state == 3 ? "TRAP" : (rec.state == 1 ? "RUN" : "QUEUE"));
+            ps << "  #" << i << " [" << stName << "] ";
+            if (!rec.threadName.empty()) ps << "\"" << rec.threadName << "\" ";
+            ps << "steps=" << rec.stepsExecuted << " y=" << rec.yieldCount
+               << " pc=0x" << std::hex << rec.lastPc
+               << " fn=0x" << rec.startFn
+               << " arg=0x" << rec.arg << std::dec;
+            if (!rec.trapReason.empty()) ps << " (" << rec.trapReason << ")";
+            ps << "\n";
         }
         out += ps.str();
     }

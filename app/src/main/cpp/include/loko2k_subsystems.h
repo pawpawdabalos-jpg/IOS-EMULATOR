@@ -238,7 +238,15 @@ struct SpawnedThreadRecord {
     uint64_t guestEntry70 = 0;
     uint64_t stackSize38 = 0;
     uint64_t tidHandle = 0;
+    uint64_t machTid = 0;
+    uint64_t stackTop = 0;
+    uint64_t stepsExecuted = 0;
+    uint64_t lastPc = 0;
+    uint64_t yieldCount = 0;
     int initIdx = -1;
+    int state = 0; // 0=queued, 1=running, 2=finished, 3=trapped
+    std::string threadName;
+    std::string trapReason;
 };
 
 struct HleDispatchContext {
@@ -272,6 +280,10 @@ struct HleDispatchContext {
     size_t bigAllocMainSampleCount = 0;
     uint64_t operatorDeleteFreeCount = 0;
     uint64_t cachedMainThread = 0;
+    uint64_t currentMachThreadId = 0x102ULL;
+    uint64_t currentPthreadHandle = 0;
+    bool coopYieldRequested = false;
+    bool coopThreadExitRequested = false;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;
 };
