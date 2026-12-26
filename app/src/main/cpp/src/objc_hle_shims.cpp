@@ -1080,7 +1080,41 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 ctx.cpu.resumeFromShim(ctx.cachedMainThread);
                 return true;
             }
-            if (symName == "_pthread_mutex_lock" || symName == "_pthread_mutex_unlock") {
+            if (symName == "_pthread_mutex_lock") {
+                const uint64_t mtx = st.x[0];
+                if (mtx != 0) {
+                    auto& ms = ctx.coopMutexes[mtx];
+                    if (ms.ownerTid == 0 || ms.ownerTid == ctx.currentMachThreadId) {
+                        ms.ownerTid = ctx.currentMachThreadId;
+                        ms.depth++;
+                        ctx.currentHeldMutexCount++;
+                        ctx.cpu.resumeFromShim(0);
+                        return true;
+                    }
+                    // Contended: leave PC at stub so thread retries lock once woken.
+                    ctx.mutexContendCount++;
+                    ctx.coopWaitMutexAddr = mtx;
+                    ctx.coopYieldRequested = true;
+                    return true;
+                }
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (symName == "_pthread_mutex_unlock") {
+                const uint64_t mtx = st.x[0];
+                if (mtx != 0) {
+                    auto it = ctx.coopMutexes.find(mtx);
+                    if (it != ctx.coopMutexes.end() &&
+                        it->second.ownerTid == ctx.currentMachThreadId &&
+                        it->second.depth > 0) {
+                        it->second.depth--;
+                        if (ctx.currentHeldMutexCount > 0) ctx.currentHeldMutexCount--;
+                        if (it->second.depth == 0) {
+                            it->second.ownerTid = 0;
+                            ctx.coopWakeMutexAddr = mtx;
+                        }
+                    }
+                }
                 ctx.cpu.resumeFromShim(0);
                 return true;
             }
@@ -1349,10 +1383,19 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    if (symName == "_usleep" || symName == "_sched_yield" || symName == "_pthread_mutex_lock" ||
-        symName == "_pthread_mutex_unlock" || symName == "_pthread_mutex_init" ||
+    if (symName == "_usleep" || symName == "_sched_yield" || symName == "_pthread_mutex_init" ||
         symName == "_pthread_mutex_destroy" || symName == "_pthread_mutexattr_init" ||
         symName == "_pthread_mutexattr_destroy" || symName == "_pthread_mutexattr_settype") {
+        if (symName == "_pthread_mutex_destroy" && st.x[0] != 0) {
+            auto it = ctx.coopMutexes.find(st.x[0]);
+            if (it != ctx.coopMutexes.end()) {
+                if (it->second.ownerTid == ctx.currentMachThreadId &&
+                    ctx.currentHeldMutexCount >= it->second.depth) {
+                    ctx.currentHeldMutexCount -= it->second.depth;
+                }
+                ctx.coopMutexes.erase(it);
+            }
+        }
         if (symName == "_usleep" || symName == "_sched_yield") {
             ctx.coopYieldRequested = true;
         }
@@ -1693,10 +1736,21 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         return true;
     }
+    if (symName == "_pthread_cond_signal" || symName == "_pthread_cond_broadcast") {
+        if (symName == "_pthread_cond_broadcast") {
+            ctx.condBroadcastCount++;
+            ctx.coopSignalBroadcast = true;
+        } else {
+            ctx.condSignalCount++;
+            ctx.coopSignalBroadcast = false;
+        }
+        ctx.coopSignalCondAddr = st.x[0];
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
     if (symName == "_dispatch_group_enter" || symName == "_dispatch_group_leave" ||
         symName == "_dispatch_release" || symName == "_dispatch_retain" ||
         symName == "_pthread_cond_init" || symName == "_pthread_cond_destroy" ||
-        symName == "_pthread_cond_signal" || symName == "_pthread_cond_broadcast" ||
         symName == "_pthread_rwlock_init" || symName == "_pthread_rwlock_rdlock" ||
         symName == "_pthread_rwlock_wrlock" || symName == "_pthread_rwlock_unlock" ||
         symName == "_pthread_rwlock_destroy" || symName == "_CFRelease") {
@@ -2036,20 +2090,70 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
+    if (symName == "_pthread_mutex_trylock") {
+        const uint64_t mtx = st.x[0];
+        if (mtx != 0) {
+            auto& ms = ctx.coopMutexes[mtx];
+            if (ms.ownerTid == 0 || ms.ownerTid == ctx.currentMachThreadId) {
+                ms.ownerTid = ctx.currentMachThreadId;
+                ms.depth++;
+                ctx.currentHeldMutexCount++;
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            ctx.cpu.resumeFromShim(16ULL); // EBUSY
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_pthread_cond_wait" || symName == "_pthread_cond_timedwait") {
+        const uint64_t cond = st.x[0];
+        const uint64_t mtx = st.x[1];
+        const bool isTimed = (symName == "_pthread_cond_timedwait");
+        if (ctx.currentMachThreadId != 0x102ULL) {
+            // Release associated mutex while parked so main/other workers can signal.
+            if (mtx != 0) {
+                auto it = ctx.coopMutexes.find(mtx);
+                if (it != ctx.coopMutexes.end() &&
+                    it->second.ownerTid == ctx.currentMachThreadId &&
+                    it->second.depth > 0) {
+                    if (ctx.currentHeldMutexCount >= it->second.depth) {
+                        ctx.currentHeldMutexCount -= it->second.depth;
+                    } else {
+                        ctx.currentHeldMutexCount = 0;
+                    }
+                    it->second.depth = 0;
+                    it->second.ownerTid = 0;
+                    ctx.coopWakeMutexAddr = mtx;
+                    ctx.coopCondRelockMutexAddr = mtx;
+                }
+            }
+            ctx.coopWaitCondAddr = (cond != 0) ? cond : 1ULL;
+            ctx.coopWaitIsTimed = isTimed;
+            ctx.coopYieldRequested = true;
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        // Main thread: yield to runnable workers without parking indefinitely.
+        ctx.coopYieldRequested = true;
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
     if (symName == "_pthread_attr_init" || symName == "_pthread_attr_destroy" ||
         symName == "_pthread_attr_setstacksize" || symName == "_pthread_attr_getstacksize" ||
         symName == "_pthread_attr_setdetachstate" || symName == "_pthread_attr_setschedpolicy" ||
         symName == "_pthread_attr_setschedparam" || symName == "_pthread_setname_np" ||
-        symName == "_pthread_getname_np" || symName == "_pthread_mutex_trylock" ||
+        symName == "_pthread_getname_np" ||
         symName == "_pthread_mutexattr_setpshared" || symName == "_pthread_condattr_init" ||
-        symName == "_pthread_condattr_destroy" || symName == "_pthread_cond_wait" ||
-        symName == "_pthread_cond_timedwait" || symName == "_pthread_rwlock_tryrdlock" ||
+        symName == "_pthread_condattr_destroy" ||
+        symName == "_pthread_rwlock_tryrdlock" ||
         symName == "_pthread_rwlock_trywrlock" || symName == "_pthread_detach" ||
         symName == "_pthread_join" || symName == "_os_unfair_lock_lock" ||
         symName == "_os_unfair_lock_unlock" || symName == "_OSSpinLockLock" ||
         symName == "_OSSpinLockUnlock" || symName == "_OSAtomicBarrier" ||
         symName == "_OSMemoryBarrier") {
-        if (symName == "_pthread_cond_wait" || symName == "_pthread_cond_timedwait" || symName == "_pthread_join") {
+        if (symName == "_pthread_join") {
             ctx.coopYieldRequested = true;
         }
         ctx.cpu.resumeFromShim(0);

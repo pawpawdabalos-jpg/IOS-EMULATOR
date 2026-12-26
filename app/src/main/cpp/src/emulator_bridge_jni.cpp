@@ -1077,15 +1077,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     const loko2k::Arm64CpuState initBaseState = gCpu.state();
     size_t initLogMark = out.size();
 
-    // Cooperative ARM64 multi-thread scheduler state (isolated stacks + TLS + mach TIDs)
+    // Cooperative ARM64 multi-thread scheduler state (isolated stacks + TLS + mach TIDs + mutex/condvar sync)
     struct CoopThread {
         loko2k::Arm64CpuState cpu{};
         std::vector<uint64_t> callStack;
         std::array<uint64_t, 64> tls{};
         uint64_t machTid = 0;
         uint64_t pthreadHandle = 0;
+        uint32_t heldMutexCount = 0;
+        uint64_t waitMutexAddr = 0;
+        uint64_t waitCondAddr = 0;
+        uint64_t relockMutexAddr = 0;
+        bool waitIsTimed = false;
         size_t spawnIdx = 0;
-        int state = 0; // 0=runnable, 2=finished, 3=trapped
+        int state = 0; // 0=runnable, 2=finished, 3=trapped, 4=waiting
     };
     const uint64_t workerStackBase = is2GbArena ? 0x79000000ULL : 0x3E800000ULL;
     const uint64_t workerStackStride = is2GbArena ? 0x80000ULL : 0x40000ULL; // 512 KB / 256 KB
@@ -1097,12 +1102,89 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int workerStepsTotal = 0;
     int curWorkerQuantumUsed = 0;
     int stepsSinceMainYield = 0;
+    int stepsSinceTimedWake = 0;
     size_t timeQueriesAtLastYield = 0;
     size_t workerTrapLogs = 0;
     constexpr int kWorkerQuantumSteps = 16000;
     constexpr int kMainYieldIntervalSteps = 200000;
+    constexpr int kTimedWakeIntervalSteps = 2000000;
     constexpr size_t kMainYieldTimeQueries = 128u;
     const int kWorkerTotalCap = limit / 2;
+
+    auto releaseMutexesOwnedBy = [&](uint64_t tid) {
+        if (tid == 0) return;
+        std::vector<uint64_t> freed;
+        for (auto& kv : hleCtx.coopMutexes) {
+            if (kv.second.ownerTid == tid && kv.second.depth > 0) {
+                kv.second.ownerTid = 0;
+                kv.second.depth = 0;
+                freed.push_back(kv.first);
+            }
+        }
+        for (uint64_t m : freed) {
+            for (auto& w : coopWorkers) {
+                if (w.state == 4 && w.waitMutexAddr == m) {
+                    w.waitMutexAddr = 0;
+                    w.state = 0;
+                    auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                    rec.state = 0;
+                    rec.waitingOn = 0;
+                    rec.wakeCount++;
+                }
+            }
+            if (mainSaved.waitMutexAddr == m) mainSaved.waitMutexAddr = 0;
+        }
+    };
+
+    auto flushCoopSyncEvents = [&]() {
+        if (hleCtx.coopWakeMutexAddr != 0) {
+            const uint64_t m = hleCtx.coopWakeMutexAddr;
+            hleCtx.coopWakeMutexAddr = 0;
+            for (auto& w : coopWorkers) {
+                if (w.state == 4 && w.waitMutexAddr == m) {
+                    w.waitMutexAddr = 0;
+                    w.state = 0;
+                    auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                    rec.state = 0;
+                    rec.waitingOn = 0;
+                    rec.wakeCount++;
+                }
+            }
+            if (mainSaved.waitMutexAddr == m) mainSaved.waitMutexAddr = 0;
+        }
+        if (hleCtx.coopSignalCondAddr != 0) {
+            const uint64_t c = hleCtx.coopSignalCondAddr;
+            const bool broadcast = hleCtx.coopSignalBroadcast;
+            hleCtx.coopSignalCondAddr = 0;
+            hleCtx.coopSignalBroadcast = false;
+            for (auto& w : coopWorkers) {
+                if (w.state == 4 && w.waitCondAddr == c) {
+                    w.waitCondAddr = 0;
+                    w.waitIsTimed = false;
+                    w.state = 0;
+                    auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                    rec.state = 0;
+                    rec.waitingOn = 0;
+                    rec.wakeCount++;
+                    if (!broadcast) break;
+                }
+            }
+        }
+    };
+
+    auto wakeTimedCondWaiters = [&]() {
+        for (auto& w : coopWorkers) {
+            if (w.state == 4 && w.waitCondAddr != 0 && w.waitIsTimed) {
+                w.waitCondAddr = 0;
+                w.waitIsTimed = false;
+                w.state = 0;
+                auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                rec.state = 0;
+                rec.waitingOn = 0;
+                rec.wakeCount++;
+            }
+        }
+    };
 
     auto materializeCoopWorkers = [&]() {
         while (coopWorkers.size() < hleCtx.spawnedThreads.size() && coopWorkers.size() < maxCoopWorkers) {
@@ -1147,13 +1229,34 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             mainSaved.tls = hleCtx.tlsSlots;
             mainSaved.machTid = hleCtx.currentMachThreadId;
             mainSaved.pthreadHandle = hleCtx.currentPthreadHandle;
+            mainSaved.heldMutexCount = hleCtx.currentHeldMutexCount;
         } else {
             auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
             w.cpu = gCpu.state();
             w.callStack = callReturnStack;
             w.tls = hleCtx.tlsSlots;
+            w.heldMutexCount = hleCtx.currentHeldMutexCount;
             auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
             rec.lastPc = w.cpu.pc;
+            if (hleCtx.coopWaitCondAddr != 0) {
+                w.waitCondAddr = hleCtx.coopWaitCondAddr;
+                w.waitIsTimed = hleCtx.coopWaitIsTimed;
+                w.relockMutexAddr = hleCtx.coopCondRelockMutexAddr;
+                w.waitMutexAddr = 0;
+                w.state = 4;
+                rec.state = 4;
+                rec.waitingOn = w.waitCondAddr;
+                hleCtx.coopWaitCondAddr = 0;
+                hleCtx.coopWaitIsTimed = false;
+                hleCtx.coopCondRelockMutexAddr = 0;
+            } else if (hleCtx.coopWaitMutexAddr != 0) {
+                w.waitMutexAddr = hleCtx.coopWaitMutexAddr;
+                w.waitCondAddr = 0;
+                w.state = 4;
+                rec.state = 4;
+                rec.waitingOn = w.waitMutexAddr;
+                hleCtx.coopWaitMutexAddr = 0;
+            }
         }
     };
 
@@ -1164,37 +1267,74 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         hleCtx.tlsSlots = mainSaved.tls;
         hleCtx.currentMachThreadId = 0x102ULL;
         hleCtx.currentPthreadHandle = mainSaved.pthreadHandle;
+        hleCtx.currentHeldMutexCount = mainSaved.heldMutexCount;
         hleCtx.coopYieldRequested = false;
         hleCtx.coopThreadExitRequested = false;
+        hleCtx.coopWaitCondAddr = 0;
+        hleCtx.coopWaitMutexAddr = 0;
+        hleCtx.coopCondRelockMutexAddr = 0;
+        hleCtx.coopWaitIsTimed = false;
         stepsSinceMainYield = 0;
         timeQueriesAtLastYield = timeQueryCount;
     };
 
-    auto trySwitchToNextWorker = [&]() -> bool {
+    auto trySwitchToNextWorker = [&](uint64_t preferTid = 0) -> bool {
         if (inInitPhase || workerStepsTotal >= kWorkerTotalCap) return false;
+        flushCoopSyncEvents();
         materializeCoopWorkers();
         if (coopWorkers.empty()) return false;
         const size_t n = coopWorkers.size();
+        auto tryPickIdx = [&](size_t idx) -> bool {
+            auto& w = coopWorkers[idx];
+            if (w.state != 0) return false;
+            if (w.relockMutexAddr != 0) {
+                auto& ms = hleCtx.coopMutexes[w.relockMutexAddr];
+                if (ms.ownerTid != 0 && ms.ownerTid != w.machTid) {
+                    w.waitMutexAddr = w.relockMutexAddr;
+                    w.state = 4;
+                    auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+                    rec.state = 4;
+                    rec.waitingOn = w.waitMutexAddr;
+                    return false;
+                }
+                ms.ownerTid = w.machTid;
+                ms.depth++;
+                w.heldMutexCount++;
+                w.relockMutexAddr = 0;
+            }
+            nextCoopPick = (idx + 1u) % n;
+            saveCurrentCoopThread();
+            activeCoopIdx = static_cast<int>(idx);
+            curWorkerQuantumUsed = 0;
+            gCpu.restoreState(w.cpu);
+            callReturnStack = w.callStack;
+            hleCtx.tlsSlots = w.tls;
+            hleCtx.currentMachThreadId = w.machTid;
+            hleCtx.currentPthreadHandle = w.pthreadHandle;
+            hleCtx.currentHeldMutexCount = w.heldMutexCount;
+            hleCtx.coopYieldRequested = false;
+            hleCtx.coopThreadExitRequested = false;
+            auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
+            rec.state = 1;
+            rec.waitingOn = 0;
+            rec.yieldCount++;
+            return true;
+        };
+        if (preferTid != 0) {
+            for (size_t idx = 0; idx < n; ++idx) {
+                if (coopWorkers[idx].machTid == preferTid) {
+                    if (coopWorkers[idx].state == 4 && coopWorkers[idx].waitCondAddr == 0) {
+                        coopWorkers[idx].state = 0;
+                        coopWorkers[idx].waitMutexAddr = 0;
+                    }
+                    if (tryPickIdx(idx)) return true;
+                    break;
+                }
+            }
+        }
         for (size_t off = 0; off < n; ++off) {
             const size_t idx = (nextCoopPick + off) % n;
-            auto& w = coopWorkers[idx];
-            if (w.state == 0) {
-                nextCoopPick = (idx + 1u) % n;
-                saveCurrentCoopThread();
-                activeCoopIdx = static_cast<int>(idx);
-                curWorkerQuantumUsed = 0;
-                gCpu.restoreState(w.cpu);
-                callReturnStack = w.callStack;
-                hleCtx.tlsSlots = w.tls;
-                hleCtx.currentMachThreadId = w.machTid;
-                hleCtx.currentPthreadHandle = w.pthreadHandle;
-                hleCtx.coopYieldRequested = false;
-                hleCtx.coopThreadExitRequested = false;
-                auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
-                rec.state = 1;
-                rec.yieldCount++;
-                return true;
-            }
+            if (tryPickIdx(idx)) return true;
         }
         return false;
     };
@@ -1203,17 +1343,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         if (activeCoopIdx < 0) return;
         auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
         w.state = newState;
+        w.waitCondAddr = 0;
+        w.waitMutexAddr = 0;
+        w.relockMutexAddr = 0;
+        w.heldMutexCount = 0;
+        releaseMutexesOwnedBy(w.machTid);
         auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
         rec.state = newState;
+        rec.waitingOn = 0;
         rec.lastPc = gCpu.state().pc;
         if (!reason.empty()) rec.trapReason = reason;
         if (newState == 3 && workerTrapLogs < 8u) {
             workerTrapLogs++;
+            const auto& wst = gCpu.state();
             std::ostringstream wt;
             wt << "  ! worker #" << w.spawnIdx;
             if (!rec.threadName.empty()) wt << " (" << rec.threadName << ")";
-            wt << " trapped at PC=0x" << std::hex << rec.lastPc << std::dec
-               << " (" << reason << ")\n";
+            wt << " trapped at PC=0x" << std::hex << rec.lastPc
+               << " LR=0x" << wst.x[30]
+               << " X16=0x" << wst.x[16] << std::dec
+               << " (" << reason << ")";
+            if (rec.lastPc >= 8ULL && rec.lastPc + 4ULL <= gCpu.memorySize()) {
+                wt << " [stub:";
+                for (int off = -8; off <= 0; off += 4) {
+                    uint32_t insn = 0;
+                    std::memcpy(&insn, gCpu.memoryBase() + rec.lastPc + off, 4);
+                    wt << " " << std::hex << std::setw(8) << std::setfill('0') << insn;
+                }
+                wt << std::setfill(' ') << std::dec << "]";
+            }
+            wt << "\n";
             out += wt.str();
         }
         restoreMainCoopThread();
@@ -1270,6 +1429,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             inInitPhase = false;
             hleCtx.currentInitIdx = -1;
+            hleCtx.coopMutexes.clear();
+            hleCtx.currentHeldMutexCount = 0;
+            hleCtx.coopWaitMutexAddr = 0;
+            hleCtx.coopWaitCondAddr = 0;
+            hleCtx.coopCondRelockMutexAddr = 0;
+            hleCtx.coopWakeMutexAddr = 0;
+            hleCtx.coopSignalCondAddr = 0;
             mainStartMs = initEndMs;
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
@@ -1277,6 +1443,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         curInitSteps = 0;
         hleCtx.currentInitIdx = static_cast<int>(initIdx);
+        hleCtx.coopMutexes.clear();
+        hleCtx.currentHeldMutexCount = 0;
         initLogMark = out.size();
         gCpu.restoreState(initBaseState);
         gCpu.enterMethod(mapRep.initFuncOffsets[initIdx], 0, 0, 0, 0);
@@ -1472,29 +1640,37 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             );
             mainStepsExecuted += static_cast<int>(done);
             stepsSinceMainYield += static_cast<int>(done);
+            stepsSinceTimedWake += static_cast<int>(done);
             suppressedPcLines += done;
             if (done > 0u) mainNonStepIter = 0;
         }
         if (rc == loko2k::EngineStatus::Ok && !gCpu.state().halted && !inInitPhase) {
+            flushCoopSyncEvents();
+            if (stepsSinceTimedWake >= kTimedWakeIntervalSteps) {
+                stepsSinceTimedWake = 0;
+                wakeTimedCondWaiters();
+            }
             if (activeCoopIdx >= 0) {
                 if (hleCtx.coopThreadExitRequested) {
                     finishActiveWorker(2, "pthread_exit");
                     continue;
                 }
                 if (hleCtx.coopYieldRequested ||
-                    curWorkerQuantumUsed >= kWorkerQuantumSteps ||
-                    workerStepsTotal >= kWorkerTotalCap) {
+                    (hleCtx.currentHeldMutexCount == 0 &&
+                     (curWorkerQuantumUsed >= kWorkerQuantumSteps ||
+                      workerStepsTotal >= kWorkerTotalCap))) {
                     hleCtx.coopYieldRequested = false;
+                    saveCurrentCoopThread();
                     if (!trySwitchToNextWorker()) {
-                        saveCurrentCoopThread();
                         restoreMainCoopThread();
                     }
                     continue;
                 }
             } else if (mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap &&
                        (hleCtx.coopYieldRequested ||
-                        stepsSinceMainYield >= kMainYieldIntervalSteps ||
-                        (timeQueryCount - timeQueriesAtLastYield) >= kMainYieldTimeQueries)) {
+                        (hleCtx.currentHeldMutexCount == 0 &&
+                         (stepsSinceMainYield >= kMainYieldIntervalSteps ||
+                          (timeQueryCount - timeQueriesAtLastYield) >= kMainYieldTimeQueries)))) {
                 hleCtx.coopYieldRequested = false;
                 if (!trySwitchToNextWorker()) {
                     stepsSinceMainYield = 0;
@@ -1842,24 +2018,48 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 break;
                             }
                             if (!inInitPhase) {
+                                flushCoopSyncEvents();
                                 if (activeCoopIdx >= 0 && hleCtx.coopThreadExitRequested) {
                                     finishActiveWorker(2, "pthread_exit");
                                     continue;
                                 }
                                 if (activeCoopIdx >= 0 && hleCtx.coopYieldRequested) {
                                     hleCtx.coopYieldRequested = false;
-                                    if (!trySwitchToNextWorker()) {
-                                        saveCurrentCoopThread();
+                                    uint64_t preferTid = 0;
+                                    if (hleCtx.coopWaitMutexAddr != 0) {
+                                        auto it = hleCtx.coopMutexes.find(hleCtx.coopWaitMutexAddr);
+                                        if (it != hleCtx.coopMutexes.end()) preferTid = it->second.ownerTid;
+                                    }
+                                    saveCurrentCoopThread();
+                                    if (!trySwitchToNextWorker(preferTid)) {
                                         restoreMainCoopThread();
                                     }
                                     continue;
                                 }
-                                if (activeCoopIdx < 0 && hleCtx.coopYieldRequested &&
-                                    mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap) {
+                                if (activeCoopIdx < 0 && hleCtx.coopYieldRequested) {
                                     hleCtx.coopYieldRequested = false;
-                                    if (!trySwitchToNextWorker()) {
-                                        stepsSinceMainYield = 0;
-                                        timeQueriesAtLastYield = timeQueryCount;
+                                    if (hleCtx.coopWaitMutexAddr != 0) {
+                                        const uint64_t mtx = hleCtx.coopWaitMutexAddr;
+                                        hleCtx.coopWaitMutexAddr = 0;
+                                        uint64_t ownerTid = 0;
+                                        auto it = hleCtx.coopMutexes.find(mtx);
+                                        if (it != hleCtx.coopMutexes.end()) ownerTid = it->second.ownerTid;
+                                        if (!trySwitchToNextWorker(ownerTid)) {
+                                            // Owner is unavailable; break deadlock cleanly so main advances.
+                                            if (it != hleCtx.coopMutexes.end()) {
+                                                it->second.ownerTid = 0;
+                                                it->second.depth = 0;
+                                            }
+                                            stepsSinceMainYield = 0;
+                                            timeQueriesAtLastYield = timeQueryCount;
+                                        }
+                                        continue;
+                                    }
+                                    if (mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap) {
+                                        if (!trySwitchToNextWorker()) {
+                                            stepsSinceMainYield = 0;
+                                            timeQueriesAtLastYield = timeQueryCount;
+                                        }
                                     }
                                     continue;
                                 }
@@ -2986,6 +3186,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     const int64_t totalElapsedMs = std::max<int64_t>(1LL, traceEndMs - traceStartMs);
     const int64_t mainElapsedMs = std::max<int64_t>(1LL, traceEndMs - mainStartMs);
     const int64_t mainStepsPerSec = (static_cast<int64_t>(mainStepsExecuted) * 1000LL) / mainElapsedMs;
+    const int64_t totalStepsPerSec = (static_cast<int64_t>(mainStepsExecuted + workerStepsTotal) * 1000LL) / mainElapsedMs;
     const uint64_t finalHeapUsedMB = (nextHeapAddr > 0x20000000ULL)
         ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
     const uint64_t finalHeapCapMB = (heapArenaEnd > 0x20000000ULL)
@@ -2996,13 +3197,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                std::to_string(mainStepsExecuted) + ", workerSteps=" +
                std::to_string(workerStepsTotal) + ", budget=" +
                std::to_string(limit) + ", elapsed=" +
-               std::to_string(totalElapsedMs) + "ms, mainSpeed=" +
+               std::to_string(totalElapsedMs) + "ms, totalSpeed=" +
+               std::to_string(totalStepsPerSec) + " steps/s, mainSpeed=" +
                std::to_string(mainStepsPerSec) + " steps/s, heap=" +
                std::to_string(finalHeapUsedMB) + "/" + std::to_string(finalHeapCapMB) + "MB)\n";
     } else {
         out += "  -> Exec timing: total=" + std::to_string(totalElapsedMs) +
                "ms, main=" + std::to_string(mainElapsedMs) +
-               "ms, mainSpeed=" + std::to_string(mainStepsPerSec) +
+               "ms, totalSpeed=" + std::to_string(totalStepsPerSec) +
+               " steps/s, mainSpeed=" + std::to_string(mainStepsPerSec) +
                " steps/s (initSteps=" + std::to_string(initStepsUsed) +
                ", mainSteps=" + std::to_string(mainStepsExecuted) +
                ", workerSteps=" + std::to_string(workerStepsTotal) +
@@ -3025,6 +3228,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " allocs=" + std::to_string(hleCtx.allocLogCount) +
                " pthread_create=" + std::to_string(pthreadCreateCount) +
                " wait/join=" + std::to_string(pthreadWaitCount) +
+               " mtxContend=" + std::to_string(hleCtx.mutexContendCount) +
+               " condSig=" + std::to_string(hleCtx.condSignalCount) +
+               " condBcast=" + std::to_string(hleCtx.condBroadcastCount) +
                " sleep/yield=" + std::to_string(sleepYieldCount) +
                " timeQueries=" + std::to_string(timeQueryCount) + "\n";
     }
@@ -3175,13 +3381,19 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const size_t showT = std::min<size_t>(24u, hleCtx.spawnedThreads.size());
         for (size_t i = 0; i < showT; ++i) {
             const auto& rec = hleCtx.spawnedThreads[i];
-            const char* stName = (rec.state == 2) ? "DONE" : (rec.state == 3 ? "TRAP" : (rec.state == 1 ? "RUN" : "QUEUE"));
+            const char* stName = (rec.state == 2) ? "DONE"
+                : (rec.state == 3 ? "TRAP"
+                : (rec.state == 4 ? "WAIT"
+                : (rec.state == 1 ? "RUN" : "QUEUE")));
             ps << "  #" << i << " [" << stName << "] ";
             if (!rec.threadName.empty()) ps << "\"" << rec.threadName << "\" ";
             ps << "steps=" << rec.stepsExecuted << " y=" << rec.yieldCount
+               << " wk=" << rec.wakeCount
                << " pc=0x" << std::hex << rec.lastPc
                << " fn=0x" << rec.startFn
-               << " arg=0x" << rec.arg << std::dec;
+               << " arg=0x" << rec.arg;
+            if (rec.waitingOn != 0) ps << " on=0x" << rec.waitingOn;
+            ps << std::dec;
             if (!rec.trapReason.empty()) ps << " (" << rec.trapReason << ")";
             ps << "\n";
         }

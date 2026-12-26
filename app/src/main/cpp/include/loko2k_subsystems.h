@@ -232,6 +232,11 @@ struct BigAllocInitStat {
     uint64_t oomCount = 0;
 };
 
+struct CoopMutexState {
+    uint64_t ownerTid = 0;
+    uint32_t depth = 0;
+};
+
 struct SpawnedThreadRecord {
     uint64_t startFn = 0;
     uint64_t arg = 0;
@@ -243,8 +248,10 @@ struct SpawnedThreadRecord {
     uint64_t stepsExecuted = 0;
     uint64_t lastPc = 0;
     uint64_t yieldCount = 0;
+    uint64_t waitingOn = 0;
+    uint64_t wakeCount = 0;
     int initIdx = -1;
-    int state = 0; // 0=queued, 1=running, 2=finished, 3=trapped
+    int state = 0; // 0=queued, 1=running, 2=finished, 3=trapped, 4=waiting
     std::string threadName;
     std::string trapReason;
 };
@@ -282,8 +289,20 @@ struct HleDispatchContext {
     uint64_t cachedMainThread = 0;
     uint64_t currentMachThreadId = 0x102ULL;
     uint64_t currentPthreadHandle = 0;
+    uint32_t currentHeldMutexCount = 0;
+    uint64_t coopWaitMutexAddr = 0;
+    uint64_t coopWaitCondAddr = 0;
+    uint64_t coopCondRelockMutexAddr = 0;
+    uint64_t coopWakeMutexAddr = 0;
+    uint64_t coopSignalCondAddr = 0;
+    bool coopSignalBroadcast = false;
+    bool coopWaitIsTimed = false;
     bool coopYieldRequested = false;
     bool coopThreadExitRequested = false;
+    size_t mutexContendCount = 0;
+    size_t condSignalCount = 0;
+    size_t condBroadcastCount = 0;
+    std::unordered_map<uint64_t, CoopMutexState> coopMutexes;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;
 };
