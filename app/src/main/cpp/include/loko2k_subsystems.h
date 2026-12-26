@@ -69,10 +69,17 @@ public:
     uint64_t firstNullWriteLr() const { return firstNullWriteLr_; }
     uint64_t firstNullWriteAddr() const { return firstNullWriteAddr_; }
     uint64_t firstNullWriteVal() const { return firstNullWriteVal_; }
+    uint64_t firstNullWriteX0() const { return firstNullWriteX0_; }
+    uint64_t firstNullWriteX19() const { return firstNullWriteX19_; }
+    uint64_t firstNullWriteX20() const { return firstNullWriteX20_; }
+    uint64_t firstNullWriteX21() const { return firstNullWriteX21_; }
+    const std::array<uint64_t, 6>& firstNullWriteBt() const { return firstNullWriteBt_; }
+    size_t firstNullWriteBtCount() const { return firstNullWriteBtCount_; }
     const Arm64CpuState& state() const { return state_; }
     void restoreState(const Arm64CpuState& s);
 
 private:
+    void recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val);
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
@@ -83,6 +90,12 @@ private:
     uint64_t firstNullWriteLr_ = 0;
     uint64_t firstNullWriteAddr_ = 0;
     uint64_t firstNullWriteVal_ = 0;
+    uint64_t firstNullWriteX0_ = 0;
+    uint64_t firstNullWriteX19_ = 0;
+    uint64_t firstNullWriteX20_ = 0;
+    uint64_t firstNullWriteX21_ = 0;
+    std::array<uint64_t, 6> firstNullWriteBt_{};
+    size_t firstNullWriteBtCount_ = 0;
     int32_t threadCount_ = 1;
     Arm64CpuState state_{};
 };

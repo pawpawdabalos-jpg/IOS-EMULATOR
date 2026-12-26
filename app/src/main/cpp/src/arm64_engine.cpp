@@ -192,7 +192,41 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
     firstNullWriteVal_ = 0;
+    firstNullWriteX0_ = 0;
+    firstNullWriteX19_ = 0;
+    firstNullWriteX20_ = 0;
+    firstNullWriteX21_ = 0;
+    firstNullWriteBt_.fill(0);
+    firstNullWriteBtCount_ = 0;
     return EngineStatus::Ok;
+}
+
+void Arm64Engine::recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val) {
+    if (nullWriteCount_ == 0) {
+        firstNullWritePc_ = pc;
+        firstNullWriteLr_ = state_.x[30];
+        firstNullWriteAddr_ = addr;
+        firstNullWriteVal_ = val;
+        firstNullWriteX0_ = state_.x[0];
+        firstNullWriteX19_ = state_.x[19];
+        firstNullWriteX20_ = state_.x[20];
+        firstNullWriteX21_ = state_.x[21];
+        firstNullWriteBtCount_ = 0;
+        uint64_t fp = state_.x[29];
+        while (memoryBase_ && firstNullWriteBtCount_ < firstNullWriteBt_.size() &&
+               fp >= 0x1000ULL && (fp & 0x7ULL) == 0ULL &&
+               fp <= memorySize_ && memorySize_ - fp >= 16u) {
+            uint64_t nextFp = 0;
+            uint64_t retLr = 0;
+            std::memcpy(&nextFp, memoryBase_ + fp, 8);
+            std::memcpy(&retLr, memoryBase_ + fp + 8, 8);
+            if (retLr == 0ULL) break;
+            firstNullWriteBt_[firstNullWriteBtCount_++] = retLr;
+            if (nextFp <= fp) break;
+            fp = nextFp;
+        }
+    }
+    nullWriteCount_++;
 }
 
 void Arm64Engine::resumeFromShim(uint64_t returnValueX0) {
@@ -340,14 +374,8 @@ uint32_t Arm64Engine::runFastSlice(
                 if (rt < 31u) x[rt] = val;
             } else {
                 const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
-                if (__builtin_expect(addr < 0x20ULL, 0)) {
-                    if (nullWriteCount_ == 0) {
-                        firstNullWritePc_ = pc;
-                        firstNullWriteLr_ = x[30];
-                        firstNullWriteAddr_ = addr;
-                        firstNullWriteVal_ = val;
-                    }
-                    nullWriteCount_++;
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(pc, addr, val);
                 } else {
                     std::memcpy(mem + addr, &val, width);
                 }
@@ -481,14 +509,8 @@ uint32_t Arm64Engine::runFastSlice(
                 if (rt < 31u) x[rt] = mem[addr];
             } else {
                 const uint8_t bval = static_cast<uint8_t>((rt < 31u) ? (x[rt] & 0xFFu) : 0u);
-                if (__builtin_expect(addr < 0x20ULL, 0)) {
-                    if (nullWriteCount_ == 0) {
-                        firstNullWritePc_ = pc;
-                        firstNullWriteLr_ = x[30];
-                        firstNullWriteAddr_ = addr;
-                        firstNullWriteVal_ = bval;
-                    }
-                    nullWriteCount_++;
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(pc, addr, bval);
                 } else {
                     mem[addr] = bval;
                 }
@@ -525,14 +547,8 @@ uint32_t Arm64Engine::runFastSlice(
                 } else {
                     const uint64_t v1 = (rt < 31u) ? x[rt] : 0ULL;
                     const uint64_t v2 = (rt2 < 31u) ? x[rt2] : 0ULL;
-                    if (__builtin_expect(addr < 0x20ULL, 0)) {
-                        if (nullWriteCount_ == 0) {
-                            firstNullWritePc_ = pc;
-                            firstNullWriteLr_ = x[30];
-                            firstNullWriteAddr_ = addr;
-                            firstNullWriteVal_ = v1;
-                        }
-                        nullWriteCount_++;
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, v1);
                     } else {
                         std::memcpy(mem + addr, &v1, width);
                         std::memcpy(mem + addr + width, &v2, width);
@@ -1172,14 +1188,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            if (__builtin_expect(addr < 0x20ULL, 0)) {
-                if (nullWriteCount_ == 0) {
-                    firstNullWritePc_ = curPc;
-                    firstNullWriteLr_ = state_.x[30];
-                    firstNullWriteAddr_ = addr;
-                    firstNullWriteVal_ = val;
-                }
-                nullWriteCount_++;
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, val);
             } else {
                 std::memcpy(memoryBase_ + addr, &val, width);
             }
@@ -1216,8 +1226,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
                 std::memcpy(&state_.v[rt2], memoryBase_ + addr + width, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
-                std::memcpy(memoryBase_ + addr + width, &state_.v[rt2], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                    std::memcpy(memoryBase_ + addr + width, &state_.v[rt2], width);
+                }
             }
             if (mode == 1u || mode == 3u) {
                 const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
@@ -1255,7 +1269,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 state_.v[rt] = {};
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                }
             }
             const char rp = isQ ? 'Q' : (size == 3u ? 'D' : (size == 2u ? 'S' : (size == 1u ? 'H' : 'B')));
             tr << (isLoad ? "LDR " : "STR ") << rp << rt << ", ["
@@ -1281,7 +1299,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         if (isLoad) {
             if (rt < 31) state_.x[rt] = memoryBase_[addr];
         } else {
-            memoryBase_[addr] = static_cast<uint8_t>((rt < 31) ? (state_.x[rt] & 0xFFu) : 0u);
+            const uint8_t bval = static_cast<uint8_t>((rt < 31) ? (state_.x[rt] & 0xFFu) : 0u);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, bval);
+            } else {
+                memoryBase_[addr] = bval;
+            }
         }
         tr << (isLoad ? "LDRB W" : "STRB W") << rt << ", ["
            << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
@@ -1383,7 +1406,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 state_.v[rt] = {};
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                }
             }
             outTrace = tr.str();
             state_.pc += 4;
@@ -1412,7 +1439,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = hval;
         } else {
             const uint16_t hval = static_cast<uint16_t>((rt < 31) ? (state_.x[rt] & 0xFFFFu) : 0u);
-            std::memcpy(memoryBase_ + addr, &hval, 2);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, hval);
+            } else {
+                std::memcpy(memoryBase_ + addr, &hval, 2);
+            }
         }
         outTrace = tr.str();
         state_.pc += 4;
@@ -1445,7 +1476,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &val, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, val);
+            } else {
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
         }
         const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
         if (rn == 31) state_.sp = updated; else state_.x[rn] = updated;
@@ -1487,8 +1522,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             } else {
                 const uint64_t v1 = (rt < 31) ? state_.x[rt] : 0;
                 const uint64_t v2 = (rt2 < 31) ? state_.x[rt2] : 0;
-                std::memcpy(memoryBase_ + addr, &v1, width);
-                std::memcpy(memoryBase_ + addr + width, &v2, width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, v1);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &v1, width);
+                    std::memcpy(memoryBase_ + addr + width, &v2, width);
+                }
             }
             if (mode == 1 || mode == 3) {
                 const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
@@ -1536,7 +1575,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 if (rt < 31) state_.x[rt] = val;
             } else {
                 const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-                std::memcpy(memoryBase_ + addr, &val, width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, val);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &val, width);
+                }
             }
             tr << (isLoad ? "LDR" : "STR") << (is64 ? " X" : " W") << rt << ", ["
                << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", X" << rm;
@@ -1583,7 +1626,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &val, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, val);
+            } else {
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
         }
         outTrace = tr.str();
         state_.pc += 4;

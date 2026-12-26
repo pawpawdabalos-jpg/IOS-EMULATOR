@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r5 (coop-rr-v5 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r6 (coop-rr-v6 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v5 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=ON | objarena-fix=ON\n";
+    out += "EngineRev: coop-rr-v6 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1059,13 +1059,42 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int mainHeadLogged = 0;
     constexpr int kMaxInitTotalSteps = 60000000;
     constexpr int kMaxInitLoopIter = kMaxInitTotalSteps + 100000;
-    constexpr int kMaxStepsPerInit = 150000;
+    constexpr int kMaxStepsPerInit = 1500000;
     constexpr int kMaxStepsInit0 = 2000000; // Root pool bootstrapper (init[0]) initializes ~8,000+ slab entries
     constexpr int64_t kMaxInitElapsedMs = 4000LL;
     auto maxStepsForInit = [&](size_t idx) -> int {
         return (idx == 0u) ? kMaxStepsInit0 : kMaxStepsPerInit;
     };
-    constexpr size_t kMaxInitTrapLogs = 15u;
+    constexpr size_t kMaxInitTrapLogs = 30u;
+    constexpr size_t kMaxInitTimeoutLogs = 20u;
+    auto appendInitTrapDetails = [&](std::ostringstream& s) {
+        const auto& ist = gCpu.state();
+        s << " LR=0x" << std::hex << ist.x[30]
+          << " X0=0x" << ist.x[0]
+          << " X21=0x" << ist.x[21];
+        uint64_t fp = ist.x[29];
+        const uint8_t* memBase = gCpu.memoryBase();
+        const size_t memSize = gCpu.memorySize();
+        bool wroteBt = false;
+        for (int frame = 0; frame < 4 && memBase && fp >= 0x1000ULL && (fp & 0x7ULL) == 0ULL &&
+             fp <= memSize && memSize - fp >= 16u; ++frame) {
+            uint64_t nextFp = 0;
+            uint64_t retLr = 0;
+            std::memcpy(&nextFp, memBase + fp, 8);
+            std::memcpy(&retLr, memBase + fp + 8, 8);
+            if (retLr == 0ULL) break;
+            if (!wroteBt) {
+                s << " bt=";
+                wroteBt = true;
+            } else {
+                s << "<-";
+            }
+            s << "0x" << retLr;
+            if (nextFp <= fp) break;
+            fp = nextFp;
+        }
+        s << std::dec;
+    };
     uint64_t lastBzeroDst = 0;
     uint64_t lastBzeroLen = 0;
     uint64_t init0FinalPc = 0;
@@ -1631,7 +1660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 init0FinalPc = gCpu.state().pc;
                 init0FinalLr = gCpu.state().x[30];
             }
-            if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+            if (initTimeoutCount <= kMaxInitTimeoutLogs) {
                 std::ostringstream itl;
                 itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                     << mapRep.initFuncOffsets[initIdx] << std::dec
@@ -1860,7 +1889,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (stepErr.find("deref chained bind") != std::string::npos) {
                             if (inInitPhase) {
                                 initTrapCount++;
-                                if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                                if (initTrapCount <= kMaxInitTrapLogs) {
                                     std::string symInfo;
                                     if (!sym.name.empty()) {
                                         symInfo = " sym=" + sym.name +
@@ -1870,7 +1899,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     std::ostringstream itl;
                                     itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                                         << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
-                                        << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")\n";
+                                        << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")";
+                                    appendInitTrapDetails(itl);
+                                    itl << "\n";
                                     out += itl.str();
                                 }
                                 initIdx++;
@@ -3229,7 +3260,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     }
                     if (inInitPhase) {
                         initTrapCount++;
-                        if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                        if (initTrapCount <= kMaxInitTrapLogs) {
                             std::string symInfo;
                             if (ordinal < img.chainedImports.size() && !img.chainedImports[ordinal].name.empty()) {
                                 symInfo = " sym=" + img.chainedImports[ordinal].name;
@@ -3237,7 +3268,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             std::ostringstream itl;
                             itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                                 << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
-                                << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")\n";
+                                << gCpu.state().pc << std::dec << symInfo << " (" << stepErr << ")";
+                            appendInitTrapDetails(itl);
+                            itl << "\n";
                             out += itl.str();
                         }
                         initIdx++;
@@ -3305,11 +3338,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             if (inInitPhase) {
                 initTrapCount++;
-                if (initTrapCount + initTimeoutCount <= kMaxInitTrapLogs) {
+                if (initTrapCount <= kMaxInitTrapLogs) {
                     std::ostringstream itl;
                     itl << "  ! initFunc[" << initIdx << "] @ 0x" << std::hex
                         << mapRep.initFuncOffsets[initIdx] << " trapped at PC=0x"
-                        << gCpu.state().pc << std::dec << " (" << stepErr << ")\n";
+                        << gCpu.state().pc << std::dec << " (" << stepErr << ")";
+                    appendInitTrapDetails(itl);
+                    itl << "\n";
                     out += itl.str();
                 }
                 initIdx++;
@@ -3422,8 +3457,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " LR=0x" << gCpu.firstNullWriteLr()
             << " addr=0x" << gCpu.firstNullWriteAddr()
             << " val=0x" << gCpu.firstNullWriteVal()
+            << " X0=0x" << gCpu.firstNullWriteX0()
+            << " X19=0x" << gCpu.firstNullWriteX19()
+            << " X20=0x" << gCpu.firstNullWriteX20()
+            << " X21=0x" << gCpu.firstNullWriteX21()
             << " hdr0=0x" << hdr0
             << " hdr18=0x" << hdr18;
+        if (gCpu.firstNullWriteBtCount() > 0) {
+            const auto& nwBt = gCpu.firstNullWriteBt();
+            nws << " bt=";
+            for (size_t i = 0; i < gCpu.firstNullWriteBtCount(); ++i) {
+                if (i > 0) nws << "<-";
+                nws << "0x" << nwBt[i];
+            }
+        }
         const uint64_t nwPc = gCpu.firstNullWritePc();
         if (nwPc >= 0x18ULL && nwPc + 0x0CULL <= gCpu.memorySize()) {
             nws << " [pc-0x18:";
