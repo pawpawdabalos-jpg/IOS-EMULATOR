@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r8 (coop-rr-v8 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r9 (coop-rr-v9 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v8 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON | vcview-gl=ON\n";
+    out += "EngineRev: coop-rr-v9 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON | vcview-gl=ON | dl-pump=60 | init-nullw=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -882,7 +882,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int spawnedThreadCount = 0;
     constexpr int kMaxSpawnedThreads = 2;
     int displayLinkTickCount = 0;
-    constexpr int kMaxDisplayLinkTicks = 3;
+    constexpr int kMaxDisplayLinkTicks = 60;
     size_t nilMsgSendCount = 0;
     size_t stackGuardLogCount = 0;
     size_t bzeroCount = 0;
@@ -1013,12 +1013,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             if (displayLinkTickCount >= kMaxDisplayLinkTicks) {
                                 lifecycleStage = 6;
                             }
-                            std::ostringstream lc;
-                            lc << "=== CADisplayLink tick #" << displayLinkTickCount
-                               << " -> dispatching -[" << tgtCls << " " << dlSel
-                               << "] @ IMP=0x" << std::hex << tickImp << std::dec
-                               << " (fps=" << gRuntime.displayLinkPreferredFps() << ") ===\n";
-                            out += lc.str();
+                            if (displayLinkTickCount <= 5 || displayLinkTickCount == 10 ||
+                                displayLinkTickCount == 20 || displayLinkTickCount == 30 ||
+                                displayLinkTickCount == 45 || displayLinkTickCount == kMaxDisplayLinkTicks) {
+                                std::ostringstream lc;
+                                lc << "=== CADisplayLink tick #" << displayLinkTickCount
+                                   << " -> dispatching -[" << tgtCls << " " << dlSel
+                                   << "] @ IMP=0x" << std::hex << tickImp << std::dec
+                                   << " (fps=" << gRuntime.displayLinkPreferredFps() << ") ===\n";
+                                out += lc.str();
+                            }
                             gCpu.enterMethod(tickImp, dlTarget, gRuntime.displayLinkSelectorPtr(), gRuntime.displayLinkHandle(), 0);
                             return true;
                         } else {
@@ -1501,6 +1505,50 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         restoreMainCoopThread();
     };
 
+    int lastWorkerTryTick = 0;
+    int postTickTimedWakeCount = 0;
+    auto tryContinueMainOrWorkers = [&]() -> bool {
+        if (!enteredAppDelegate) return false;
+        // Interleave spawned workers cooperatively between CADisplayLink ticks.
+        if (displayLinkTickCount >= 1 && lastWorkerTryTick != displayLinkTickCount) {
+            lastWorkerTryTick = displayLinkTickCount;
+            wakeTimedCondWaiters();
+            if (workerStepsTotal < kWorkerTotalCap && trySwitchToNextWorker(0, true)) {
+                mainNonStepIter = 0;
+                return true;
+            }
+        }
+        if (tryAdvanceAppLifecycle()) {
+            mainNonStepIter = 0;
+            return true;
+        }
+        // Tick cap reached (lifecycleStage == 6): keep pumping remaining runnable workers.
+        if (workerStepsTotal < kWorkerTotalCap) {
+            if (trySwitchToNextWorker(0, true)) {
+                mainNonStepIter = 0;
+                return true;
+            }
+            if (postTickTimedWakeCount < 8) {
+                bool hasTimedWaiter = false;
+                for (const auto& w : coopWorkers) {
+                    if (w.state == 4 && w.waitCondAddr != 0 && w.waitIsTimed) {
+                        hasTimedWaiter = true;
+                        break;
+                    }
+                }
+                if (hasTimedWaiter) {
+                    postTickTimedWakeCount++;
+                    wakeTimedCondWaiters();
+                    if (trySwitchToNextWorker(0, true)) {
+                        mainNonStepIter = 0;
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    };
+
     auto logInit0Ok = [&]() {
         const uint64_t heapUsedMB = (nextHeapAddr > 0x20000000ULL)
             ? ((nextHeapAddr - 0x20000000ULL) / (1024ULL * 1024ULL)) : 0ULL;
@@ -1567,6 +1615,28 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             hleCtx.lastMainCondMutexAddr = 0;
             hleCtx.condSyncLog.clear();
             mainStartMs = initEndMs;
+            if (gCpu.nullWriteCount() > 0) {
+                std::ostringstream inw;
+                inw << "  -> InitPhase nullW guard: blocked=" << gCpu.nullWriteCount()
+                    << " firstPC=0x" << std::hex << gCpu.firstNullWritePc()
+                    << " LR=0x" << gCpu.firstNullWriteLr()
+                    << " addr=0x" << gCpu.firstNullWriteAddr()
+                    << " val=0x" << gCpu.firstNullWriteVal()
+                    << " X0=0x" << gCpu.firstNullWriteX0()
+                    << " X19=0x" << gCpu.firstNullWriteX19()
+                    << " X20=0x" << gCpu.firstNullWriteX20()
+                    << " X21=0x" << gCpu.firstNullWriteX21();
+                if (gCpu.firstNullWriteBtCount() > 0) {
+                    const auto& nwBt = gCpu.firstNullWriteBt();
+                    inw << " bt=";
+                    for (size_t i = 0; i < gCpu.firstNullWriteBtCount(); ++i) {
+                        if (i > 0) inw << "<-";
+                        inw << "0x" << nwBt[i];
+                    }
+                }
+                inw << std::dec << "\n";
+                out += inw.str();
+            }
             gCpu.loadEntry(mapRep.entryGuestOffset, arenaBytes - 0x1000);
             out += "--- Executing real A64 instructions at LC_MAIN ---\n";
             return;
@@ -1702,7 +1772,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         out += "  -> Stop reason: LIFECYCLE_LOOP_GUARD\n";
                         break;
                     }
-                    if (tryAdvanceAppLifecycle()) continue;
+                    if (tryContinueMainOrWorkers()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
@@ -1730,7 +1800,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     out += "  -> Stop reason: LIFECYCLE_LOOP_GUARD\n";
                     break;
                 }
-                if (tryAdvanceAppLifecycle()) continue;
+                if (tryContinueMainOrWorkers()) continue;
                 out += "  -> Method returned cleanly to sentinel LR=0.\n";
                 break;
             }
@@ -1848,7 +1918,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         finishActiveWorker(2, "returned");
                         continue;
                     }
-                    if (tryAdvanceAppLifecycle()) continue;
+                    if (tryContinueMainOrWorkers()) continue;
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
@@ -1873,7 +1943,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 finishActiveWorker(2, "returned");
                 continue;
             }
-            if (tryAdvanceAppLifecycle()) continue;
+            if (tryContinueMainOrWorkers()) continue;
             out += "  -> Method returned cleanly to sentinel LR=0.\n";
             break;
         }
@@ -3462,8 +3532,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     }
     if (hleCtx.mtlNextDrawableNilCount > 0 || hleCtx.mtlCommitCount > 0 ||
         hleCtx.mtlPresentCount > 0 || hleCtx.mtlHandlerCount > 0 ||
-        nsAutoPoolAllocCount > 0 || objcRetainLogCount > 0 || objcReleaseLogCount > 0) {
-        out += "  -> HLE Metal/ARC totals: nextDrawableNil=" + std::to_string(hleCtx.mtlNextDrawableNilCount) +
+        nsAutoPoolAllocCount > 0 || objcRetainLogCount > 0 || objcReleaseLogCount > 0 ||
+        displayLinkTickCount > 0) {
+        out += "  -> HLE Metal/ARC totals: dlTicks=" + std::to_string(displayLinkTickCount) +
+               " nextDrawableNil=" + std::to_string(hleCtx.mtlNextDrawableNilCount) +
                " mtlCommit=" + std::to_string(hleCtx.mtlCommitCount) +
                " mtlPresent=" + std::to_string(hleCtx.mtlPresentCount) +
                " mtlHandlers=" + std::to_string(hleCtx.mtlHandlerCount) +
@@ -3534,10 +3606,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x2ec94d0", 0x2ec94d0ULL, 12u);
-        dumpWindow("0x184a30", 0x184a30ULL, 12u);
-        dumpWindow("0x339b640", 0x339b640ULL, 16u);
-        dumpWindow("0x339b6c0", 0x339b6c0ULL, 12u);
+        dumpWindow("0x6a368", 0x6a368ULL, 16u);
+        dumpWindow("0x1849e0", 0x1849e0ULL, 16u);
+        dumpWindow("0x15576fc", 0x15576fcULL, 16u);
+        dumpWindow("0x3371640", 0x3371640ULL, 12u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;
