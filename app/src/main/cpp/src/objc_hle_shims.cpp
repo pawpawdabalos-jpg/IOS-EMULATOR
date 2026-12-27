@@ -5013,6 +5013,7 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "MTLTexture" || clsName == "MTLTextureDescriptor" ||
         clsName == "MTLRenderPassDescriptor" || clsName == "MTLRenderPipelineDescriptor" ||
+        clsName == "MTLRenderPassColorAttachmentDescriptorArray" ||
         clsName == "MTLRenderPassColorAttachmentDescriptor" ||
         clsName == "MTLRenderPassDepthAttachmentDescriptor" ||
         clsName == "MTLRenderPassStencilAttachmentDescriptor" ||
@@ -8033,9 +8034,32 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "newTextureWithDescriptor:") {
+            const uint64_t desc = st.x[2];
             const uint64_t t = ctx.runtime.createObjectInstance("MTLTexture", 0);
             ctx.runtime.setObjProp(t, "device", rx);
-            logHle(ctx, "HLE [MTLDevice newTextureWithDescriptor:] -> MTLTexture (metadata handle)");
+            uint64_t w = 0, h = 0, d = 1, fmt = 0, ttype = 0, mips = 1, sc = 1;
+            if (desc != 0) {
+                ctx.runtime.getObjProp(desc, "width", w);
+                ctx.runtime.getObjProp(desc, "height", h);
+                ctx.runtime.getObjProp(desc, "depth", d);
+                ctx.runtime.getObjProp(desc, "pixelFormat", fmt);
+                ctx.runtime.getObjProp(desc, "textureType", ttype);
+                ctx.runtime.getObjProp(desc, "mipmapLevelCount", mips);
+                ctx.runtime.getObjProp(desc, "sampleCount", sc);
+                ctx.runtime.setObjProp(t, "width", w);
+                ctx.runtime.setObjProp(t, "height", h);
+                ctx.runtime.setObjProp(t, "depth", d);
+                ctx.runtime.setObjProp(t, "pixelFormat", fmt);
+                ctx.runtime.setObjProp(t, "textureType", ttype);
+                ctx.runtime.setObjProp(t, "mipmapLevelCount", mips);
+                ctx.runtime.setObjProp(t, "sampleCount", sc);
+            }
+            if (ctx.mtlCommitCount < 8u) {
+                logHle(ctx, "HLE [MTLDevice newTextureWithDescriptor: " +
+                       std::to_string(w) + "x" + std::to_string(h) +
+                       " fmt=" + std::to_string(fmt) + " mips=" + std::to_string(mips) +
+                       "] -> MTLTexture (metadata handle)");
+            }
             ctx.cpu.resumeFromShim(t);
             return true;
         }
@@ -8185,6 +8209,57 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "label") { ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("")); return true; }
         if (selStr == "newTextureWithDescriptor:offset:bytesPerRow:") {
             ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("MTLTexture", 0)); return true;
+        }
+    }
+
+    if (instCls == "MTLRenderPassColorAttachmentDescriptorArray") {
+        if (selStr == "objectAtIndexedSubscript:" || selStr == "objectAtIndex:") {
+            const std::string key = "c" + std::to_string(st.x[2] & 15ULL);
+            uint64_t att = 0;
+            if (!ctx.runtime.getObjProp(rx, key, att) || att == 0) {
+                att = ctx.runtime.createObjectInstance("MTLRenderPassColorAttachmentDescriptor", 0);
+                ctx.runtime.setObjProp(rx, key, att);
+            }
+            ctx.cpu.resumeFromShim(att);
+            return true;
+        }
+        if (selStr == "setObject:atIndexedSubscript:") {
+            const std::string key = "c" + std::to_string(st.x[3] & 15ULL);
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLRenderPassDescriptor") {
+        if (selStr == "colorAttachments") {
+            uint64_t arr = 0;
+            if (!ctx.runtime.getObjProp(rx, "colorAttachments", arr) || arr == 0) {
+                arr = ctx.runtime.createObjectInstance("MTLRenderPassColorAttachmentDescriptorArray", 0);
+                ctx.runtime.setObjProp(rx, "colorAttachments", arr);
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "depthAttachment") {
+            uint64_t d = 0;
+            if (!ctx.runtime.getObjProp(rx, "depthAttachment", d) || d == 0) {
+                d = ctx.runtime.createObjectInstance("MTLRenderPassDepthAttachmentDescriptor", 0);
+                ctx.runtime.setObjProp(rx, "depthAttachment", d);
+            }
+            ctx.cpu.resumeFromShim(d);
+            return true;
+        }
+        if (selStr == "stencilAttachment") {
+            uint64_t s = 0;
+            if (!ctx.runtime.getObjProp(rx, "stencilAttachment", s) || s == 0) {
+                s = ctx.runtime.createObjectInstance("MTLRenderPassStencilAttachmentDescriptor", 0);
+                ctx.runtime.setObjProp(rx, "stencilAttachment", s);
+            }
+            ctx.cpu.resumeFromShim(s);
+            return true;
         }
     }
 

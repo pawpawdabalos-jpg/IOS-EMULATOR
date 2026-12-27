@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r12 (coop-rr-v12 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r13 (coop-rr-v13 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v12 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON\n";
+    out += "EngineRev: coop-rr-v13 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1384,15 +1384,30 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             return true;
         };
         if (preferTid != 0 && preferTid != hleCtx.currentMachThreadId) {
-            for (size_t idx = 0; idx < n; ++idx) {
-                if (coopWorkers[idx].machTid == preferTid) {
-                    if (coopWorkers[idx].state == 4 && coopWorkers[idx].waitCondAddr == 0) {
-                        coopWorkers[idx].state = 0;
-                        coopWorkers[idx].waitMutexAddr = 0;
+            uint64_t walkTid = preferTid;
+            for (int hop = 0; hop < 8 && walkTid != 0 && walkTid != hleCtx.currentMachThreadId; ++hop) {
+                bool found = false;
+                for (size_t idx = 0; idx < n; ++idx) {
+                    auto& pw = coopWorkers[idx];
+                    if (pw.machTid != walkTid) continue;
+                    found = true;
+                    if (pw.state == 4 && pw.waitCondAddr == 0 && pw.waitMutexAddr != 0) {
+                        auto mit = hleCtx.coopMutexes.find(pw.waitMutexAddr);
+                        const uint64_t wOwner = (mit != hleCtx.coopMutexes.end()) ? mit->second.ownerTid : 0;
+                        if (wOwner == 0) {
+                            pw.state = 0;
+                            pw.waitMutexAddr = 0;
+                        } else {
+                            // Follow lock chain instead of ping-ponging into a blocked worker.
+                            walkTid = wOwner;
+                            break;
+                        }
                     }
                     if (tryPickIdx(idx)) return true;
+                    walkTid = 0;
                     break;
                 }
+                if (!found) break;
             }
         }
         if (!allowWrapToStart && workersRunSinceMain >= n) {
@@ -2316,9 +2331,41 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 if (activeCoopIdx >= 0 && hleCtx.coopYieldRequested) {
                                     hleCtx.coopYieldRequested = false;
                                     uint64_t preferTid = 0;
-                                    if (hleCtx.coopWaitMutexAddr != 0) {
-                                        auto it = hleCtx.coopMutexes.find(hleCtx.coopWaitMutexAddr);
+                                    const uint64_t mtx = hleCtx.coopWaitMutexAddr;
+                                    if (mtx != 0) {
+                                        auto it = hleCtx.coopMutexes.find(mtx);
                                         if (it != hleCtx.coopMutexes.end()) preferTid = it->second.ownerTid;
+                                        bool abba = false;
+                                        uint64_t walkTid = preferTid;
+                                        for (int hop = 0; hop < 8 && walkTid != 0; ++hop) {
+                                            if (walkTid == hleCtx.currentMachThreadId) { abba = true; break; }
+                                            uint64_t nextTid = 0;
+                                            for (const auto& pw : coopWorkers) {
+                                                if (pw.machTid == walkTid && pw.state == 4 && pw.waitCondAddr == 0 && pw.waitMutexAddr != 0) {
+                                                    auto wit = hleCtx.coopMutexes.find(pw.waitMutexAddr);
+                                                    if (wit != hleCtx.coopMutexes.end()) nextTid = wit->second.ownerTid;
+                                                    break;
+                                                }
+                                            }
+                                            walkTid = nextTid;
+                                        }
+                                        if (abba) {
+                                            hleCtx.coopWaitMutexAddr = 0;
+                                            if (it != hleCtx.coopMutexes.end()) {
+                                                it->second.ownerTid = 0;
+                                                it->second.depth = 0;
+                                            }
+                                            if (mtxContendLogCount < 6u) {
+                                                mtxContendLogCount++;
+                                                std::ostringstream mc;
+                                                mc << "  -> HLE mtx AB-BA break (worker): mtx=0x" << std::hex << mtx
+                                                   << " owner=0x" << preferTid
+                                                   << " self=0x" << hleCtx.currentMachThreadId
+                                                   << std::dec << "\n";
+                                                out += mc.str();
+                                            }
+                                            continue;
+                                        }
                                     }
                                     saveCurrentCoopThread();
                                     if (!trySwitchToNextWorker(preferTid, false)) {
@@ -2336,7 +2383,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         if (it != hleCtx.coopMutexes.end()) ownerTid = it->second.ownerTid;
                                         const uint64_t mainPc = gCpu.state().pc;
                                         const uint64_t mainLr = gCpu.state().x[30];
-                                        const bool switched = trySwitchToNextWorker(ownerTid);
+                                        bool abba = false;
+                                        uint64_t walkTid = ownerTid;
+                                        for (int hop = 0; hop < 8 && walkTid != 0; ++hop) {
+                                            if (walkTid == hleCtx.currentMachThreadId) { abba = true; break; }
+                                            uint64_t nextTid = 0;
+                                            for (const auto& pw : coopWorkers) {
+                                                if (pw.machTid == walkTid && pw.state == 4 && pw.waitCondAddr == 0 && pw.waitMutexAddr != 0) {
+                                                    auto wit = hleCtx.coopMutexes.find(pw.waitMutexAddr);
+                                                    if (wit != hleCtx.coopMutexes.end()) nextTid = wit->second.ownerTid;
+                                                    break;
+                                                }
+                                            }
+                                            walkTid = nextTid;
+                                        }
+                                        const bool switched = abba ? false : trySwitchToNextWorker(ownerTid);
                                         if (mtxContendLogCount < 6u) {
                                             mtxContendLogCount++;
                                             std::ostringstream mc;
@@ -2344,12 +2405,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                << " owner=0x" << ownerTid
                                                << " pc=0x" << mainPc
                                                << " lr=0x" << mainLr << std::dec
-                                               << " action=" << (switched ? "switch" : "break")
+                                               << " action=" << (abba ? "abba-break" : (switched ? "switch" : "break"))
                                                << (vcmainLoopActive ? " [vcmainLoop]" : "") << "\n";
                                             out += mc.str();
                                         }
                                         if (!switched) {
-                                            // Owner is unavailable; break deadlock cleanly so main advances.
+                                            // AB-BA cycle or owner unavailable; break deadlock cleanly so main advances.
                                             if (it != hleCtx.coopMutexes.end()) {
                                                 it->second.ownerTid = 0;
                                                 it->second.depth = 0;
@@ -3666,10 +3727,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x420c8", 0x420c8ULL, 16u);
-        dumpWindow("0x24da34", 0x24da34ULL, 12u);
-        dumpWindow("0x184a50", 0x184a50ULL, 12u);
-        dumpWindow("0x1557790", 0x1557790ULL, 12u);
+        dumpWindow("0x2ec8bb4", 0x2ec8bb4ULL, 16u);
+        dumpWindow("0x42108", 0x42108ULL, 12u);
+        dumpWindow("0x24d294", 0x24d294ULL, 12u);
+        dumpWindow("0x184a80", 0x184a80ULL, 12u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;
