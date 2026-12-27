@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r7 (coop-rr-v7 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r8 (coop-rr-v8 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v7 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON\n";
+    out += "EngineRev: coop-rr-v8 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON | vcview-gl=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -3534,10 +3534,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x184a60", 0x184a60ULL, 12u);
-        dumpWindow("0x1850e0", 0x1850e0ULL, 12u);
-        dumpWindow("0x70bc8", 0x70bc8ULL, 12u);
-        dumpWindow("0x8d9c54", 0x8d9c54ULL, 12u);
+        dumpWindow("0x2ec94d0", 0x2ec94d0ULL, 12u);
+        dumpWindow("0x184a30", 0x184a30ULL, 12u);
+        dumpWindow("0x339b640", 0x339b640ULL, 16u);
+        dumpWindow("0x339b6c0", 0x339b6c0ULL, 12u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;

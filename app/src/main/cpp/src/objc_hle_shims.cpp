@@ -8547,9 +8547,24 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "view") {
             uint64_t v = 0;
             if (!ctx.runtime.getObjProp(rx, "view", v) || v == 0) {
-                v = ctx.runtime.createObjectInstance("UIView", 0);
-                ctx.runtime.setWindowFrame(v, 0.0, 0.0, ctx.runtime.displayWidthPt(), ctx.runtime.displayHeightPt());
-                ctx.runtime.setObjProp(rx, "view", v);
+                if (inGuestRange(rx + 8ULL, 8ULL, ctx.cpu.memorySize())) {
+                    uint64_t cand = 0;
+                    std::memcpy(&cand, ctx.cpu.memoryBase() + rx + 8ULL, 8);
+                    std::string candCls;
+                    uint64_t candPtr = 0;
+                    if (cand != 0 && ctx.runtime.lookupObjectInstance(cand, candCls, candPtr) &&
+                        (candCls.find("GlView") != std::string::npos ||
+                         candCls.find("MTKView") != std::string::npos ||
+                         candCls.find("MetalView") != std::string::npos)) {
+                        v = cand;
+                        ctx.runtime.setObjProp(rx, "view", v);
+                    }
+                }
+                if (v == 0) {
+                    v = ctx.runtime.createObjectInstance("UIView", 0);
+                    ctx.runtime.setWindowFrame(v, 0.0, 0.0, ctx.runtime.displayWidthPt(), ctx.runtime.displayHeightPt());
+                    ctx.runtime.setObjProp(rx, "view", v);
+                }
             }
             ctx.cpu.resumeFromShim(v);
             return true;
