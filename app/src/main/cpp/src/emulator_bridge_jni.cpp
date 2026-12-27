@@ -3,6 +3,8 @@
 #include <android/log.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -17,6 +19,10 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+
+#ifdef LOKO2K_HAS_ZLIB
+#include <zlib.h>
+#endif
 
 #define LOG_TAG "LOKO2K_Native"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -472,7 +478,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r14 (coop-rr-v14 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r15 (coop-rr-v15 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +666,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v14 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON\n";
+    out += "EngineRev: coop-rr-v15 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-toc=ON | zlib-peek=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -908,6 +914,280 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     bl << " (1st=" << firstContainerTag << "@0x" << std::hex << firstContainerOff << std::dec << ")";
                                 }
                                 bl << "\n";
+                                // Fast PK\x03\x04 Local File Header walker for 2K 0A archive (to locate real Metal shaders)
+                                if (firstContainerOff > 0 && std::strcmp(firstContainerTag, "PK") == 0) {
+                                    FILE* zfp = std::fopen(e.path.c_str(), "rb");
+                                    if (zfp) {
+                                        const auto walkStart = std::chrono::steady_clock::now();
+                                        uint64_t pos = firstContainerOff;
+                                        uint64_t entriesOk = 0;
+                                        uint64_t syncHops = 0;
+                                        uint64_t storeCount = 0;
+                                        uint64_t deflateCount = 0;
+                                        uint64_t otherMethodCount = 0;
+                                        uint64_t totalCompBytes = 0;
+                                        uint64_t totalUncompBytes = 0;
+                                        uint64_t mtlbDecompHits = 0;
+                                        uint64_t bcDecompHits = 0;
+                                        uint64_t metalSrcHits = 0;
+                                        bool hitTimeCap = false;
+                                        std::unordered_map<std::string, uint64_t> extCounts;
+                                        std::vector<std::string> firstSamples;
+                                        struct ShaderHit {
+                                            std::string name;
+                                            uint64_t dataOff;
+                                            uint16_t method;
+                                            uint32_t compSz;
+                                            uint32_t uncompSz;
+                                        };
+                                        std::vector<ShaderHit> shaderHits;
+
+                                        auto toLowerStr = [](std::string s) {
+                                            for (char& ch : s) {
+                                                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                                            }
+                                            return s;
+                                        };
+                                        auto readU16 = [](const uint8_t* p) -> uint16_t {
+                                            return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+                                        };
+                                        auto readU32 = [](const uint8_t* p) -> uint32_t {
+                                            return static_cast<uint32_t>(p[0]) |
+                                                   (static_cast<uint32_t>(p[1]) << 8) |
+                                                   (static_cast<uint32_t>(p[2]) << 16) |
+                                                   (static_cast<uint32_t>(p[3]) << 24);
+                                        };
+                                        auto isPrintableName = [](const std::string& nm) -> bool {
+                                            if (nm.empty() || nm.size() > 260u) return false;
+                                            for (unsigned char c : nm) {
+                                                if (c < 32u || c > 126u) return false;
+                                            }
+                                            return true;
+                                        };
+                                        auto isShaderLike = [](const std::string& low) -> bool {
+                                            static const char* kTokens[] = {
+                                                "metallib", ".metal", "shader", "mtlb", "spirv", ".spv",
+                                                ".air", ".fx", ".shd", ".glsl", "pipeline", "program",
+                                                "vertex", "fragment", "compute", ".vs", ".ps", ".fs", ".cs"
+                                            };
+                                            for (const char* tok : kTokens) {
+                                                if (low.find(tok) != std::string::npos) return true;
+                                            }
+                                            return false;
+                                        };
+                                        auto peekEntryHead = [&](const ShaderHit& sh, std::string& outTag) -> bool {
+                                            outTag.clear();
+                                            if (sh.dataOff >= e.size || sh.compSz == 0) return false;
+                                            if (::fseeko(zfp, static_cast<off_t>(sh.dataOff), SEEK_SET) != 0) return false;
+                                            uint8_t outBuf[64]{};
+                                            size_t gotOut = 0;
+                                            if (sh.method == 0u) {
+                                                const size_t want = static_cast<size_t>(std::min<uint32_t>(sh.compSz, sizeof(outBuf)));
+                                                gotOut = std::fread(outBuf, 1, want, zfp);
+                                            } else if (sh.method == 8u) {
+#ifdef LOKO2K_HAS_ZLIB
+                                                const size_t inWant = static_cast<size_t>(std::min<uint32_t>(sh.compSz, 4096u));
+                                                std::vector<uint8_t> inBuf(inWant);
+                                                const size_t inGot = std::fread(inBuf.data(), 1, inWant, zfp);
+                                                if (inGot > 0) {
+                                                    z_stream zs{};
+                                                    if (inflateInit2(&zs, -MAX_WBITS) == Z_OK) {
+                                                        zs.next_in = inBuf.data();
+                                                        zs.avail_in = static_cast<uInt>(inGot);
+                                                        zs.next_out = outBuf;
+                                                        zs.avail_out = static_cast<uInt>(sizeof(outBuf));
+                                                        const int ir = inflate(&zs, Z_SYNC_FLUSH);
+                                                        if (ir == Z_OK || ir == Z_STREAM_END || zs.total_out > 0) {
+                                                            gotOut = static_cast<size_t>(zs.total_out);
+                                                        }
+                                                        inflateEnd(&zs);
+                                                    }
+                                                }
+#else
+                                                return false;
+#endif
+                                            } else {
+                                                return false;
+                                            }
+                                            if (gotOut == 0) return false;
+                                            if (gotOut >= 4 && std::memcmp(outBuf, "MTLB", 4) == 0) {
+                                                mtlbDecompHits++;
+                                                outTag = "MTLB!";
+                                            } else if (gotOut >= 4 &&
+                                                       ((outBuf[0] == 0xDE && outBuf[1] == 0xC0 && outBuf[2] == 0x17 && outBuf[3] == 0x0B) ||
+                                                        (outBuf[0] == 'B' && outBuf[1] == 'C' && outBuf[2] == 0xC0 && outBuf[3] == 0xDE))) {
+                                                bcDecompHits++;
+                                                outTag = "AIR_BC!";
+                                            } else if (gotOut >= 8 && std::memcmp(outBuf, "#include", 8) == 0) {
+                                                metalSrcHits++;
+                                                outTag = "SRC!";
+                                            }
+                                            std::ostringstream hs;
+                                            hs << outTag;
+                                            if (!outTag.empty()) hs << " ";
+                                            const size_t hShow = std::min<size_t>(12u, gotOut);
+                                            for (size_t hi = 0; hi < hShow; ++hi) {
+                                                if (hi > 0) hs << " ";
+                                                hs << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(outBuf[hi]);
+                                            }
+                                            hs << std::setfill(' ') << std::dec << " \"";
+                                            for (size_t hi = 0; hi < std::min<size_t>(16u, gotOut); ++hi) {
+                                                const uint8_t c = outBuf[hi];
+                                                hs << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+                                            }
+                                            hs << "\"";
+                                            outTag = hs.str();
+                                            return true;
+                                        };
+
+                                        // Check up to 100k entries, stopping cleanly at 900ms
+                                        std::vector<uint8_t> syncBuf(256u * 1024u);
+                                        uint8_t lfh[30]{};
+                                        while (pos + 30ULL <= e.size && entriesOk < 100000ULL) {
+                                            if ((entriesOk & 255ULL) == 0ULL) {
+                                                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now() - walkStart).count();
+                                                if (elapsedMs >= 900) {
+                                                    hitTimeCap = true;
+                                                    break;
+                                                }
+                                            }
+                                            if (::fseeko(zfp, static_cast<off_t>(pos), SEEK_SET) != 0) break;
+                                            if (std::fread(lfh, 1, sizeof(lfh), zfp) != sizeof(lfh)) break;
+                                            const bool isPk = (lfh[0] == 'P' && lfh[1] == 'K' && lfh[2] == 0x03 && lfh[3] == 0x04);
+                                            bool validEntry = false;
+                                            uint16_t method = 0;
+                                            uint32_t compSz = 0;
+                                            uint32_t uncompSz = 0;
+                                            uint16_t nameLen = 0;
+                                            uint16_t extraLen = 0;
+                                            std::string name;
+                                            if (isPk) {
+                                                method = readU16(lfh + 8);
+                                                compSz = readU32(lfh + 18);
+                                                uncompSz = readU32(lfh + 22);
+                                                nameLen = readU16(lfh + 26);
+                                                extraLen = readU16(lfh + 28);
+                                                if (method <= 99u && nameLen >= 1u && nameLen <= 260u &&
+                                                    static_cast<uint64_t>(compSz) <= e.size &&
+                                                    pos + 30ULL + nameLen + extraLen <= e.size) {
+                                                    name.resize(nameLen);
+                                                    if (std::fread(&name[0], 1, nameLen, zfp) == nameLen && isPrintableName(name)) {
+                                                        validEntry = true;
+                                                    }
+                                                }
+                                            }
+                                            if (!validEntry) {
+                                                // Resync forward up to 8MB for next PK\x03\x04
+                                                uint64_t scanPos = pos + 1ULL;
+                                                const uint64_t scanEnd = std::min<uint64_t>(e.size, pos + 8ULL * 1024ULL * 1024ULL);
+                                                bool found = false;
+                                                while (scanPos + 4ULL <= scanEnd) {
+                                                    if (::fseeko(zfp, static_cast<off_t>(scanPos), SEEK_SET) != 0) break;
+                                                    const size_t want = static_cast<size_t>(std::min<uint64_t>(syncBuf.size(), scanEnd - scanPos));
+                                                    const size_t got = std::fread(syncBuf.data(), 1, want, zfp);
+                                                    if (got < 4) break;
+                                                    for (size_t sp = 0; sp + 4u <= got; ++sp) {
+                                                        if (syncBuf[sp] == 'P' && syncBuf[sp + 1] == 'K' &&
+                                                            syncBuf[sp + 2] == 0x03 && syncBuf[sp + 3] == 0x04) {
+                                                            pos = scanPos + sp;
+                                                            found = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                    if (found) break;
+                                                    scanPos += static_cast<uint64_t>(got - 3u);
+                                                }
+                                                if (!found) break;
+                                                syncHops++;
+                                                continue;
+                                            }
+
+                                            const uint64_t dataOff = pos + 30ULL + nameLen + extraLen;
+                                            entriesOk++;
+                                            if (method == 0u) storeCount++;
+                                            else if (method == 8u) deflateCount++;
+                                            else otherMethodCount++;
+                                            totalCompBytes += compSz;
+                                            totalUncompBytes += uncompSz;
+
+                                            const std::string low = toLowerStr(name);
+                                            const size_t dotPos = low.find_last_of('.');
+                                            const size_t slashPos = low.find_last_of('/');
+                                            const bool hasExt = (dotPos != std::string::npos &&
+                                                                 (slashPos == std::string::npos || dotPos > slashPos) &&
+                                                                 dotPos + 1 < low.size() && low.size() - dotPos <= 12u);
+                                            const std::string ext = hasExt ? low.substr(dotPos) : "(none)";
+                                            extCounts[ext]++;
+
+                                            if (firstSamples.size() < 8u) {
+                                                std::ostringstream ss;
+                                                ss << name << "(m=" << method << ",c=" << compSz << ",u=" << uncompSz << ")";
+                                                firstSamples.push_back(ss.str());
+                                            }
+                                            if (shaderHits.size() < 24u && isShaderLike(low)) {
+                                                shaderHits.push_back({name, dataOff, method, compSz, uncompSz});
+                                            }
+                                            // Advance past payload (when compSz==0, step past header and let resync find next)
+                                            pos = dataOff + (compSz > 0 ? static_cast<uint64_t>(compSz) : 1ULL);
+                                        }
+
+                                        // Peek decompressed payload heads for top shader hits (or first sample if none matched)
+                                        std::vector<std::string> peeks;
+                                        for (size_t si = 0; si < shaderHits.size() && peeks.size() < 6u; ++si) {
+                                            std::string tag;
+                                            if (peekEntryHead(shaderHits[si], tag)) {
+                                                peeks.push_back(shaderHits[si].name + ": " + tag);
+                                            }
+                                        }
+                                        std::fclose(zfp);
+
+                                        std::vector<std::pair<std::string, uint64_t>> extVec(extCounts.begin(), extCounts.end());
+                                        std::sort(extVec.begin(), extVec.end(), [](const auto& a, const auto& b) {
+                                            return a.second > b.second;
+                                        });
+                                        const auto walkMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - walkStart).count();
+                                        bl << "  0A ZIP TOC: entries=" << entriesOk
+                                           << " (store=" << storeCount << ", deflate=" << deflateCount
+                                           << ", other=" << otherMethodCount << ", hops=" << syncHops
+                                           << ", " << walkMs << "ms" << (hitTimeCap ? ", TIME_CAP" : "")
+                                           << ", endOff=0x" << std::hex << pos << std::dec << "/"
+                                           << (e.size / (1024ULL * 1024ULL)) << "MB"
+                                           << ", comp=" << (totalCompBytes / (1024ULL * 1024ULL)) << "MB"
+                                           << ", uncomp=" << (totalUncompBytes / (1024ULL * 1024ULL)) << "MB)\n";
+                                        bl << "  0A ZIP exts:";
+                                        for (size_t ei = 0; ei < extVec.size() && ei < 12u; ++ei) {
+                                            bl << " " << extVec[ei].first << "=" << extVec[ei].second;
+                                        }
+                                        bl << "\n";
+                                        if (!firstSamples.empty()) {
+                                            bl << "  0A ZIP first8: ";
+                                            for (size_t fi = 0; fi < firstSamples.size(); ++fi) {
+                                                if (fi > 0) bl << ", ";
+                                                bl << firstSamples[fi];
+                                            }
+                                            bl << "\n";
+                                        }
+                                        bl << "  0A ZIP shaderMatches=" << shaderHits.size()
+                                           << " (MTLB=" << mtlbDecompHits << " AIR_BC=" << bcDecompHits
+                                           << " SRC=" << metalSrcHits
+#ifdef LOKO2K_HAS_ZLIB
+                                           << " zlib=ON"
+#else
+                                           << " zlib=OFF"
+#endif
+                                           << ")\n";
+                                        for (size_t pi = 0; pi < shaderHits.size() && pi < 12u; ++pi) {
+                                            const auto& sh = shaderHits[pi];
+                                            bl << "    * " << sh.name << " @0x" << std::hex << sh.dataOff << std::dec
+                                               << " m=" << sh.method << " c=" << sh.compSz << " u=" << sh.uncompSz << "\n";
+                                        }
+                                        for (const auto& pk : peeks) {
+                                            bl << "    > " << pk << "\n";
+                                        }
+                                    }
+                                }
                             }
                             break;
                         }

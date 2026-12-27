@@ -36,6 +36,7 @@ find_library(LOG_LIB log REQUIRED)
 find_library(ANDROID_LIB android REQUIRED)
 find_library(VULKAN_LIB vulkan)
 find_library(AAUDIO_LIB aaudio)
+find_library(ZLIB_LIB z)
 
 target_link_libraries(loko2k_engine PRIVATE
     ${LOG_LIB}
@@ -50,4 +51,9 @@ endif()
 if(AAUDIO_LIB)
     target_compile_definitions(loko2k_engine PRIVATE LOKO2K_HAS_AAUDIO=1)
     target_link_libraries(loko2k_engine PRIVATE ${AAUDIO_LIB})
+endif()
+
+if(ZLIB_LIB)
+    target_compile_definitions(loko2k_engine PRIVATE LOKO2K_HAS_ZLIB=1)
+    target_link_libraries(loko2k_engine PRIVATE ${ZLIB_LIB})
 endif()
