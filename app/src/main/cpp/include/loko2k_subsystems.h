@@ -414,15 +414,32 @@ std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bun
 std::vector<uint32_t> buildSpirvPassThroughVertexModule();
 std::vector<uint32_t> buildSpirvSolidColorFragmentModule();
 
+struct VulkanSwapchainState {
+    bool hasSurface = false;
+    bool hasSwapchain = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t vkFormat = 0;
+    uint32_t imageCount = 0;
+    uint64_t presentCount = 0;
+    std::string status = "No ANativeWindow surface attached yet";
+};
+
 class MetalVulkanBackend {
 public:
     static VulkanDeviceInfo probeDeviceInfo();
     std::string probeVulkan();
     EngineStatus initialize(const std::string& resolutionScale, std::string& outReport);
+    bool attachNativeWindow(void* nativeWindow, std::string& outReport);
+    void detachNativeWindow();
+    bool presentClearFrame(float r, float g, float b, float a, std::string& outError);
+    VulkanSwapchainState swapchainState() const;
     void shutdown();
 
 private:
     bool initialized_ = false;
+    VulkanSwapchainState swapState_{};
+    void* vkState_ = nullptr;
 };
 
 // E. AAudio Game Audio Engine

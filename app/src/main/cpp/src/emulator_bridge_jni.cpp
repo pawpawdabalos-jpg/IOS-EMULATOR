@@ -1,6 +1,7 @@
 #include "loko2k_subsystems.h"
 #include <jni.h>
 #include <android/log.h>
+#include <android/native_window_jni.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -478,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r15 (coop-rr-v15 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r16 (coop-rr-v16 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -666,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v15 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-toc=ON | zlib-peek=ON\n";
+    out += "EngineRev: coop-rr-v16 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -759,17 +760,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 });
                 if (!entries.empty()) {
                     std::ostringstream bl;
-                    bl << "Bundle Top Entries (" << entries.size() << "): ";
-                    const size_t showE = std::min<size_t>(10u, entries.size());
-                    for (size_t i = 0; i < showE; ++i) {
+                    bl << "Bundle All Entries (" << entries.size() << "): ";
+                    for (size_t i = 0; i < entries.size(); ++i) {
                         if (i > 0) bl << ", ";
                         bl << entries[i].name;
                         if (entries[i].isDir) {
                             bl << "/";
                         } else if (entries[i].size >= 1024ULL * 1024ULL) {
                             bl << "(" << (entries[i].size / (1024ULL * 1024ULL)) << "MB)";
-                        } else {
+                        } else if (entries[i].size >= 1024ULL) {
                             bl << "(" << (entries[i].size / 1024ULL) << "KB)";
+                        } else {
+                            bl << "(" << entries[i].size << "B)";
                         }
                     }
                     bl << "\n";
@@ -919,12 +921,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     FILE* zfp = std::fopen(e.path.c_str(), "rb");
                                     if (zfp) {
                                         const auto walkStart = std::chrono::steady_clock::now();
-                                        uint64_t pos = firstContainerOff;
                                         uint64_t entriesOk = 0;
-                                        uint64_t syncHops = 0;
-                                        uint64_t storeCount = 0;
-                                        uint64_t deflateCount = 0;
-                                        uint64_t otherMethodCount = 0;
                                         uint64_t totalCompBytes = 0;
                                         uint64_t totalUncompBytes = 0;
                                         uint64_t mtlbDecompHits = 0;
@@ -932,7 +929,6 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         uint64_t metalSrcHits = 0;
                                         bool hitTimeCap = false;
                                         std::unordered_map<std::string, uint64_t> extCounts;
-                                        std::vector<std::string> firstSamples;
                                         struct ShaderHit {
                                             std::string name;
                                             uint64_t dataOff;
@@ -1040,99 +1036,117 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             return true;
                                         };
 
-                                        // Check up to 100k entries, stopping cleanly at 900ms
-                                        std::vector<uint8_t> syncBuf(256u * 1024u);
-                                        uint8_t lfh[30]{};
-                                        while (pos + 30ULL <= e.size && entriesOk < 100000ULL) {
-                                            if ((entriesOk & 255ULL) == 0ULL) {
+                                        // Multi-region scan across full 1590MB 0A (prefix + 20 mid windows + tail)
+                                        std::unordered_map<uint16_t, uint64_t> methodCounts;
+                                        std::vector<uint8_t> winBuf(4u * 1024u * 1024u);
+                                        std::string firstM32Peek;
+                                        std::string firstGapPeek;
+                                        uint64_t totalWinBytes = 0;
+                                        auto readHexPreview = [&](uint64_t off, size_t nBytes) -> std::string {
+                                            if (off >= e.size || nBytes == 0) return "";
+                                            const size_t want = static_cast<size_t>(std::min<uint64_t>(nBytes, e.size - off));
+                                            std::vector<uint8_t> tmp(want);
+                                            if (::fseeko(zfp, static_cast<off_t>(off), SEEK_SET) != 0) return "";
+                                            const size_t got = std::fread(tmp.data(), 1, want, zfp);
+                                            if (got == 0) return "";
+                                            std::ostringstream hs;
+                                            for (size_t hi = 0; hi < got; ++hi) {
+                                                if (hi > 0) hs << " ";
+                                                hs << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(tmp[hi]);
+                                            }
+                                            hs << std::setfill(' ') << std::dec << " \"";
+                                            for (size_t hi = 0; hi < std::min<size_t>(16u, got); ++hi) {
+                                                const uint8_t c = tmp[hi];
+                                                hs << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+                                            }
+                                            hs << "\"";
+                                            return hs.str();
+                                        };
+                                        auto scanPkWindow = [&](uint64_t startOff, uint64_t len) {
+                                            if (startOff >= e.size || len == 0) return;
+                                            const uint64_t endOff = std::min<uint64_t>(e.size, startOff + len);
+                                            uint64_t cur = startOff;
+                                            while (cur + 30ULL < endOff) {
                                                 const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                                     std::chrono::steady_clock::now() - walkStart).count();
-                                                if (elapsedMs >= 900) {
+                                                if (elapsedMs >= 1200) {
                                                     hitTimeCap = true;
-                                                    break;
+                                                    return;
                                                 }
-                                            }
-                                            if (::fseeko(zfp, static_cast<off_t>(pos), SEEK_SET) != 0) break;
-                                            if (std::fread(lfh, 1, sizeof(lfh), zfp) != sizeof(lfh)) break;
-                                            const bool isPk = (lfh[0] == 'P' && lfh[1] == 'K' && lfh[2] == 0x03 && lfh[3] == 0x04);
-                                            bool validEntry = false;
-                                            uint16_t method = 0;
-                                            uint32_t compSz = 0;
-                                            uint32_t uncompSz = 0;
-                                            uint16_t nameLen = 0;
-                                            uint16_t extraLen = 0;
-                                            std::string name;
-                                            if (isPk) {
-                                                method = readU16(lfh + 8);
-                                                compSz = readU32(lfh + 18);
-                                                uncompSz = readU32(lfh + 22);
-                                                nameLen = readU16(lfh + 26);
-                                                extraLen = readU16(lfh + 28);
-                                                if (method <= 99u && nameLen >= 1u && nameLen <= 260u &&
-                                                    static_cast<uint64_t>(compSz) <= e.size &&
-                                                    pos + 30ULL + nameLen + extraLen <= e.size) {
-                                                    name.resize(nameLen);
-                                                    if (std::fread(&name[0], 1, nameLen, zfp) == nameLen && isPrintableName(name)) {
-                                                        validEntry = true;
+                                                const size_t want = static_cast<size_t>(std::min<uint64_t>(winBuf.size(), endOff - cur));
+                                                if (::fseeko(zfp, static_cast<off_t>(cur), SEEK_SET) != 0) break;
+                                                const size_t got = std::fread(winBuf.data(), 1, want, zfp);
+                                                if (got < 30u) break;
+                                                totalWinBytes += got;
+                                                for (size_t sp = 0; sp + 30u <= got; ++sp) {
+                                                    if (winBuf[sp] != 'P' || winBuf[sp + 1] != 'K' ||
+                                                        winBuf[sp + 2] != 0x03 || winBuf[sp + 3] != 0x04) {
+                                                        continue;
                                                     }
-                                                }
-                                            }
-                                            if (!validEntry) {
-                                                // Resync forward up to 8MB for next PK\x03\x04
-                                                uint64_t scanPos = pos + 1ULL;
-                                                const uint64_t scanEnd = std::min<uint64_t>(e.size, pos + 8ULL * 1024ULL * 1024ULL);
-                                                bool found = false;
-                                                while (scanPos + 4ULL <= scanEnd) {
-                                                    if (::fseeko(zfp, static_cast<off_t>(scanPos), SEEK_SET) != 0) break;
-                                                    const size_t want = static_cast<size_t>(std::min<uint64_t>(syncBuf.size(), scanEnd - scanPos));
-                                                    const size_t got = std::fread(syncBuf.data(), 1, want, zfp);
-                                                    if (got < 4) break;
-                                                    for (size_t sp = 0; sp + 4u <= got; ++sp) {
-                                                        if (syncBuf[sp] == 'P' && syncBuf[sp + 1] == 'K' &&
-                                                            syncBuf[sp + 2] == 0x03 && syncBuf[sp + 3] == 0x04) {
-                                                            pos = scanPos + sp;
-                                                            found = true;
-                                                            break;
-                                                        }
+                                                    const uint16_t method = readU16(winBuf.data() + sp + 8);
+                                                    const uint32_t compSz = readU32(winBuf.data() + sp + 18);
+                                                    const uint32_t uncompSz = readU32(winBuf.data() + sp + 22);
+                                                    const uint16_t nameLen = readU16(winBuf.data() + sp + 26);
+                                                    const uint16_t extraLen = readU16(winBuf.data() + sp + 28);
+                                                    if (method > 99u || nameLen == 0u || nameLen > 260u ||
+                                                        static_cast<uint64_t>(compSz) > e.size ||
+                                                        sp + 30u + nameLen > got) {
+                                                        continue;
                                                     }
-                                                    if (found) break;
-                                                    scanPos += static_cast<uint64_t>(got - 3u);
+                                                    std::string name(reinterpret_cast<const char*>(winBuf.data() + sp + 30u), nameLen);
+                                                    if (!isPrintableName(name)) continue;
+                                                    const uint64_t entryOff = cur + sp;
+                                                    const uint64_t dataOff = entryOff + 30ULL + nameLen + extraLen;
+                                                    entriesOk++;
+                                                    methodCounts[method]++;
+                                                    totalCompBytes += compSz;
+                                                    totalUncompBytes += uncompSz;
+
+                                                    if (entriesOk == 1ULL && firstGapPeek.empty()) {
+                                                        firstGapPeek = "after#0@0x" + ([&]() {
+                                                            std::ostringstream os;
+                                                            os << std::hex << (dataOff + compSz);
+                                                            return os.str();
+                                                        })() + ": " + readHexPreview(dataOff + compSz, 16u);
+                                                    }
+                                                    if (method == 32u && firstM32Peek.empty()) {
+                                                        firstM32Peek = name + " raw=" + readHexPreview(dataOff, 24u);
+                                                    }
+
+                                                    const std::string low = toLowerStr(name);
+                                                    const size_t dotPos = low.find_last_of('.');
+                                                    const size_t slashPos = low.find_last_of('/');
+                                                    const bool hasExt = (dotPos != std::string::npos &&
+                                                                         (slashPos == std::string::npos || dotPos > slashPos) &&
+                                                                         dotPos + 1 < low.size() && low.size() - dotPos <= 16u);
+                                                    const std::string ext = hasExt ? low.substr(dotPos) : "(none)";
+                                                    extCounts[ext]++;
+                                                    if (shaderHits.size() < 24u && isShaderLike(low)) {
+                                                        shaderHits.push_back({name, dataOff, method, compSz, uncompSz});
+                                                    }
+                                                    // Restore file pos only if readHexPreview moved it (safe via next loop fseeko)
+                                                    sp += 29u + nameLen;
                                                 }
-                                                if (!found) break;
-                                                syncHops++;
-                                                continue;
+                                                if (got <= 320u) break;
+                                                cur += static_cast<uint64_t>(got - 320u);
                                             }
+                                        };
 
-                                            const uint64_t dataOff = pos + 30ULL + nameLen + extraLen;
-                                            entriesOk++;
-                                            if (method == 0u) storeCount++;
-                                            else if (method == 8u) deflateCount++;
-                                            else otherMethodCount++;
-                                            totalCompBytes += compSz;
-                                            totalUncompBytes += uncompSz;
-
-                                            const std::string low = toLowerStr(name);
-                                            const size_t dotPos = low.find_last_of('.');
-                                            const size_t slashPos = low.find_last_of('/');
-                                            const bool hasExt = (dotPos != std::string::npos &&
-                                                                 (slashPos == std::string::npos || dotPos > slashPos) &&
-                                                                 dotPos + 1 < low.size() && low.size() - dotPos <= 12u);
-                                            const std::string ext = hasExt ? low.substr(dotPos) : "(none)";
-                                            extCounts[ext]++;
-
-                                            if (firstSamples.size() < 8u) {
-                                                std::ostringstream ss;
-                                                ss << name << "(m=" << method << ",c=" << compSz << ",u=" << uncompSz << ")";
-                                                firstSamples.push_back(ss.str());
+                                        // Window 0: prefix 20MB from first PK; 20 evenly spaced 4MB windows; tail 16MB
+                                        scanPkWindow(firstContainerOff, 20ULL * 1024ULL * 1024ULL);
+                                        if (!hitTimeCap && e.size > 40ULL * 1024ULL * 1024ULL) {
+                                            const uint64_t midStart = firstContainerOff + 20ULL * 1024ULL * 1024ULL;
+                                            const uint64_t tailStart = e.size - 16ULL * 1024ULL * 1024ULL;
+                                            if (tailStart > midStart) {
+                                                const uint64_t kMidWins = 20ULL;
+                                                const uint64_t stride = (tailStart - midStart) / kMidWins;
+                                                for (uint64_t wi = 0; wi < kMidWins && !hitTimeCap; ++wi) {
+                                                    scanPkWindow(midStart + stride * wi, 4ULL * 1024ULL * 1024ULL);
+                                                }
                                             }
-                                            if (shaderHits.size() < 24u && isShaderLike(low)) {
-                                                shaderHits.push_back({name, dataOff, method, compSz, uncompSz});
-                                            }
-                                            // Advance past payload (when compSz==0, step past header and let resync find next)
-                                            pos = dataOff + (compSz > 0 ? static_cast<uint64_t>(compSz) : 1ULL);
+                                            if (!hitTimeCap) scanPkWindow(tailStart, 16ULL * 1024ULL * 1024ULL);
                                         }
 
-                                        // Peek decompressed payload heads for top shader hits (or first sample if none matched)
                                         std::vector<std::string> peeks;
                                         for (size_t si = 0; si < shaderHits.size() && peeks.size() < 6u; ++si) {
                                             std::string tag;
@@ -1146,28 +1160,33 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         std::sort(extVec.begin(), extVec.end(), [](const auto& a, const auto& b) {
                                             return a.second > b.second;
                                         });
+                                        std::vector<std::pair<uint16_t, uint64_t>> mVec(methodCounts.begin(), methodCounts.end());
+                                        std::sort(mVec.begin(), mVec.end(), [](const auto& a, const auto& b) {
+                                            return a.second > b.second;
+                                        });
                                         const auto walkMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                             std::chrono::steady_clock::now() - walkStart).count();
-                                        bl << "  0A ZIP TOC: entries=" << entriesOk
-                                           << " (store=" << storeCount << ", deflate=" << deflateCount
-                                           << ", other=" << otherMethodCount << ", hops=" << syncHops
-                                           << ", " << walkMs << "ms" << (hitTimeCap ? ", TIME_CAP" : "")
-                                           << ", endOff=0x" << std::hex << pos << std::dec << "/"
-                                           << (e.size / (1024ULL * 1024ULL)) << "MB"
+                                        bl << "  0A ZIP multi-scan: entries=" << entriesOk
+                                           << " (scanned=" << (totalWinBytes / (1024ULL * 1024ULL)) << "MB/"
+                                           << (e.size / (1024ULL * 1024ULL)) << "MB, " << walkMs << "ms"
+                                           << (hitTimeCap ? ", TIME_CAP" : "")
                                            << ", comp=" << (totalCompBytes / (1024ULL * 1024ULL)) << "MB"
                                            << ", uncomp=" << (totalUncompBytes / (1024ULL * 1024ULL)) << "MB)\n";
-                                        bl << "  0A ZIP exts:";
-                                        for (size_t ei = 0; ei < extVec.size() && ei < 12u; ++ei) {
+                                        bl << "  0A ZIP methods:";
+                                        for (const auto& mv : mVec) {
+                                            bl << " m" << mv.first << "=" << mv.second;
+                                        }
+                                        bl << "\n";
+                                        bl << "  0A ZIP exts (" << extVec.size() << " uniq):";
+                                        for (size_t ei = 0; ei < extVec.size() && ei < 18u; ++ei) {
                                             bl << " " << extVec[ei].first << "=" << extVec[ei].second;
                                         }
                                         bl << "\n";
-                                        if (!firstSamples.empty()) {
-                                            bl << "  0A ZIP first8: ";
-                                            for (size_t fi = 0; fi < firstSamples.size(); ++fi) {
-                                                if (fi > 0) bl << ", ";
-                                                bl << firstSamples[fi];
-                                            }
-                                            bl << "\n";
+                                        if (!firstM32Peek.empty()) {
+                                            bl << "  0A m=32 peek: " << firstM32Peek << "\n";
+                                        }
+                                        if (!firstGapPeek.empty()) {
+                                            bl << "  0A gap peek: " << firstGapPeek << "\n";
                                         }
                                         bl << "  0A ZIP shaderMatches=" << shaderHits.size()
                                            << " (MTLB=" << mtlbDecompHits << " AIR_BC=" << bcDecompHits
@@ -1178,7 +1197,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                            << " zlib=OFF"
 #endif
                                            << ")\n";
-                                        for (size_t pi = 0; pi < shaderHits.size() && pi < 12u; ++pi) {
+                                        for (size_t pi = 0; pi < shaderHits.size() && pi < 16u; ++pi) {
                                             const auto& sh = shaderHits[pi];
                                             bl << "    * " << sh.name << " @0x" << std::hex << sh.dataOff << std::dec
                                                << " m=" << sh.method << " c=" << sh.compSz << " u=" << sh.uncompSz << "\n";
@@ -4391,6 +4410,38 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         LOGE("Native trace caught unknown C++ exception.");
         return env->NewStringUTF("Native trace caught unknown C++ exception.");
     }
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_EmulatorBridge_nativeAttachSurface(
+    JNIEnv* env, jobject, jobject surface
+) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (surface == nullptr) {
+        gGraphics.detachNativeWindow();
+        return env->NewStringUTF("Surface detached (null)");
+    }
+    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
+    if (win == nullptr) {
+        return env->NewStringUTF("ANativeWindow_fromSurface returned null");
+    }
+    std::string report;
+    const bool ok = gGraphics.attachNativeWindow(win, report);
+    if (ok) {
+        std::string presentErr;
+        gGraphics.presentClearFrame(0.08f, 0.08f, 0.10f, 1.0f, presentErr);
+        if (!presentErr.empty()) {
+            report += " (initial clear err: " + presentErr + ")";
+        }
+    }
+    ANativeWindow_release(win);
+    return env->NewStringUTF(report.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_nativebridge_EmulatorBridge_nativeDetachSurface(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gGraphics.detachNativeWindow();
 }
 
 } // extern "C"

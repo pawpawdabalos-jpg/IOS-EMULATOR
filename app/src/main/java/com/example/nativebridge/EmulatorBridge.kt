@@ -175,6 +175,24 @@ object EmulatorBridge {
         }
     }
 
+    fun attachSurfaceSafe(surface: android.view.Surface): String {
+        if (!isNativeLoaded) return "Native engine not loaded"
+        return try {
+            nativeAttachSurface(surface)
+        } catch (e: Throwable) {
+            "Surface attach error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun detachSurfaceSafe() {
+        if (isNativeLoaded) {
+            try {
+                nativeDetachSurface()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     // Native declarations implemented in app/src/main/cpp/src/emulator_bridge_jni.cpp
     external fun nativeGetEngineVersion(): String
     external fun nativeProbeVulkan(): String
@@ -198,6 +216,8 @@ object EmulatorBridge {
     external fun nativeGetLastError(): String
     external fun nativeSetDisplayMetrics(widthPt: Float, heightPt: Float, scale: Float)
     external fun nativeTraceEntry(executablePath: String, maxSteps: Int): String
+    external fun nativeAttachSurface(surface: android.view.Surface): String
+    external fun nativeDetachSurface()
 }
 
 data class NativeLaunchOutcome(
