@@ -1132,6 +1132,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     ctx.mutexContendCount++;
                     ctx.coopWaitMutexAddr = mtx;
                     ctx.coopYieldRequested = true;
+                    ctx.cpu.resumeAt(st.pc);
                     return true;
                 }
                 ctx.cpu.resumeFromShim(0);

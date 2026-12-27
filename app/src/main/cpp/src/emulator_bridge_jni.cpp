@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r11 (coop-rr-v11 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r12 (coop-rr-v12 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v11 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON\n";
+    out += "EngineRev: coop-rr-v12 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -884,6 +884,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int displayLinkTickCount = 0;
     constexpr int kMaxDisplayLinkTicks = 60;
     bool vcmainLoopActive = false;
+    size_t mtxContendLogCount = 0;
     size_t nilMsgSendCount = 0;
     size_t stackGuardLogCount = 0;
     size_t bzeroCount = 0;
@@ -2333,7 +2334,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         uint64_t ownerTid = 0;
                                         auto it = hleCtx.coopMutexes.find(mtx);
                                         if (it != hleCtx.coopMutexes.end()) ownerTid = it->second.ownerTid;
-                                        if (!trySwitchToNextWorker(ownerTid)) {
+                                        const uint64_t mainPc = gCpu.state().pc;
+                                        const uint64_t mainLr = gCpu.state().x[30];
+                                        const bool switched = trySwitchToNextWorker(ownerTid);
+                                        if (mtxContendLogCount < 6u) {
+                                            mtxContendLogCount++;
+                                            std::ostringstream mc;
+                                            mc << "  -> HLE mtx contend (main): mtx=0x" << std::hex << mtx
+                                               << " owner=0x" << ownerTid
+                                               << " pc=0x" << mainPc
+                                               << " lr=0x" << mainLr << std::dec
+                                               << " action=" << (switched ? "switch" : "break")
+                                               << (vcmainLoopActive ? " [vcmainLoop]" : "") << "\n";
+                                            out += mc.str();
+                                        }
+                                        if (!switched) {
                                             // Owner is unavailable; break deadlock cleanly so main advances.
                                             if (it != hleCtx.coopMutexes.end()) {
                                                 it->second.ownerTid = 0;
@@ -3651,10 +3666,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x184a20", 0x184a20ULL, 12u);
-        dumpWindow("0x1557760", 0x1557760ULL, 12u);
-        dumpWindow("0x15b5c", 0x15b5cULL, 16u);
-        dumpWindow("0x2b94a0", 0x2b94a0ULL, 16u);
+        dumpWindow("0x420c8", 0x420c8ULL, 16u);
+        dumpWindow("0x24da34", 0x24da34ULL, 12u);
+        dumpWindow("0x184a50", 0x184a50ULL, 12u);
+        dumpWindow("0x1557790", 0x1557790ULL, 12u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;
