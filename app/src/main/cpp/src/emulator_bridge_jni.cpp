@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r10 (coop-rr-v10 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r11 (coop-rr-v11 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v10 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON\n";
+    out += "EngineRev: coop-rr-v11 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1523,6 +1523,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                << " | workers=" << hleCtx.spawnedThreads.size()
                << " | lastX0=0x" << std::hex << gCpu.state().x[0]
                << " lastLR=0x" << gCpu.state().x[30];
+            const uint64_t vx16 = gCpu.state().x[16];
+            if ((vx16 & (1ULL << 63)) != 0) {
+                const uint32_t vord = static_cast<uint32_t>(vx16 & 0x00FFFFFFULL);
+                const std::string vsym = (vord < img.chainedImports.size())
+                    ? img.chainedImports[vord].name : ("ord#" + std::to_string(vord));
+                vl << " lastX16=" << vsym;
+            }
             if (tailCount > 0) {
                 const size_t showN = std::min<size_t>(10u, tailCount);
                 vl << " tail=";
@@ -3644,10 +3651,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x24d2b8", 0x24d2b8ULL, 16u);
-        dumpWindow("0x1557720", 0x1557720ULL, 16u);
-        dumpWindow("0x1850d0", 0x1850d0ULL, 16u);
-        dumpWindow("0x33b6fa0", 0x33b6fa0ULL, 16u);
+        dumpWindow("0x184a20", 0x184a20ULL, 12u);
+        dumpWindow("0x1557760", 0x1557760ULL, 12u);
+        dumpWindow("0x15b5c", 0x15b5cULL, 16u);
+        dumpWindow("0x2b94a0", 0x2b94a0ULL, 16u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;

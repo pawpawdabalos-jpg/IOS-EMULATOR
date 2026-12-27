@@ -1,5 +1,6 @@
 #include "loko2k_subsystems.h"
 #include <sys/mman.h>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -2570,7 +2571,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         uint64_t oldVal = 0;
         std::memcpy(&oldVal, memoryBase_ + addr, width);
         const uint64_t newVal = (rs < 31) ? state_.x[rs] : 0ULL;
-        std::memcpy(memoryBase_ + addr, &newVal, width);
+        if (__builtin_expect(addr < 0x1000ULL, 0)) {
+            recordNullWrite(curPc, addr, newVal);
+        } else {
+            std::memcpy(memoryBase_ + addr, &newVal, width);
+        }
         if (rt < 31) state_.x[rt] = oldVal;
         tr << "SWP(sz=" << width << ")";
         outTrace = tr.str();
@@ -2612,7 +2617,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             default: break;
         }
         newVal &= mask;
-        std::memcpy(memoryBase_ + addr, &newVal, width);
+        if (__builtin_expect(addr < 0x1000ULL, 0)) {
+            recordNullWrite(curPc, addr, newVal);
+        } else {
+            std::memcpy(memoryBase_ + addr, &newVal, width);
+        }
         if (rt < 31) state_.x[rt] = oldVal;
         tr << "LDATOMIC(op=" << opc << ", sz=" << width << ")";
         outTrace = tr.str();
@@ -2638,7 +2647,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint64_t cmpVal = ((rs < 31) ? state_.x[rs] : 0ULL) & mask;
         const uint64_t newVal = ((rt < 31) ? state_.x[rt] : 0ULL) & mask;
         if (oldVal == cmpVal) {
-            std::memcpy(memoryBase_ + addr, &newVal, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, newVal);
+            } else {
+                std::memcpy(memoryBase_ + addr, &newVal, width);
+            }
         }
         if (rs < 31) state_.x[rs] = oldVal;
         tr << "CAS(sz=" << width << ")";
@@ -2700,7 +2713,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = v;
         } else {
             const uint64_t v = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &v, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, v);
+            } else {
+                std::memcpy(memoryBase_ + addr, &v, width);
+            }
         }
         tr << (isLoad ? "LDUR" : "STUR") << (isHalf ? "H" : "B") << " W" << rt;
         outTrace = tr.str();
@@ -2744,7 +2761,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             }
             if (opc == 0u) {
                 const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-                std::memcpy(memoryBase_ + addr, &val, width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, val);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &val, width);
+                }
             } else if (opc == 1u) {
                 uint64_t val = 0;
                 std::memcpy(&val, memoryBase_ + addr, width);
@@ -2788,7 +2809,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             }
             if (opc == 0u) {
                 const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-                std::memcpy(memoryBase_ + addr, &val, width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, val);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &val, width);
+                }
             } else if (opc == 1u) {
                 uint64_t val = 0;
                 std::memcpy(&val, memoryBase_ + addr, width);
@@ -2839,7 +2864,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 state_.v[rt] = {};
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                }
             }
             tr << (isLoad ? "LDR" : "STR") << "(FP reg sz=" << width << ") V" << rt << ", [X" << rn << ", X" << rm << "]";
             outTrace = tr.str();
@@ -2871,7 +2900,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 state_.v[rt] = {};
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                }
             }
             const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
             if (rn == 31) state_.sp = updated; else state_.x[rn] = updated;
@@ -2908,8 +2941,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         } else {
             const uint64_t v1 = (rt < 31) ? state_.x[rt] : 0;
             const uint64_t v2 = (rt2 < 31) ? state_.x[rt2] : 0;
-            std::memcpy(memoryBase_ + addr, &v1, width);
-            std::memcpy(memoryBase_ + addr + width, &v2, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, v1);
+            } else {
+                std::memcpy(memoryBase_ + addr, &v1, width);
+                std::memcpy(memoryBase_ + addr + width, &v2, width);
+            }
         }
         tr << (isLoad ? "LDNP" : "STNP") << (is64 ? " X" : " W") << rt << ", " << rt2;
         outTrace = tr.str();
@@ -2941,8 +2978,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                 std::memcpy(&state_.v[rt], memoryBase_ + addr, width);
                 std::memcpy(&state_.v[rt2], memoryBase_ + addr + width, width);
             } else {
-                std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
-                std::memcpy(memoryBase_ + addr + width, &state_.v[rt2], width);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(curPc, addr, state_.v[rt].lo);
+                } else {
+                    std::memcpy(memoryBase_ + addr, &state_.v[rt], width);
+                    std::memcpy(memoryBase_ + addr + width, &state_.v[rt2], width);
+                }
             }
             tr << (isLoad ? "LDNP" : "STNP") << "(FP) V" << rt << ", V" << rt2;
             outTrace = tr.str();
@@ -2969,7 +3010,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &val, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, val);
+            } else {
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
         }
         if (__builtin_expect(wantTrace, 0)) {
             tr << (isLoad ? "LDAR" : "STLR") << "(sz=" << width << ") ";
@@ -3000,7 +3045,11 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             if (rt < 31) state_.x[rt] = val;
         } else {
             const uint64_t val = (rt < 31) ? state_.x[rt] : 0;
-            std::memcpy(memoryBase_ + addr, &val, width);
+            if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                recordNullWrite(curPc, addr, val);
+            } else {
+                std::memcpy(memoryBase_ + addr, &val, width);
+            }
             if (rs < 31) state_.x[rs] = 0; // 0 = exclusive store succeeded
         }
         tr << (isLoad ? "LDAXR" : "STLXR") << "(sz=" << width << ")";
@@ -4472,7 +4521,13 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                         if (isLoad) {
                             std::memcpy(regBuf[k] + regOff, memoryBase_ + addr + off, esize);
                         } else {
-                            std::memcpy(memoryBase_ + addr + off, regBuf[k] + regOff, esize);
+                            if (__builtin_expect(addr + off < 0x1000ULL, 0)) {
+                                uint64_t sample = 0;
+                                std::memcpy(&sample, regBuf[k] + regOff, std::min<size_t>(esize, 8u));
+                                recordNullWrite(curPc, addr + off, sample);
+                            } else {
+                                std::memcpy(memoryBase_ + addr + off, regBuf[k] + regOff, esize);
+                            }
                         }
                         off += esize;
                     }
@@ -4593,7 +4648,14 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
                         std::memcpy(&state_.v[reg].lo, buf, 8);
                         std::memcpy(&state_.v[reg].hi, buf + 8, 8);
                     } else {
-                        std::memcpy(memoryBase_ + addr + static_cast<size_t>(s) * esize, buf + laneOff, esize);
+                        const uint64_t waddr = addr + static_cast<size_t>(s) * esize;
+                        if (__builtin_expect(waddr < 0x1000ULL, 0)) {
+                            uint64_t sample = 0;
+                            std::memcpy(&sample, buf + laneOff, std::min<size_t>(esize, 8u));
+                            recordNullWrite(curPc, waddr, sample);
+                        } else {
+                            std::memcpy(memoryBase_ + waddr, buf + laneOff, esize);
+                        }
                     }
                 }
             }
