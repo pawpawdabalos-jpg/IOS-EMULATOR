@@ -594,6 +594,7 @@ uint64_t gVfsSeekCalls = 0;
 uint64_t gVfsFstatCalls = 0;
 uint64_t gVfsOpenLogs = 0;
 uint64_t gVfsFopenLogs = 0;
+uint64_t gCurrentThreadLogCount = 0;
 
 void setGuestErrno(HleDispatchContext& ctx, int errVal) {
     uint64_t slot = 0;
@@ -760,6 +761,7 @@ void resetGuestVfs() {
     gVfsFstatCalls = 0;
     gVfsOpenLogs = 0;
     gVfsFopenLogs = 0;
+    gCurrentThreadLogCount = 0;
 }
 
 std::string formatGuestVfsSummary() {
@@ -5832,7 +5834,12 @@ bool tryHandleExtendedObjcMsgSend(
             if (selStr == "currentThread" || selStr == "mainThread") {
                 const uint64_t th = ctx.runtime.getOrCreateSingleton("NSThread");
                 ctx.runtime.setObjProp(th, "isMainThread", 1);
-                logHle(ctx, "HLE [NSThread " + selStr + "] -> main singleton");
+                if (gCurrentThreadLogCount < 6) {
+                    logHle(ctx, "HLE [NSThread " + selStr + "] -> main singleton");
+                } else if (gCurrentThreadLogCount == 6) {
+                    logHle(ctx, "(further [NSThread currentThread/mainThread] logs suppressed)");
+                }
+                gCurrentThreadLogCount++;
                 ctx.cpu.resumeFromShim(th);
                 return true;
             }

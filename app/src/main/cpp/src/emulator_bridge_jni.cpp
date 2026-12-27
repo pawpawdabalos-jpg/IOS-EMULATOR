@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r9 (coop-rr-v9 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r10 (coop-rr-v10 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v9 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=ON | vcview-gl=ON | dl-pump=60 | init-nullw=ON\n";
+    out += "EngineRev: coop-rr-v10 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -883,6 +883,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr int kMaxSpawnedThreads = 2;
     int displayLinkTickCount = 0;
     constexpr int kMaxDisplayLinkTicks = 60;
+    bool vcmainLoopActive = false;
     size_t nilMsgSendCount = 0;
     size_t stackGuardLogCount = 0;
     size_t bzeroCount = 0;
@@ -960,6 +961,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                << " -> dispatching -[" << tgtCls << " " << pe.selName
                                << "] @ IMP=0x" << std::hex << imp << std::dec << " ===\n";
                             out += lc.str();
+                            if (pe.selName == "vcmainLoop") {
+                                vcmainLoopActive = true;
+                            }
                             gCpu.enterMethod(imp, pe.target, pe.selPtr, pe.arg, 0);
                             return true;
                         }
@@ -1150,6 +1154,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr int kTimedWakeIntervalSteps = 2000000;
     constexpr size_t kMainYieldTimeQueries = 128u;
     const int kWorkerTotalCap = limit / 2;
+    constexpr uint64_t kPerWorkerSpinCap = 4000000ULL;
 
     auto releaseMutexesOwnedBy = [&](uint64_t tid) {
         if (tid == 0) return;
@@ -1342,6 +1347,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         auto tryPickIdx = [&](size_t idx) -> bool {
             auto& w = coopWorkers[idx];
             if (w.state != 0) return false;
+            if (hleCtx.spawnedThreads[w.spawnIdx].stepsExecuted >= kPerWorkerSpinCap) return false;
             if (w.relockMutexAddr != 0) {
                 auto& ms = hleCtx.coopMutexes[w.relockMutexAddr];
                 if (ms.ownerTid != 0 && ms.ownerTid != w.machTid) {
@@ -1509,6 +1515,26 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int postTickTimedWakeCount = 0;
     auto tryContinueMainOrWorkers = [&]() -> bool {
         if (!enteredAppDelegate) return false;
+        if (vcmainLoopActive) {
+            vcmainLoopActive = false;
+            std::ostringstream vl;
+            vl << "=== NSThread #1 (vcmainLoop) returned cleanly (mainSteps="
+               << mainStepsExecuted
+               << " | workers=" << hleCtx.spawnedThreads.size()
+               << " | lastX0=0x" << std::hex << gCpu.state().x[0]
+               << " lastLR=0x" << gCpu.state().x[30];
+            if (tailCount > 0) {
+                const size_t showN = std::min<size_t>(10u, tailCount);
+                vl << " tail=";
+                for (size_t i = 0; i < showN; ++i) {
+                    const size_t idx = (tailWriteIdx + kTailRingCap - showN + i) & (kTailRingCap - 1u);
+                    if (i > 0) vl << ",";
+                    vl << "0x" << tailPcRing[idx];
+                }
+            }
+            vl << std::dec << " ===\n";
+            out += vl.str();
+        }
         // Interleave spawned workers cooperatively between CADisplayLink ticks.
         if (displayLinkTickCount >= 1 && lastWorkerTryTick != displayLinkTickCount) {
             lastWorkerTryTick = displayLinkTickCount;
@@ -1776,7 +1802,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                if (!inInitPhase && activeCoopIdx < 0) {
+                if (!inInitPhase && activeCoopIdx < 0 && displayLinkTickCount < 3) {
                     std::ostringstream rt;
                     rt << "  <- returned (tail-shim) to PC=0x" << std::hex << resumePc
                        << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -1823,9 +1849,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             curInitSteps += static_cast<int>(done);
             if (done > 1u) initLoopIter += static_cast<int>(done - 1u);
         } else if (activeCoopIdx >= 0) {
+            const uint64_t wUsed = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx].stepsExecuted;
+            const uint64_t wRem = (wUsed >= kPerWorkerSpinCap) ? 1ULL : (kPerWorkerSpinCap - wUsed);
+            const int remPerWorker = static_cast<int>(std::min<uint64_t>(4096ULL, wRem));
             const int remWorker = std::max(1, std::min(kWorkerQuantumSteps - curWorkerQuantumUsed,
                                                        std::min(kWorkerTotalCap - workerStepsTotal,
-                                                                limit - (mainStepsExecuted + workerStepsTotal))));
+                                                                std::min(remPerWorker,
+                                                                         limit - (mainStepsExecuted + workerStepsTotal)))));
             const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remWorker));
             const uint32_t done = gCpu.runFastSlice(
                 sliceCap, nullptr, nullptr, kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
@@ -1877,7 +1907,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     finishActiveWorker(2, "pthread_exit");
                     continue;
                 }
+                const uint64_t activeUsed = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx].stepsExecuted;
                 if (hleCtx.coopYieldRequested ||
+                    activeUsed >= kPerWorkerSpinCap ||
                     curWorkerQuantumUsed >= kWorkerQuantumSteps * 2 ||
                     workerStepsTotal >= kWorkerTotalCap ||
                     (hleCtx.currentHeldMutexCount == 0 &&
@@ -1922,7 +1954,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     out += "  -> Method returned cleanly to sentinel LR=0.\n";
                     break;
                 }
-                if (!inInitPhase && activeCoopIdx < 0) {
+                if (!inInitPhase && activeCoopIdx < 0 && displayLinkTickCount < 3) {
                     std::ostringstream rt;
                     rt << "  <- returned to PC=0x" << std::hex << resumePc
                        << std::dec << " (depth=" << callReturnStack.size() << ")\n";
@@ -2430,11 +2462,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 const uint64_t addr = selfPtr + static_cast<uint64_t>(off);
                                 uint64_t val = 0;
                                 std::memcpy(&val, gCpu.memoryBase() + addr, 8);
-                                std::ostringstream pn;
-                                pn << "HLE _objc_getProperty(*(0x" << std::hex << selfPtr
-                                   << " + 0x" << off << ")) -> 0x" << val
-                                   << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), val) << "]";
-                                out += "  -> " + pn.str() + "\n";
+                                if (displayLinkTickCount < 3) {
+                                    std::ostringstream pn;
+                                    pn << "HLE _objc_getProperty(*(0x" << std::hex << selfPtr
+                                       << " + 0x" << off << ")) -> 0x" << val
+                                       << " [" << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), val) << "]";
+                                    out += "  -> " + pn.str() + "\n";
+                                }
                                 gCpu.resumeFromShim(val);
                                 continue;
                             }
@@ -3281,12 +3315,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         if (!isTailCall) {
                                             callReturnStack.push_back(gCpu.state().x[30]);
                                         }
-                                        std::ostringstream dn;
-                                        dn << "-> dispatching -[" << instCls << " " << selStr
-                                           << "] @ IMP=0x" << std::hex << methodImp
-                                           << std::dec << (isTailCall ? " (tail-call, " : " (")
-                                           << "depth=" << callReturnStack.size() << ")";
-                                        out += "  " + dn.str() + "\n";
+                                        if (displayLinkTickCount < 3) {
+                                            std::ostringstream dn;
+                                            dn << "-> dispatching -[" << instCls << " " << selStr
+                                               << "] @ IMP=0x" << std::hex << methodImp
+                                               << std::dec << (isTailCall ? " (tail-call, " : " (")
+                                               << "depth=" << callReturnStack.size() << ")";
+                                            out += "  " + dn.str() + "\n";
+                                        }
                                         gCpu.enterMethod(
                                             methodImp,
                                             rx,
@@ -3310,12 +3346,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         if (!isTailCall) {
                                             callReturnStack.push_back(gCpu.state().x[30]);
                                         }
-                                        std::ostringstream dn;
-                                        dn << "-> dispatching +[" << directClsName << " " << selStr
-                                           << "] @ IMP=0x" << std::hex << clsMethodImp
-                                           << std::dec << (isTailCall ? " (tail-call, " : " (")
-                                           << "depth=" << callReturnStack.size() << ")";
-                                        out += "  " + dn.str() + "\n";
+                                        if (displayLinkTickCount < 3) {
+                                            std::ostringstream dn;
+                                            dn << "-> dispatching +[" << directClsName << " " << selStr
+                                               << "] @ IMP=0x" << std::hex << clsMethodImp
+                                               << std::dec << (isTailCall ? " (tail-call, " : " (")
+                                               << "depth=" << callReturnStack.size() << ")";
+                                            out += "  " + dn.str() + "\n";
+                                        }
                                         gCpu.enterMethod(
                                             clsMethodImp,
                                             rx,
@@ -3606,10 +3644,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x6a368", 0x6a368ULL, 16u);
-        dumpWindow("0x1849e0", 0x1849e0ULL, 16u);
-        dumpWindow("0x15576fc", 0x15576fcULL, 16u);
-        dumpWindow("0x3371640", 0x3371640ULL, 12u);
+        dumpWindow("0x24d2b8", 0x24d2b8ULL, 16u);
+        dumpWindow("0x1557720", 0x1557720ULL, 16u);
+        dumpWindow("0x1850d0", 0x1850d0ULL, 16u);
+        dumpWindow("0x33b6fa0", 0x33b6fa0ULL, 16u);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;
@@ -3747,7 +3785,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             const char* stName = (rec.state == 2) ? "DONE"
                 : (rec.state == 3 ? "TRAP"
                 : (rec.state == 4 ? "WAIT"
-                : (rec.state == 1 ? "RUN" : "QUEUE")));
+                : (rec.stepsExecuted >= kPerWorkerSpinCap ? "CAP"
+                : (rec.state == 1 ? "RUN" : "QUEUE"))));
             ps << "  #" << i << " [" << stName << "] ";
             if (!rec.threadName.empty()) ps << "\"" << rec.threadName << "\" ";
             ps << "steps=" << rec.stepsExecuted << " y=" << rec.yieldCount
