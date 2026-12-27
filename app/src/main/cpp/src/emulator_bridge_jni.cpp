@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r16 (coop-rr-v16 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r17 (coop-rr-v17 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v16 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON\n";
+    out += "EngineRev: coop-rr-v17 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -736,6 +736,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " | aniso=" + (vk.samplerAnisotropy ? "YES" : "NO") + "\n";
         } else {
             out += "Vulkan GPU: physical device probe failed.\n";
+        }
+        {
+            const auto sw = gGraphics.swapchainState();
+            out += "Vulkan Live Surface: " + sw.status +
+                   " (surface=" + std::string(sw.hasSurface ? "YES" : "NO") +
+                   ", swapchain=" + std::string(sw.hasSwapchain ? "YES" : "NO") +
+                   ", presents=" + std::to_string(sw.presentCount) + ")\n";
         }
         const auto libs = loko2k::scanBundleMetalLibraries(gRuntime.appBundlePath(), 8);
         if (libs.empty()) {
@@ -1040,6 +1047,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         std::unordered_map<uint16_t, uint64_t> methodCounts;
                                         std::vector<uint8_t> winBuf(4u * 1024u * 1024u);
                                         std::string firstM32Peek;
+                                        std::string firstM27ShaderPeek;
+                                        std::string firstM0Peek;
+                                        std::string firstM8Info;
+                                        ShaderHit firstM8Hit{};
                                         std::string firstGapPeek;
                                         uint64_t totalWinBytes = 0;
                                         auto readHexPreview = [&](uint64_t off, size_t nBytes) -> std::string {
@@ -1112,8 +1123,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                     if (method == 32u && firstM32Peek.empty()) {
                                                         firstM32Peek = name + " raw=" + readHexPreview(dataOff, 24u);
                                                     }
+                                                    if (method == 0u && firstM0Peek.empty() && compSz >= 8u) {
+                                                        firstM0Peek = name + " raw=" + readHexPreview(dataOff, 24u);
+                                                    }
+                                                    if (method == 8u && firstM8Hit.name.empty() && compSz >= 8u) {
+                                                        firstM8Hit = {name, dataOff, method, compSz, uncompSz};
+                                                    }
 
                                                     const std::string low = toLowerStr(name);
+                                                    if (method == 27u && firstM27ShaderPeek.empty() && low.find(".shader") != std::string::npos) {
+                                                        firstM27ShaderPeek = name + " raw=" + readHexPreview(dataOff, 32u);
+                                                    }
                                                     const size_t dotPos = low.find_last_of('.');
                                                     const size_t slashPos = low.find_last_of('/');
                                                     const bool hasExt = (dotPos != std::string::npos &&
@@ -1154,6 +1174,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 peeks.push_back(shaderHits[si].name + ": " + tag);
                                             }
                                         }
+                                        if (!firstM8Hit.name.empty()) {
+                                            std::string tag;
+                                            if (peekEntryHead(firstM8Hit, tag)) {
+                                                firstM8Info = firstM8Hit.name + " -> " + tag;
+                                            }
+                                        }
                                         std::fclose(zfp);
 
                                         std::vector<std::pair<std::string, uint64_t>> extVec(extCounts.begin(), extCounts.end());
@@ -1184,6 +1210,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         bl << "\n";
                                         if (!firstM32Peek.empty()) {
                                             bl << "  0A m=32 peek: " << firstM32Peek << "\n";
+                                        }
+                                        if (!firstM27ShaderPeek.empty()) {
+                                            bl << "  0A m=27 .shader peek: " << firstM27ShaderPeek << "\n";
+                                        }
+                                        if (!firstM0Peek.empty()) {
+                                            bl << "  0A m=0 store peek: " << firstM0Peek << "\n";
+                                        }
+                                        if (!firstM8Info.empty()) {
+                                            bl << "  0A m=8 inflate peek: " << firstM8Info << "\n";
                                         }
                                         if (!firstGapPeek.empty()) {
                                             bl << "  0A gap peek: " << firstGapPeek << "\n";
@@ -1337,6 +1372,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         gRuntime, gCpu, img, nextHeapAddr, heapArenaEnd,
         nextCStringAddr, cStringArenaEnd, callReturnStack, out
     };
+    hleCtx.graphics = &gGraphics;
     auto tryDispatchRootVcSelector = [&](const char* selName, uint64_t arg2) -> bool {
         uint64_t keyWin = 0;
         if (uiAppHandle == 0 || !gRuntime.getObjProp(uiAppHandle, "keyWindow", keyWin) || keyWin == 0) {
@@ -4073,14 +4109,24 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             << " oom=" << hleCtx.heapOomCount << "\n";
         out += hfs.str();
     }
-    if (hleCtx.mtlNextDrawableNilCount > 0 || hleCtx.mtlCommitCount > 0 ||
-        hleCtx.mtlPresentCount > 0 || hleCtx.mtlHandlerCount > 0 ||
+    if (hleCtx.mtlNextDrawableNilCount > 0 || hleCtx.mtlNextDrawableOkCount > 0 ||
+        hleCtx.mtlCommitCount > 0 || hleCtx.mtlPresentCount > 0 ||
+        hleCtx.mtlVkPresentOkCount > 0 || hleCtx.mtlHandlerCount > 0 ||
+        hleCtx.mtlRenderEncoderCount > 0 || hleCtx.mtlNewLibraryCount > 0 ||
+        hleCtx.mtlNewPipelineCount > 0 || hleCtx.mtlTextureViewCount > 0 ||
         nsAutoPoolAllocCount > 0 || objcRetainLogCount > 0 || objcReleaseLogCount > 0 ||
         displayLinkTickCount > 0) {
         out += "  -> HLE Metal/ARC totals: dlTicks=" + std::to_string(displayLinkTickCount) +
+               " drawableOk=" + std::to_string(hleCtx.mtlNextDrawableOkCount) +
                " nextDrawableNil=" + std::to_string(hleCtx.mtlNextDrawableNilCount) +
+               " vkPresentOk=" + std::to_string(hleCtx.mtlVkPresentOkCount) +
+               " vkPresentFail=" + std::to_string(hleCtx.mtlVkPresentFailCount) +
                " mtlCommit=" + std::to_string(hleCtx.mtlCommitCount) +
                " mtlPresent=" + std::to_string(hleCtx.mtlPresentCount) +
+               " rEnc=" + std::to_string(hleCtx.mtlRenderEncoderCount) +
+               " newLib=" + std::to_string(hleCtx.mtlNewLibraryCount) +
+               " newPSO=" + std::to_string(hleCtx.mtlNewPipelineCount) +
+               " texView=" + std::to_string(hleCtx.mtlTextureViewCount) +
                " mtlHandlers=" + std::to_string(hleCtx.mtlHandlerCount) +
                " nsAutoPool=" + std::to_string(nsAutoPoolAllocCount) +
                " objcRetain=" + std::to_string(objcRetainLogCount) +

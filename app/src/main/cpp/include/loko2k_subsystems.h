@@ -281,6 +281,8 @@ struct SpawnedThreadRecord {
     std::string trapReason;
 };
 
+class MetalVulkanBackend;
+
 struct HleDispatchContext {
     IosRuntime& runtime;
     Arm64Engine& cpu;
@@ -298,6 +300,16 @@ struct HleDispatchContext {
     size_t mtlPresentCount = 0;
     size_t mtlNextDrawableNilCount = 0;
     size_t mtlHandlerCount = 0;
+    MetalVulkanBackend* graphics = nullptr;
+    size_t mtlNextDrawableOkCount = 0;
+    size_t mtlVkPresentOkCount = 0;
+    size_t mtlVkPresentFailCount = 0;
+    size_t mtlRenderEncoderCount = 0;
+    size_t mtlNewLibraryCount = 0;
+    size_t mtlNewPipelineCount = 0;
+    size_t mtlTextureViewCount = 0;
+    uint64_t cachedDrawableHandle = 0;
+    uint64_t cachedDrawableTexHandle = 0;
     std::vector<GuestFreeBlock> heapFreeList;
     size_t heapFreeCount = 0;
     size_t heapReusedCount = 0;

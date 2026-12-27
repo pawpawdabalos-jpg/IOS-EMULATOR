@@ -413,6 +413,13 @@ void logHle(HleDispatchContext& ctx, const std::string& msg) {
             }
             return;
         }
+    } else if (msg.find(" nextDrawable] -> CAMetalDrawable") != std::string::npos) {
+        if (ctx.mtlNextDrawableOkCount > 6u) {
+            if (ctx.mtlNextDrawableOkCount == 7u) {
+                ctx.traceOut += "  -> (further CAMetalLayer nextDrawable CAMetalDrawable logs suppressed)\n";
+            }
+            return;
+        }
     } else if (msg.rfind("HLE [MTLCommandBuffer presentDrawable:", 0) == 0) {
         ctx.mtlPresentCount++;
         if (ctx.mtlPresentCount > 6u) {
@@ -1681,7 +1688,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         std::string name;
         readObjcStrOrCFStr(ctx, st.x[0], name);
         static const char* kSupportedClasses[] = {
-            "CADisplayLink", "CALayer", "CAMetalLayer", "CAEAGLLayer",
+            "CADisplayLink", "CALayer", "CAMetalLayer", "CAMetalDrawable", "CAEAGLLayer",
             "UIScreen", "UIView", "UIWindow", "UIViewController",
             "UIDevice", "UIApplication", "UIColor",
             "NSProcessInfo", "NSNotificationCenter", "NSRunLoop", "NSThread",
@@ -4991,6 +4998,11 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "setMaximumDrawableCount:" || sel == "displaySyncEnabled" ||
             sel == "setDisplaySyncEnabled:";
     }
+    if (clsName == "CAMetalDrawable") {
+        return sel == "texture" || sel == "layer" || sel == "drawableID" ||
+            sel == "presentedTime" || sel == "present" || sel == "presentAtTime:" ||
+            sel == "presentAfterMinimumDuration:" || sel == "addPresentedHandler:";
+    }
     if (clsName == "MTLDevice") {
         return sel == "name" || sel == "registryID" ||
             sel == "newCommandQueue" || sel == "newCommandQueueWithMaxCommandBufferCount:" ||
@@ -8018,6 +8030,37 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "nextDrawable") {
+            const bool hasSwap = (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain);
+            if (hasSwap) {
+                const auto sw = ctx.graphics->swapchainState();
+                uint64_t dev = 0;
+                ctx.runtime.getObjProp(rx, "device", dev);
+                uint64_t pfmt = 80ULL; // BGRA8Unorm default matching NBA 2K26
+                ctx.runtime.getObjProp(rx, "pixelFormat", pfmt);
+                if (pfmt == 0ULL) pfmt = 80ULL;
+                if (ctx.cachedDrawableHandle == 0ULL) {
+                    ctx.cachedDrawableHandle = ctx.runtime.createObjectInstance("CAMetalDrawable", 0);
+                    ctx.cachedDrawableTexHandle = ctx.runtime.createObjectInstance("MTLTexture", 0);
+                    ctx.runtime.setObjProp(ctx.cachedDrawableHandle, "texture", ctx.cachedDrawableTexHandle);
+                }
+                ctx.runtime.setObjProp(ctx.cachedDrawableHandle, "layer", rx);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "device", dev);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "width", sw.width);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "height", sw.height);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "depth", 1ULL);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "arrayLength", 1ULL);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "pixelFormat", pfmt);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "textureType", 2ULL); // MTLTextureType2D
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "mipmapLevelCount", 1ULL);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "sampleCount", 1ULL);
+                ctx.runtime.setObjProp(ctx.cachedDrawableTexHandle, "isSwapchain", 1ULL);
+                ctx.mtlNextDrawableOkCount++;
+                logHle(ctx, "HLE [" + rxDesc + " nextDrawable] -> CAMetalDrawable (VkSwapchainKHR " +
+                       std::to_string(sw.width) + "x" + std::to_string(sw.height) +
+                       " fmt=" + std::to_string(pfmt) + ")");
+                ctx.cpu.resumeFromShim(ctx.cachedDrawableHandle);
+                return true;
+            }
             logHle(ctx, "HLE [" + rxDesc + " nextDrawable] -> nil (Vulkan swapchain presentation unimplemented)");
             ctx.cpu.resumeFromShim(0);
             return true;
@@ -8035,6 +8078,47 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "displaySyncEnabled") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "vsync", v); ctx.cpu.resumeFromShim(v); return true; }
         if (selStr == "setColorspace:" ||
             selStr == "setPresentsWithTransaction:" || selStr == "setAllowsNextDrawableTimeout:") {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "CAMetalDrawable") {
+        if (selStr == "texture") {
+            uint64_t tex = ctx.cachedDrawableTexHandle;
+            ctx.runtime.getObjProp(rx, "texture", tex);
+            ctx.cpu.resumeFromShim(tex);
+            return true;
+        }
+        if (selStr == "layer") {
+            uint64_t lyr = 0;
+            ctx.runtime.getObjProp(rx, "layer", lyr);
+            ctx.cpu.resumeFromShim(lyr);
+            return true;
+        }
+        if (selStr == "drawableID") {
+            ctx.cpu.resumeFromShim(static_cast<uint64_t>(ctx.mtlNextDrawableOkCount));
+            return true;
+        }
+        if (selStr == "presentedTime") {
+            setDoubleRet(ctx, 0.0);
+            return true;
+        }
+        if (selStr == "present" || selStr == "presentAtTime:" || selStr == "presentAfterMinimumDuration:") {
+            if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain) {
+                if (ctx.mtlVkPresentOkCount < 60u) {
+                    std::string perr;
+                    if (ctx.graphics->presentClearFrame(0.06f, 0.08f, 0.12f, 1.0f, perr)) {
+                        ctx.mtlVkPresentOkCount++;
+                    } else {
+                        ctx.mtlVkPresentFailCount++;
+                    }
+                }
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "addPresentedHandler:") {
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -8170,9 +8254,32 @@ bool tryHandleExtendedObjcMsgSend(
                     libAudit = " [metallib: " + lib.error + "]";
                 }
             }
-            logHle(ctx, "HLE [MTLDevice " + selStr +
-                   (detail.empty() ? "" : " \"" + detail + "\"") +
-                   "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+            const bool isLibCall = (selStr.find("Library") != std::string::npos);
+            if (isLibCall) {
+                ctx.mtlNewLibraryCount++;
+                if (selStr == "newLibraryWithSource:options:error:") {
+                    std::string src;
+                    if (readObjcStrOrCFStr(ctx, st.x[2], src) && !src.empty()) {
+                        detail = "src(" + std::to_string(src.size()) + "B): " + src.substr(0, 64);
+                    }
+                } else if (selStr == "newLibraryWithData:error:") {
+                    uint64_t len = 0;
+                    ctx.runtime.getObjProp(st.x[2], "length", len);
+                    detail = "data(" + std::to_string(len) + "B)";
+                }
+                if (ctx.mtlNewLibraryCount <= 16u) {
+                    logHle(ctx, "HLE [MTLDevice " + selStr +
+                           (detail.empty() ? "" : " \"" + detail + "\"") +
+                           "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+                }
+            } else {
+                ctx.mtlNewPipelineCount++;
+                if (ctx.mtlNewPipelineCount <= 12u) {
+                    logHle(ctx, "HLE [MTLDevice " + selStr +
+                           (detail.empty() ? "" : " \"" + detail + "\"") +
+                           "]" + libAudit + " -> nil (PSO compiler not implemented yet)");
+                }
+            }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -8231,15 +8338,50 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "presentDrawable:afterMinimumDuration:" || selStr == "presentDrawable:atTime:") {
             const double t = ctx.cpu.getDoubleReg(0);
+            std::string vkTag = "no-op; Vulkan swapchain unimplemented";
+            if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
+                if (ctx.mtlVkPresentOkCount < 60u) {
+                    std::string perr;
+                    if (ctx.graphics->presentClearFrame(0.06f, 0.08f, 0.12f, 1.0f, perr)) {
+                        ctx.mtlVkPresentOkCount++;
+                        vkTag = "VkSwapchainKHR clear presented #" + std::to_string(ctx.mtlVkPresentOkCount);
+                    } else {
+                        ctx.mtlVkPresentFailCount++;
+                        vkTag = "VkSwapchainKHR present ERR: " + perr;
+                    }
+                } else {
+                    vkTag = "VkSwapchainKHR present throttled (>60 frames in trace)";
+                }
+            }
             std::ostringstream mn;
             mn << "HLE [MTLCommandBuffer " << selStr << " " << std::fixed << std::setprecision(4)
-               << t << "s] (no-op; Vulkan swapchain unimplemented)";
+               << t << "s] (" << vkTag << ")";
             logHle(ctx, mn.str());
             ctx.cpu.resumeFromShim(0);
             return true;
         }
+        if (selStr == "presentDrawable:") {
+            std::string vkTag = "no-op; AIR->SPIR-V unimplemented";
+            if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
+                if (ctx.mtlVkPresentOkCount < 60u) {
+                    std::string perr;
+                    if (ctx.graphics->presentClearFrame(0.06f, 0.08f, 0.12f, 1.0f, perr)) {
+                        ctx.mtlVkPresentOkCount++;
+                        vkTag = "VkSwapchainKHR clear presented #" + std::to_string(ctx.mtlVkPresentOkCount);
+                    } else {
+                        ctx.mtlVkPresentFailCount++;
+                        vkTag = "VkSwapchainKHR present ERR: " + perr;
+                    }
+                } else {
+                    vkTag = "VkSwapchainKHR present throttled (>60 frames in trace)";
+                }
+            }
+            logHle(ctx, "HLE [MTLCommandBuffer presentDrawable:] (" + vkTag + ")");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "commit" || selStr == "waitUntilCompleted" || selStr == "waitUntilScheduled" ||
-            selStr == "enqueue" || selStr == "presentDrawable:" ||
+            selStr == "enqueue" ||
             selStr == "addCompletedHandler:" || selStr == "addScheduledHandler:") {
             logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (no-op; AIR->SPIR-V unimplemented)");
             ctx.cpu.resumeFromShim(0);
@@ -8250,7 +8392,10 @@ bool tryHandleExtendedObjcMsgSend(
             selStr == "blitCommandEncoder" || selStr == "blitCommandEncoderWithDescriptor:" ||
             selStr == "computeCommandEncoder" || selStr == "computeCommandEncoderWithDispatchType:" ||
             selStr == "computeCommandEncoderWithDescriptor:") {
-            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] -> nil (Vulkan command encoding unimplemented)");
+            ctx.mtlRenderEncoderCount++;
+            if (ctx.mtlRenderEncoderCount <= 12u) {
+                logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] -> nil (Vulkan command encoding pending; AIR->SPIR-V needed)");
+            }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -8342,11 +8487,45 @@ bool tryHandleExtendedObjcMsgSend(
         if (instCls == "MTLTexture" &&
             (selStr == "newTextureViewWithPixelFormat:" ||
              selStr == "newTextureViewWithPixelFormat:textureType:levels:slices:")) {
+            uint64_t w = 0, h = 0, d = 1, ttype = 2, mips = 1, sc = 1, dev = 0;
+            ctx.runtime.getObjProp(rx, "width", w);
+            ctx.runtime.getObjProp(rx, "height", h);
+            ctx.runtime.getObjProp(rx, "depth", d);
+            ctx.runtime.getObjProp(rx, "textureType", ttype);
+            ctx.runtime.getObjProp(rx, "mipmapLevelCount", mips);
+            ctx.runtime.getObjProp(rx, "sampleCount", sc);
+            ctx.runtime.getObjProp(rx, "device", dev);
+            const uint64_t reqFmt = st.x[2];
+            if (rx == ctx.cachedDrawableTexHandle || (w > 0ULL && h > 0ULL)) {
+                const uint64_t tv = ctx.runtime.createObjectInstance("MTLTexture", 0);
+                ctx.runtime.setObjProp(tv, "device", dev);
+                ctx.runtime.setObjProp(tv, "width", w);
+                ctx.runtime.setObjProp(tv, "height", h);
+                ctx.runtime.setObjProp(tv, "depth", d);
+                ctx.runtime.setObjProp(tv, "arrayLength", 1ULL);
+                ctx.runtime.setObjProp(tv, "pixelFormat", reqFmt);
+                ctx.runtime.setObjProp(tv, "textureType", ttype);
+                ctx.runtime.setObjProp(tv, "mipmapLevelCount", mips);
+                ctx.runtime.setObjProp(tv, "sampleCount", sc);
+                ctx.mtlTextureViewCount++;
+                if (ctx.mtlTextureViewCount <= 6u) {
+                    logHle(ctx, "HLE [MTLTexture " + selStr + " fmt=" + std::to_string(reqFmt) +
+                           " " + std::to_string(w) + "x" + std::to_string(h) + "] -> MTLTexture view");
+                }
+                ctx.cpu.resumeFromShim(tv);
+                return true;
+            }
             if (ctx.mtlCommitCount < 4u) {
-                logHle(ctx, "HLE [MTLTexture " + selStr + " fmt=" + std::to_string(st.x[2]) +
+                logHle(ctx, "HLE [MTLTexture " + selStr + " fmt=" + std::to_string(reqFmt) +
                        "] -> nil (texture view unimplemented)");
             }
             ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (instCls == "MTLTexture" && selStr == "arrayLength") {
+            uint64_t v = 1;
+            ctx.runtime.getObjProp(rx, "arrayLength", v);
+            ctx.cpu.resumeFromShim(v == 0 ? 1 : v);
             return true;
         }
         if (selStr == "init") { ctx.cpu.resumeFromShim(rx); return true; }
