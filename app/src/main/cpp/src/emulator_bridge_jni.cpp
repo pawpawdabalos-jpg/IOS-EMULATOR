@@ -472,7 +472,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r13 (coop-rr-v13 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r14 (coop-rr-v14 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -660,7 +660,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v13 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON\n";
+    out += "EngineRev: coop-rr-v14 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -783,58 +783,181 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     bl << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
                                 }
                                 bl << "\"\n";
-                                // Bounded 32MB prefix scan for validated MTLB or LLVM bitcode wrapper magic
-                                constexpr size_t kScanCap = 32u * 1024u * 1024u;
+                                // Tail 64-byte footer peek (custom archives often store TOC/index at EOF)
+                                uint8_t ftr[64]{};
+                                size_t fn = 0;
+                                if (e.size >= 64ULL) {
+                                    ::fseeko(fp, -64, SEEK_END);
+                                    fn = std::fread(ftr, 1, sizeof(ftr), fp);
+                                    bl << "Archive Tail " << e.name << " (-64B):";
+                                    for (size_t j = 0; j < std::min<size_t>(24u, fn); ++j) {
+                                        bl << " " << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(ftr[j]);
+                                    }
+                                    bl << std::setfill(' ') << std::dec << " | ascii=\"";
+                                    for (size_t j = 0; j < std::min<size_t>(16u, fn); ++j) {
+                                        const uint8_t c = ftr[j];
+                                        bl << ((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+                                    }
+                                    bl << "\"\n";
+                                }
+                                // Scan 32MB prefix + 16 evenly-spaced 1MB windows + 16MB tail (<=64MB total)
+                                constexpr size_t kPrefixCap = 32u * 1024u * 1024u;
+                                constexpr size_t kTailCap = 16u * 1024u * 1024u;
+                                constexpr size_t kSampleWin = 1u * 1024u * 1024u;
+                                constexpr size_t kSampleCount = 16u;
                                 constexpr size_t kChunk = 256u * 1024u;
                                 std::vector<uint8_t> buf(kChunk + 32u);
-                                size_t scanned = 0;
-                                size_t carry = 0;
+                                uint64_t totalScanned = 0;
+                                uint64_t rawMtlbHits = 0;
                                 uint64_t mtlbHits = 0;
                                 uint64_t firstMtlbOff = 0;
                                 uint64_t bcHits = 0;
                                 uint64_t firstBcOff = 0;
-                                std::fseek(fp, 0, SEEK_SET);
-                                while (scanned < kScanCap) {
-                                    const size_t want = std::min(kChunk, kScanCap - scanned);
-                                    const size_t got = std::fread(buf.data() + carry, 1, want, fp);
-                                    if (got == 0) break;
-                                    const size_t total = carry + got;
-                                    const uint64_t baseOff = static_cast<uint64_t>(scanned) - static_cast<uint64_t>(carry);
-                                    for (size_t p = 0; p + 24u <= total; ++p) {
-                                        if (buf[p] == 'M' && buf[p + 1] == 'T' && buf[p + 2] == 'L' && buf[p + 3] == 'B') {
-                                            uint16_t verMaj = 0;
-                                            uint64_t mSize = 0;
-                                            std::memcpy(&verMaj, buf.data() + p + 6, 2);
-                                            std::memcpy(&mSize, buf.data() + p + 16, 8);
-                                            const uint16_t majMasked = static_cast<uint16_t>(verMaj & 0x7FFFu);
-                                            if (majMasked >= 1u && majMasked <= 4u && mSize >= 64ULL && mSize <= e.size) {
-                                                if (mtlbHits == 0) firstMtlbOff = baseOff + p;
-                                                mtlbHits++;
+                                uint64_t zipHits = 0;
+                                uint64_t zstdHits = 0;
+                                uint64_t lz4Hits = 0;
+                                uint64_t gzipHits = 0;
+                                uint64_t bplistHits = 0;
+                                uint64_t riffHits = 0;
+                                uint64_t bkhdHits = 0;
+                                uint64_t firstContainerOff = 0;
+                                const char* firstContainerTag = "";
+                                auto scanRange = [&](uint64_t startOff, uint64_t len) {
+                                    if (startOff >= e.size || len == 0) return;
+                                    const uint64_t clampedLen = std::min<uint64_t>(len, e.size - startOff);
+                                    if (::fseeko(fp, static_cast<off_t>(startOff), SEEK_SET) != 0) return;
+                                    size_t carry = 0;
+                                    uint64_t done = 0;
+                                    while (done < clampedLen) {
+                                        const size_t want = static_cast<size_t>(std::min<uint64_t>(kChunk, clampedLen - done));
+                                        const size_t got = std::fread(buf.data() + carry, 1, want, fp);
+                                        if (got == 0) break;
+                                        const size_t total = carry + got;
+                                        const uint64_t baseOff = startOff + done - static_cast<uint64_t>(carry);
+                                        for (size_t p = 0; p + 24u <= total; ++p) {
+                                            const uint8_t b0 = buf[p];
+                                            if (b0 == 'M' && buf[p + 1] == 'T' && buf[p + 2] == 'L' && buf[p + 3] == 'B') {
+                                                rawMtlbHits++;
+                                                uint16_t verMaj = 0;
+                                                uint64_t mSize = 0;
+                                                std::memcpy(&verMaj, buf.data() + p + 6, 2);
+                                                std::memcpy(&mSize, buf.data() + p + 16, 8);
+                                                const uint16_t majMasked = static_cast<uint16_t>(verMaj & 0x7FFFu);
+                                                if (majMasked >= 1u && majMasked <= 4u && mSize >= 64ULL && mSize <= e.size) {
+                                                    if (mtlbHits == 0) firstMtlbOff = baseOff + p;
+                                                    mtlbHits++;
+                                                }
+                                            } else if ((b0 == 0xDE && buf[p + 1] == 0xC0 && buf[p + 2] == 0x17 && buf[p + 3] == 0x0B) ||
+                                                       (b0 == 'B' && buf[p + 1] == 'C' && buf[p + 2] == 0xC0 && buf[p + 3] == 0xDE)) {
+                                                if (bcHits == 0) firstBcOff = baseOff + p;
+                                                bcHits++;
+                                            } else if (b0 == 'P' && buf[p + 1] == 'K' && buf[p + 2] == 0x03 && buf[p + 3] == 0x04) {
+                                                if (zipHits == 0 && firstContainerOff == 0) { firstContainerOff = baseOff + p; firstContainerTag = "PK"; }
+                                                zipHits++;
+                                            } else if (b0 == 0x28 && buf[p + 1] == 0xB5 && buf[p + 2] == 0x2F && buf[p + 3] == 0xFD) {
+                                                if (zstdHits == 0 && firstContainerOff == 0) { firstContainerOff = baseOff + p; firstContainerTag = "zstd"; }
+                                                zstdHits++;
+                                            } else if (b0 == 0x04 && buf[p + 1] == 0x22 && buf[p + 2] == 0x4D && buf[p + 3] == 0x18) {
+                                                if (lz4Hits == 0 && firstContainerOff == 0) { firstContainerOff = baseOff + p; firstContainerTag = "lz4"; }
+                                                lz4Hits++;
+                                            } else if (b0 == 0x1F && buf[p + 1] == 0x8B && buf[p + 2] == 0x08 && buf[p + 3] == 0x00) {
+                                                gzipHits++;
+                                            } else if (b0 == 'b' && buf[p + 1] == 'p' && buf[p + 2] == 'l' && buf[p + 3] == 'i' &&
+                                                       buf[p + 4] == 's' && buf[p + 5] == 't' && buf[p + 6] == '0' && buf[p + 7] == '0') {
+                                                bplistHits++;
+                                            } else if (b0 == 'R' && buf[p + 1] == 'I' && buf[p + 2] == 'F' && buf[p + 3] == 'F') {
+                                                riffHits++;
+                                            } else if (b0 == 'B' && buf[p + 1] == 'K' && buf[p + 2] == 'H' && buf[p + 3] == 'D') {
+                                                bkhdHits++;
                                             }
-                                        } else if ((buf[p] == 0xDE && buf[p + 1] == 0xC0 && buf[p + 2] == 0x17 && buf[p + 3] == 0x0B) ||
-                                                   (buf[p] == 'B' && buf[p + 1] == 'C' && buf[p + 2] == 0xC0 && buf[p + 3] == 0xDE)) {
-                                            if (bcHits == 0) firstBcOff = baseOff + p;
-                                            bcHits++;
+                                        }
+                                        done += got;
+                                        totalScanned += got;
+                                        if (total >= 24u) {
+                                            carry = 24u;
+                                            std::memmove(buf.data(), buf.data() + total - carry, carry);
+                                        } else {
+                                            carry = total;
                                         }
                                     }
-                                    scanned += got;
-                                    if (total >= 24u) {
-                                        carry = 24u;
-                                        std::memmove(buf.data(), buf.data() + total - carry, carry);
-                                    } else {
-                                        carry = total;
+                                };
+                                scanRange(0ULL, kPrefixCap);
+                                if (e.size > kPrefixCap + kTailCap) {
+                                    const uint64_t midStart = kPrefixCap;
+                                    const uint64_t midSpan = e.size - kPrefixCap - kTailCap;
+                                    const uint64_t stride = midSpan / kSampleCount;
+                                    for (size_t wi = 0; wi < kSampleCount; ++wi) {
+                                        const uint64_t off = midStart + stride * static_cast<uint64_t>(wi);
+                                        scanRange(off, kSampleWin);
                                     }
+                                    scanRange(e.size - kTailCap, kTailCap);
+                                } else if (e.size > kPrefixCap) {
+                                    scanRange(kPrefixCap, e.size - kPrefixCap);
                                 }
                                 std::fclose(fp);
-                                bl << "  Prefix scan (" << (scanned / (1024ULL * 1024ULL)) << "MB): validMTLB="
-                                   << mtlbHits;
+                                bl << "  Deep scan " << e.name << " (" << (totalScanned / (1024ULL * 1024ULL))
+                                   << "MB/" << (e.size / (1024ULL * 1024ULL)) << "MB): validMTLB=" << mtlbHits
+                                   << " rawMTLB=" << rawMtlbHits;
                                 if (mtlbHits > 0) bl << " (first@0x" << std::hex << firstMtlbOff << std::dec << ")";
                                 bl << " | bcWrap=" << bcHits;
                                 if (bcHits > 0) bl << " (first@0x" << std::hex << firstBcOff << std::dec << ")";
+                                bl << " | zip=" << zipHits << " zstd=" << zstdHits << " lz4=" << lz4Hits
+                                   << " gz=" << gzipHits << " bplist=" << bplistHits
+                                   << " riff=" << riffHits << " bkhd=" << bkhdHits;
+                                if (firstContainerOff > 0) {
+                                    bl << " (1st=" << firstContainerTag << "@0x" << std::hex << firstContainerOff << std::dec << ")";
+                                }
                                 bl << "\n";
                             }
                             break;
                         }
+                    }
+                    // Scan mapped Mach-O binary segments for embedded MTLB / bitcode / shader strings
+                    if (gCpu.memoryBase() != nullptr && !img.segments.empty()) {
+                        const uint8_t* mBase = gCpu.memoryBase();
+                        const size_t mSize = gCpu.memorySize();
+                        uint64_t binRawMtlb = 0;
+                        uint64_t binValidMtlb = 0;
+                        uint64_t binFirstMtlb = 0;
+                        uint64_t binBcHits = 0;
+                        uint64_t binMetallibStr = 0;
+                        uint64_t binAirStr = 0;
+                        for (const auto& seg : img.segments) {
+                            if (seg.vmAddr >= mSize || seg.fileSize == 0) continue;
+                            const uint64_t segLen = std::min<uint64_t>(seg.fileSize, mSize - seg.vmAddr);
+                            if (segLen < 24ULL) continue;
+                            const uint8_t* sp = mBase + seg.vmAddr;
+                            for (uint64_t p = 0; p + 24ULL <= segLen; ++p) {
+                                const uint8_t b0 = sp[p];
+                                if (b0 == 'M' && sp[p + 1] == 'T' && sp[p + 2] == 'L' && sp[p + 3] == 'B') {
+                                    binRawMtlb++;
+                                    uint16_t verMaj = 0;
+                                    uint64_t szField = 0;
+                                    std::memcpy(&verMaj, sp + p + 6, 2);
+                                    std::memcpy(&szField, sp + p + 16, 8);
+                                    const uint16_t majMasked = static_cast<uint16_t>(verMaj & 0x7FFFu);
+                                    if (majMasked >= 1u && majMasked <= 4u && szField >= 64ULL && szField <= segLen) {
+                                        if (binValidMtlb == 0) binFirstMtlb = seg.vmAddr + p;
+                                        binValidMtlb++;
+                                    }
+                                } else if ((b0 == 0xDE && sp[p + 1] == 0xC0 && sp[p + 2] == 0x17 && sp[p + 3] == 0x0B) ||
+                                           (b0 == 'B' && sp[p + 1] == 'C' && sp[p + 2] == 0xC0 && sp[p + 3] == 0xDE)) {
+                                    binBcHits++;
+                                } else if (b0 == 'm' && p + 8ULL <= segLen &&
+                                           std::memcmp(sp + p, "metallib", 8) == 0) {
+                                    binMetallibStr++;
+                                } else if (b0 == 'a' && p + 5ULL <= segLen &&
+                                           std::memcmp(sp + p, "air64", 5) == 0) {
+                                    binAirStr++;
+                                }
+                            }
+                        }
+                        bl << "  Mach-O shader scan: validMTLB=" << binValidMtlb
+                           << " rawMTLB=" << binRawMtlb;
+                        if (binValidMtlb > 0) bl << " (first@0x" << std::hex << binFirstMtlb << std::dec << ")";
+                        bl << " | bcWrap=" << binBcHits
+                           << " | \"metallib\"=" << binMetallibStr
+                           << " | \"air64\"=" << binAirStr << "\n";
                     }
                     out += bl.str();
                 }
@@ -3727,10 +3850,37 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ds << std::setfill(' ') << std::dec << "\n";
             out += ds.str();
         };
-        dumpWindow("0x2ec8bb4", 0x2ec8bb4ULL, 16u);
-        dumpWindow("0x42108", 0x42108ULL, 12u);
-        dumpWindow("0x24d294", 0x24d294ULL, 12u);
-        dumpWindow("0x184a80", 0x184a80ULL, 12u);
+        dumpWindow("0x2ec8bf4", 0x2ec8bf4ULL, 16u);
+        dumpWindow("0x11448", 0x11448ULL, 12u);
+        dumpWindow("0x5f084", 0x5f084ULL, 12u);
+        dumpWindow("0x707cc", 0x707ccULL, 12u);
+        auto dumpGlobalU64 = [&](const char* label, uint64_t addr) {
+            if (addr + 8u > gCpu.memorySize()) return;
+            uint64_t val = 0;
+            std::memcpy(&val, gCpu.memoryBase() + addr, 8);
+            std::ostringstream gs;
+            gs << "  -> InitTrap global " << label << "@0x" << std::hex << addr
+               << " = 0x" << val << std::dec << "\n";
+            out += gs.str();
+        };
+        auto dumpAscii = [&](const char* label, uint64_t addr) {
+            if (addr + 4u > gCpu.memorySize()) return;
+            std::string s;
+            const size_t maxLen = std::min<size_t>(80u, gCpu.memorySize() - static_cast<size_t>(addr));
+            for (size_t i = 0; i < maxLen; ++i) {
+                const uint8_t c = gCpu.memoryBase()[addr + i];
+                if (c == 0) break;
+                s.push_back((c >= 32 && c < 127) ? static_cast<char>(c) : '.');
+            }
+            std::ostringstream ss;
+            ss << "  -> InitTrap str " << label << "@0x" << std::hex << addr << std::dec
+               << " = \"" << s << "\"\n";
+            out += ss.str();
+        };
+        dumpGlobalU64("g_2ec8bb4_ptr", 0xe1f3950ULL);
+        dumpGlobalU64("g_2ec8bb4_obj", 0xe1f3958ULL);
+        dumpAscii("0xae62bda", 0xae62bdaULL);
+        dumpAscii("0xace058a", 0xace058aULL);
     }
     if (hleCtx.heapBigAllocCount > 0) {
         std::ostringstream bs;

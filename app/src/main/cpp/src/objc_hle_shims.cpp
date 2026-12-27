@@ -554,6 +554,7 @@ struct GuestFdEntry {
     int hostFd = -1;
     bool writable = false;
     bool ownsHostFd = true;
+    std::string label;
 };
 
 struct GuestFileEntry {
@@ -594,6 +595,7 @@ uint64_t gVfsSeekCalls = 0;
 uint64_t gVfsFstatCalls = 0;
 uint64_t gVfsOpenLogs = 0;
 uint64_t gVfsFopenLogs = 0;
+uint64_t gVfsIoLogs = 0;
 uint64_t gCurrentThreadLogCount = 0;
 
 void setGuestErrno(HleDispatchContext& ctx, int errVal) {
@@ -700,13 +702,13 @@ void writeDarwinStat(uint8_t* mem, size_t memSize, uint64_t stBuf, const struct 
     std::memcpy(mem + stBuf + 112, &blksize, 4);  // Darwin arm64 st_blksize
 }
 
-int allocGuestFdSlot(int hostFd, bool writable, bool ownsHostFd) {
+int allocGuestFdSlot(int hostFd, bool writable, bool ownsHostFd, const std::string& label = "") {
     if (gGuestFds.size() >= kMaxGuestHandles) return -1;
     int gfd = gNextGuestFd++;
     while (gfd < kGuestFdBase || gGuestFds.find(gfd) != gGuestFds.end()) {
         gfd = (gNextGuestFd >= 1024) ? kGuestFdBase : gNextGuestFd++;
     }
-    gGuestFds[gfd] = GuestFdEntry{hostFd, writable, ownsHostFd};
+    gGuestFds[gfd] = GuestFdEntry{hostFd, writable, ownsHostFd, label};
     return gfd;
 }
 
@@ -761,6 +763,7 @@ void resetGuestVfs() {
     gVfsFstatCalls = 0;
     gVfsOpenLogs = 0;
     gVfsFopenLogs = 0;
+    gVfsIoLogs = 0;
     gCurrentThreadLogCount = 0;
 }
 
@@ -2941,7 +2944,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
             return true;
         }
-        const int gfd = allocGuestFdSlot(hostFd, wantsWrite, true);
+        const size_t slashPos = p.find_last_of('/');
+        const std::string shortLabel = (slashPos != std::string::npos) ? p.substr(slashPos + 1) : p;
+        const int gfd = allocGuestFdSlot(hostFd, wantsWrite, true, shortLabel);
         if (gfd < 0) {
             ::close(hostFd);
             gVfsOpenFail++;
@@ -3068,6 +3073,18 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         gVfsReadCalls++;
         gVfsBytesRead += static_cast<uint64_t>(n);
+        if (gVfsIoLogs < 12u) {
+            std::ostringstream ios;
+            ios << "HLE _read(fd=" << static_cast<int>(st.x[0]) << " \"" << entry->label
+                << "\", n=" << n << "/" << count << ") head:";
+            const size_t show = std::min<size_t>(8u, static_cast<size_t>(n));
+            for (size_t i = 0; i < show; ++i) {
+                ios << " " << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(mem[buf + i]);
+            }
+            ios << std::setfill(' ') << std::dec;
+            logHle(ctx, ios.str());
+            gVfsIoLogs++;
+        }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
         return true;
     }
@@ -3134,6 +3151,19 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         gVfsReadCalls++;
         gVfsBytesRead += static_cast<uint64_t>(n);
+        if (gVfsIoLogs < 12u) {
+            std::ostringstream ios;
+            ios << "HLE _pread(fd=" << static_cast<int>(st.x[0]) << " \"" << entry->label
+                << "\", off=0x" << std::hex << static_cast<uint64_t>(offset) << std::dec
+                << ", n=" << n << "/" << count << ") head:";
+            const size_t show = std::min<size_t>(8u, static_cast<size_t>(n));
+            for (size_t i = 0; i < show; ++i) {
+                ios << " " << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(mem[buf + i]);
+            }
+            ios << std::setfill(' ') << std::dec;
+            logHle(ctx, ios.str());
+            gVfsIoLogs++;
+        }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
         return true;
     }
@@ -3188,6 +3218,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             setGuestErrno(ctx, errno);
             ctx.cpu.resumeFromShim(static_cast<uint64_t>(-1));
             return true;
+        }
+        if (gVfsIoLogs < 12u) {
+            std::ostringstream ios;
+            ios << "HLE _lseek(fd=" << static_cast<int>(st.x[0]) << " \"" << entry->label
+                << "\", off=0x" << std::hex << static_cast<uint64_t>(offset) << std::dec
+                << ", w=" << whence << ") -> 0x" << std::hex << static_cast<uint64_t>(pos) << std::dec;
+            logHle(ctx, ios.str());
+            gVfsIoLogs++;
         }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(pos)));
         return true;
@@ -7924,13 +7962,35 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "setDrawableProperties:") { ctx.runtime.setObjProp(rx, "drawProps", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "drawableProperties") { uint64_t v = 0; ctx.runtime.getObjProp(rx, "drawProps", v); ctx.cpu.resumeFromShim(v); return true; }
-        if (selStr == "setPixelFormat:") { ctx.runtime.setObjProp(rx, "pixFmt", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "setPixelFormat:") {
+            ctx.runtime.setObjProp(rx, "pixFmt", st.x[2]);
+            if (ctx.mtlCommitCount < 4u) {
+                logHle(ctx, "HLE [" + rxDesc + " setPixelFormat:" + std::to_string(st.x[2]) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "pixelFormat") { uint64_t v = 80; ctx.runtime.getObjProp(rx, "pixFmt", v); ctx.cpu.resumeFromShim(v); return true; }
-        if (selStr == "setFramebufferOnly:") { ctx.runtime.setObjProp(rx, "fbOnly", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "setFramebufferOnly:") {
+            ctx.runtime.setObjProp(rx, "fbOnly", st.x[2] & 1ULL);
+            if (ctx.mtlCommitCount < 4u) {
+                logHle(ctx, "HLE [" + rxDesc + " setFramebufferOnly:" + std::to_string(st.x[2] & 1ULL) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "framebufferOnly") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "fbOnly", v); ctx.cpu.resumeFromShim(v); return true; }
         if (selStr == "setDrawableSize:") {
-            ctx.runtime.setObjDoubleProp(rx, "dw", ctx.cpu.getDoubleReg(0));
-            ctx.runtime.setObjDoubleProp(rx, "dh", ctx.cpu.getDoubleReg(1));
+            const double dw = ctx.cpu.getDoubleReg(0);
+            const double dh = ctx.cpu.getDoubleReg(1);
+            ctx.runtime.setObjDoubleProp(rx, "dw", dw);
+            ctx.runtime.setObjDoubleProp(rx, "dh", dh);
+            if (ctx.mtlCommitCount < 4u) {
+                std::ostringstream ds;
+                ds << "HLE [" << rxDesc << " setDrawableSize:" << std::fixed << std::setprecision(1)
+                   << dw << "x" << dh << "]";
+                logHle(ctx, ds.str());
+            }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -7962,7 +8022,14 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        if (selStr == "setMaximumDrawableCount:") { ctx.runtime.setObjProp(rx, "maxDraw", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "setMaximumDrawableCount:") {
+            ctx.runtime.setObjProp(rx, "maxDraw", st.x[2]);
+            if (ctx.mtlCommitCount < 4u) {
+                logHle(ctx, "HLE [" + rxDesc + " setMaximumDrawableCount:" + std::to_string(st.x[2]) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "maximumDrawableCount") { uint64_t v = 3; ctx.runtime.getObjProp(rx, "maxDraw", v); ctx.cpu.resumeFromShim(v); return true; }
         if (selStr == "setDisplaySyncEnabled:") { ctx.runtime.setObjProp(rx, "vsync", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
         if (selStr == "displaySyncEnabled") { uint64_t v = 1; ctx.runtime.getObjProp(rx, "vsync", v); ctx.cpu.resumeFromShim(v); return true; }
@@ -8272,6 +8339,16 @@ bool tryHandleExtendedObjcMsgSend(
         instCls == "MTLStencilDescriptor" || instCls == "MTLVertexDescriptor" ||
         instCls == "MTLCompileOptions" || instCls == "MTLCaptureManager" ||
         instCls == "MTLDepthStencilState" || instCls == "MTLSamplerState") {
+        if (instCls == "MTLTexture" &&
+            (selStr == "newTextureViewWithPixelFormat:" ||
+             selStr == "newTextureViewWithPixelFormat:textureType:levels:slices:")) {
+            if (ctx.mtlCommitCount < 4u) {
+                logHle(ctx, "HLE [MTLTexture " + selStr + " fmt=" + std::to_string(st.x[2]) +
+                       "] -> nil (texture view unimplemented)");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "init") { ctx.cpu.resumeFromShim(rx); return true; }
         if (selStr.rfind("set", 0) == 0 && selStr.size() > 4 && selStr.back() == ':') {
             std::string key = selStr.substr(3, selStr.size() - 4);
