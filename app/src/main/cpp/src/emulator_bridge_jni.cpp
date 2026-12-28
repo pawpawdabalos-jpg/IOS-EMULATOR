@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r22 (coop-rr-v22 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r23 (coop-rr-v23 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v22 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON\n";
+    out += "EngineRev: coop-rr-v23 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -2450,6 +2450,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             rec.stepsExecuted += done;
             rec.lastPc = gCpu.state().pc;
         } else {
+            if (stepsSinceTimedWake >= kTimedWakeIntervalSteps) {
+                stepsSinceTimedWake = 0;
+                wakeTimedCondWaiters();
+            }
+            if (mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap &&
+                !gCpu.state().halted &&
+                (hleCtx.coopYieldRequested ||
+                 (hleCtx.currentHeldMutexCount == 0 &&
+                  (stepsSinceMainYield >= kMainYieldIntervalSteps ||
+                   (timeQueryCount - timeQueriesAtLastYield) >= kMainYieldTimeQueries)))) {
+                hleCtx.coopYieldRequested = false;
+                if (trySwitchToNextWorker()) {
+                    continue;
+                }
+                stepsSinceMainYield = 0;
+                timeQueriesAtLastYield = timeQueryCount;
+            }
             const int remMain = std::max(1, limit - (mainStepsExecuted + workerStepsTotal));
             const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remMain));
             const uint64_t samplePage = gCpu.state().pc & ~0xFFFULL;
@@ -4628,9 +4645,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("DebugMsg spin 0x15a50", 0x15a50ULL, 0x15a90ULL);
         dumpRange("InitNullW PC 0x24d2b0", 0x24d2b0ULL, 0x24d310ULL);
         dumpRange("InitNullW LR 0x2b9490", 0x2b9490ULL, 0x2b94e0ULL);
+        dumpRange("JobMgr ctor 0x24da34", 0x24da34ULL, 0x24dab0ULL);
+        dumpRange("PumpJobs entry 0x2b5dd0", 0x2b5dd0ULL, 0x2b5e20ULL);
         dumpRange("MainLoop head 0x2b5ea0", 0x2b5ea0ULL, 0x2b5f20ULL);
         dumpRange("MainLoop tail 0x2b62d0", 0x2b62d0ULL, 0x2b6340ULL);
         dumpRange("MainCaller 0x2eef210", 0x2eef210ULL, 0x2eef2a0ULL);
+        dumpRange("Caller 0x2eef380", 0x2eef380ULL, 0x2eef410ULL);
+        dumpRange("Caller 0x2ecb060", 0x2ecb060ULL, 0x2ecb0e0ULL);
+        dumpRange("CondWaitHelper 0x16000", 0x16000ULL, 0x16050ULL);
         constexpr uint64_t kQueueObjAddr = 0x20034640ULL;
         if (kQueueObjAddr + 128ULL <= msz) {
             std::ostringstream qd;
@@ -4646,6 +4668,31 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             qd << std::dec;
             out += qd.str();
+        }
+        {
+            uint64_t appStatePtr = 0;
+            uint64_t jobMgrPtr = 0;
+            if (0xbf5b5d8ULL + 8ULL <= msz) {
+                std::memcpy(&appStatePtr, mem + 0xbf5b5d0ULL, 8);
+                std::memcpy(&jobMgrPtr, mem + 0xbf5b5d8ULL, 8);
+            }
+            std::ostringstream aps;
+            aps << "  -> Globals: g_AppState(*(0xbf5b5d0))=0x" << std::hex << appStatePtr
+                << " g_JobMgr(*(0xbf5b5d8))=0x" << jobMgrPtr;
+            if (appStatePtr >= 0x1000ULL && appStatePtr + 0x98b4ULL <= msz) {
+                uint32_t f8d88 = 0, f8d98 = 0;
+                uint8_t f9478 = 0, f98b0 = 0;
+                std::memcpy(&f8d88, mem + appStatePtr + 0x8d88ULL, 4);
+                std::memcpy(&f8d98, mem + appStatePtr + 0x8d98ULL, 4);
+                f9478 = mem[appStatePtr + 0x9478ULL];
+                f98b0 = mem[appStatePtr + 0x98b0ULL];
+                aps << " | +0x8d88=" << std::dec << f8d88
+                    << " +0x8d98(mainTid)=0x" << std::hex << f8d98
+                    << " +0x9478=" << std::dec << static_cast<unsigned>(f9478)
+                    << " +0x98b0(waitFlag)=" << static_cast<unsigned>(f98b0);
+            }
+            aps << "\n";
+            out += aps.str();
         }
         {
             const auto& msRef = (activeCoopIdx >= 0) ? mainSaved.cpu : gCpu.state();
@@ -4669,13 +4716,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 ? coopWorkers[static_cast<size_t>(dlCoopWorkerIdx)].state : -1;
             const uint64_t dlSteps = (dlCoopWorkerIdx >= 0 && static_cast<size_t>(dlCoopWorkerIdx) < coopWorkers.size())
                 ? hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(dlCoopWorkerIdx)].spawnIdx].stepsExecuted : 0ULL;
+            const uint32_t mainHeld = (activeCoopIdx >= 0) ? mainSaved.heldMutexCount : hleCtx.currentHeldMutexCount;
             mrs << "  -> CADisplayLink state: idx=" << dlCoopWorkerIdx
                 << " state=" << dlState
                 << " dlSteps=" << dlSteps
                 << " paused=" << (gRuntime.isDisplayLinkPaused() ? 1 : 0)
                 << " nextTickMain=" << nextDlTickMainSteps
                 << " mainSteps=" << mainStepsExecuted
-                << " wkSteps=" << workerStepsTotal << "/" << kWorkerTotalCap << "\n";
+                << " wkSteps=" << workerStepsTotal << "/" << kWorkerTotalCap
+                << " mainHeldMtx=" << mainHeld
+                << " sinceYield=" << stepsSinceMainYield
+                << " tqDelta=" << (timeQueryCount - timeQueriesAtLastYield);
+            int shownMtx = 0;
+            for (const auto& kv : hleCtx.coopMutexes) {
+                if (kv.second.ownerTid == 0x102ULL && kv.second.depth > 0) {
+                    if (shownMtx == 0) mrs << " owned=";
+                    else mrs << ",";
+                    mrs << "0x" << std::hex << kv.first << "(d" << std::dec << kv.second.depth << ")";
+                    if (++shownMtx >= 4) break;
+                }
+            }
+            mrs << "\n";
             out += mrs.str();
         }
         for (size_t wi = 0; wi < coopWorkers.size(); ++wi) {
