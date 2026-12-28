@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r19 (coop-rr-v19 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r20 (coop-rr-v20 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v19 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/32M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON\n";
+    out += "EngineRev: coop-rr-v20 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1406,6 +1406,31 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 continue;
             }
             if (lifecycleStage == 1) {
+                lifecycleStage = 2;
+                if (tryDispatchRootVcSelector("viewWillAppear:", 0)) return true;
+                continue;
+            }
+            if (lifecycleStage == 2) {
+                lifecycleStage = 3;
+                if (tryDispatchRootVcSelector("viewDidAppear:", 0)) return true;
+                continue;
+            }
+            if (lifecycleStage == 3) {
+                lifecycleStage = 4;
+                const uint64_t activeImp = (appDelegateClassPtr != 0)
+                    ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
+                    : 0;
+                if (activeImp != 0 && activeImp + 4 <= gCpu.memorySize()) {
+                    std::ostringstream lc;
+                    lc << "=== UIApplicationMain -> dispatching -[" << appDelegateClassName
+                       << " applicationDidBecomeActive:] @ IMP=0x" << std::hex << activeImp << std::dec << " ===\n";
+                    out += lc.str();
+                    gCpu.enterMethod(activeImp, appDelegateHandle, 0, uiAppHandle, 0);
+                    return true;
+                }
+                continue;
+            }
+            if (lifecycleStage == 4) {
                 loko2k::IosRuntime::PendingThreadEntry pe{};
                 if (spawnedThreadCount < kMaxSpawnedThreads && gRuntime.popPendingThread(pe)) {
                     std::string tgtCls;
@@ -1435,32 +1460,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     }
                     continue;
                 }
-                lifecycleStage = 2;
-                continue;
-            }
-            if (lifecycleStage == 2) {
-                lifecycleStage = 3;
-                if (tryDispatchRootVcSelector("viewWillAppear:", 0)) return true;
-                continue;
-            }
-            if (lifecycleStage == 3) {
-                lifecycleStage = 4;
-                if (tryDispatchRootVcSelector("viewDidAppear:", 0)) return true;
-                continue;
-            }
-            if (lifecycleStage == 4) {
                 lifecycleStage = 5;
-                const uint64_t activeImp = (appDelegateClassPtr != 0)
-                    ? findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), appDelegateClassPtr, "applicationDidBecomeActive:")
-                    : 0;
-                if (activeImp != 0 && activeImp + 4 <= gCpu.memorySize()) {
-                    std::ostringstream lc;
-                    lc << "=== UIApplicationMain -> dispatching -[" << appDelegateClassName
-                       << " applicationDidBecomeActive:] @ IMP=0x" << std::hex << activeImp << std::dec << " ===\n";
-                    out += lc.str();
-                    gCpu.enterMethod(activeImp, appDelegateHandle, 0, uiAppHandle, 0);
-                    return true;
-                }
                 continue;
             }
             if (lifecycleStage == 5) {
@@ -1614,7 +1614,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr size_t kMainYieldTimeQueries = 128u;
     const int kWorkerTotalCap = limit / 2;
     constexpr uint64_t kPerWorkerSpinCap = 4000000ULL;
-    constexpr uint64_t kActiveWorkerSpinCap = 32000000ULL;
+    constexpr uint64_t kActiveWorkerSpinCap = 16000000ULL;
+    bool dlCoopSpawned = false;
     auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
         if (rec.threadName.find("Render") != std::string::npos || rec.wakeCount >= 64ULL) {
             return kActiveWorkerSpinCap;
@@ -1733,8 +1734,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             ct.cpu.sp = stackTop;
             ct.cpu.pc = rec.startFn;
             ct.cpu.x[0] = rec.arg;
-            ct.cpu.x[1] = 0;
-            ct.cpu.x[2] = 0;
+            ct.cpu.x[1] = rec.initX1;
+            ct.cpu.x[2] = rec.initX2;
             ct.cpu.x[3] = 0;
             ct.cpu.x[29] = 0;
             ct.cpu.x[30] = 0; // return sentinel
@@ -1806,6 +1807,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     auto trySwitchToNextWorker = [&](uint64_t preferTid = 0, bool allowWrapToStart = true) -> bool {
         if (inInitPhase || workerStepsTotal >= kWorkerTotalCap) return false;
+        if (!dlCoopSpawned && vcmainLoopActive && !gRuntime.isDisplayLinkPaused() &&
+            gRuntime.displayLinkTarget() != 0 && !gRuntime.displayLinkSelectorName().empty()) {
+            const uint64_t dlTarget = gRuntime.displayLinkTarget();
+            const std::string& dlSel = gRuntime.displayLinkSelectorName();
+            std::string tgtCls;
+            uint64_t tgtClsPtr = 0;
+            if (gRuntime.lookupObjectInstance(dlTarget, tgtCls, tgtClsPtr) && tgtClsPtr != 0) {
+                const uint64_t tickImp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, dlSel);
+                if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
+                    dlCoopSpawned = true;
+                    displayLinkTickCount++;
+                    loko2k::SpawnedThreadRecord dlRec{};
+                    dlRec.startFn = tickImp;
+                    dlRec.arg = dlTarget;
+                    dlRec.initX1 = gRuntime.displayLinkSelectorPtr();
+                    dlRec.initX2 = gRuntime.displayLinkHandle();
+                    dlRec.threadName = "CADisplayLink";
+                    dlRec.state = 0;
+                    hleCtx.spawnedThreads.push_back(dlRec);
+                    std::ostringstream dlc;
+                    dlc << "=== CADisplayLink coop tick #1 -> spawning -[" << tgtCls << " " << dlSel
+                        << "] @ IMP=0x" << std::hex << tickImp << std::dec << " ===\n";
+                    out += dlc.str();
+                }
+            }
+        }
         flushCoopSyncEvents();
         materializeCoopWorkers();
         if (coopWorkers.empty()) return false;
@@ -3230,6 +3257,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             const uint64_t rx = gCpu.state().x[0];
                             const uint64_t sel = gCpu.state().x[1];
                             const std::string selStr = readGuestCString(gCpu.memoryBase(), gCpu.memorySize(), sel, 128);
+                            if (!inInitPhase && !selStr.empty()) {
+                                auto oit = hleCtx.objcSelCounts.find(selStr);
+                                if (oit != hleCtx.objcSelCounts.end()) {
+                                    oit->second++;
+                                } else if (hleCtx.objcSelCounts.size() < 128u) {
+                                    hleCtx.objcSelCounts.emplace(selStr, 1u);
+                                }
+                            }
                             const bool isSuper = (sym.name == "_objc_msgSendSuper" || sym.name == "_objc_msgSendSuper2");
                             if (!isSuper && rx == 0) {
                                 // Real libobjc.A.dylib ARM64 ABI: messaging nil is a no-op returning 0 / 0.0
@@ -4191,12 +4226,26 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 [](const auto& a, const auto& b) { return a.second > b.second; });
             std::ostringstream ms;
             ms << "  -> Metal selector X-ray (" << sorted.size() << " uniq):";
-            const size_t showN = std::min<size_t>(24u, sorted.size());
+            const size_t showN = std::min<size_t>(64u, sorted.size());
             for (size_t i = 0; i < showN; ++i) {
                 ms << " " << sorted[i].first << "=" << sorted[i].second;
             }
             ms << "\n";
             out += ms.str();
+        }
+        if (!hleCtx.objcSelCounts.empty()) {
+            std::vector<std::pair<std::string, size_t>> sorted(
+                hleCtx.objcSelCounts.begin(), hleCtx.objcSelCounts.end());
+            std::sort(sorted.begin(), sorted.end(),
+                [](const auto& a, const auto& b) { return a.second > b.second; });
+            std::ostringstream os;
+            os << "  -> ObjC selector X-ray (" << sorted.size() << " uniq):";
+            const size_t showN = std::min<size_t>(24u, sorted.size());
+            for (size_t i = 0; i < showN; ++i) {
+                os << " " << sorted[i].first << "=" << sorted[i].second;
+            }
+            os << "\n";
+            out += os.str();
         }
         if (!hleCtx.mtlCatchallCounts.empty()) {
             std::vector<std::pair<std::string, size_t>> sorted(
@@ -4515,6 +4564,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const std::string vfsSummary = loko2k::formatGuestVfsSummary();
         if (!vfsSummary.empty()) out += "  -> " + vfsSummary + "\n";
         loko2k::resetGuestVfs();
+    }
+    {
+        const uint64_t walkFpStart = (activeCoopIdx >= 0) ? mainSaved.cpu.x[29] : gCpu.state().x[29];
+        const uint64_t walkLrStart = (activeCoopIdx >= 0) ? mainSaved.cpu.x[30] : gCpu.state().x[30];
+        std::ostringstream bt;
+        bt << "  -> Main FP backtrace: LR=0x" << std::hex << walkLrStart;
+        uint64_t fp = walkFpStart;
+        const size_t memSz = gCpu.memorySize();
+        for (int frame = 0; frame < 8; ++frame) {
+            if (fp < 0x1000ULL || fp + 16ULL > memSz || (fp & 7ULL) != 0ULL) break;
+            uint64_t nextFp = 0;
+            uint64_t retLr = 0;
+            std::memcpy(&nextFp, gCpu.memoryBase() + fp, 8);
+            std::memcpy(&retLr, gCpu.memoryBase() + fp + 8ULL, 8);
+            if (retLr == 0ULL) break;
+            bt << " <- 0x" << retLr;
+            if (nextFp <= fp) break;
+            fp = nextFp;
+        }
+        bt << std::dec << "\n";
+        out += bt.str();
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
     gCpu.shutdown();

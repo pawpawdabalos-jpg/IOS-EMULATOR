@@ -265,6 +265,8 @@ struct CoopMutexState {
 struct SpawnedThreadRecord {
     uint64_t startFn = 0;
     uint64_t arg = 0;
+    uint64_t initX1 = 0;
+    uint64_t initX2 = 0;
     uint64_t guestEntry70 = 0;
     uint64_t stackSize38 = 0;
     uint64_t tidHandle = 0;
@@ -327,6 +329,7 @@ struct HleDispatchContext {
     std::vector<PendingMtlHandler> mtlReadyHandlers;
     std::unordered_map<std::string, size_t> mtlSelectorCounts;
     std::unordered_map<std::string, size_t> mtlCatchallCounts;
+    std::unordered_map<std::string, size_t> objcSelCounts;
     std::vector<GuestFreeBlock> heapFreeList;
     size_t heapFreeCount = 0;
     size_t heapReusedCount = 0;
