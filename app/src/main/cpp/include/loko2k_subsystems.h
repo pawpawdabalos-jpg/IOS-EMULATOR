@@ -373,6 +373,7 @@ struct HleDispatchContext {
     std::string lastMainMtx3bBt;
     std::string lastMainMtx3bUnlockBt;
     std::string lastMainMtxD3Bt;
+    std::string lastMainMtx208Bt;
     std::string lastWorkerMtx3bBt;
     size_t mainMtx3bLockCount = 0;
     size_t mainMtx3bUnlockCount = 0;

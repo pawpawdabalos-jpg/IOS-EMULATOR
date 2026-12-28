@@ -1180,6 +1180,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                             } else if (mtx == 0xd3778f0ULL) {
                                 ctx.mainMtxD3LockCount++;
                                 ctx.lastMainMtxD3Bt = captureBt();
+                            } else if (mtx == 0x20800c08ULL) {
+                                ctx.lastMainMtx208Bt = captureBt();
                             }
                         }
                         ctx.cpu.resumeFromShim(0);
