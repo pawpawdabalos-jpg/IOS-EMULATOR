@@ -3132,6 +3132,13 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         gVfsWriteCalls++;
         gVfsBytesWritten += static_cast<uint64_t>(n);
+        if (n > 0) {
+            static size_t anyWriteLogs = 0;
+            if (anyWriteLogs < 6u) {
+                anyWriteLogs++;
+                logHle(ctx, "HLE _write(\"" + entry->label + "\", " + std::to_string(n) + "B)");
+            }
+        }
         if (n > 0 && (entry->label.find(".cfg") != std::string::npos || entry->label.find(".CFG") != std::string::npos)) {
             static size_t cfgWriteLogs = 0;
             if (cfgWriteLogs < 4u) {
@@ -3221,6 +3228,26 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         gVfsWriteCalls++;
         gVfsBytesWritten += static_cast<uint64_t>(n);
+        if (n > 0) {
+            static size_t anyPwriteLogs = 0;
+            if (anyPwriteLogs < 8u) {
+                anyPwriteLogs++;
+                std::ostringstream pws;
+                pws << "HLE _pwrite(\"" << entry->label << "\", off=0x" << std::hex << static_cast<uint64_t>(offset)
+                    << std::dec << ", " << n << "B)";
+                if (entry->label.find(".cfg") != std::string::npos || entry->label.find(".CFG") != std::string::npos) {
+                    const size_t peekN = std::min<size_t>(256u, static_cast<size_t>(n));
+                    std::string ascii;
+                    ascii.reserve(peekN);
+                    for (size_t pi = 0; pi < peekN; ++pi) {
+                        const uint8_t ch = mem[buf + pi];
+                        ascii.push_back((ch >= 32u && ch < 127u) ? static_cast<char>(ch) : (ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : '.'));
+                    }
+                    pws << " ascii=\"" << ascii << "\"";
+                }
+                logHle(ctx, pws.str());
+            }
+        }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
         return true;
     }

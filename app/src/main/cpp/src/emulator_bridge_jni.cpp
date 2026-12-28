@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r20 (coop-rr-v20 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r21 (coop-rr-v21 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v20 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON\n";
+    out += "EngineRev: coop-rr-v21 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1616,6 +1616,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr uint64_t kPerWorkerSpinCap = 4000000ULL;
     constexpr uint64_t kActiveWorkerSpinCap = 16000000ULL;
     bool dlCoopSpawned = false;
+    int dlCoopWorkerIdx = -1;
+    int nextDlTickMainSteps = 0;
+    uint64_t dlTickImpCached = 0;
+    uint64_t dlTargetCached = 0;
+    uint64_t mainMachTidCalls = 0;
+    uint64_t wkMachTidCalls = 0;
+    uint64_t mainGetTimeCalls = 0;
+    uint64_t wkGetTimeCalls = 0;
+    uint64_t mainBcastCalls = 0;
+    uint64_t wkBcastCalls = 0;
+    uint64_t mainMsgSendCalls = 0;
+    uint64_t wkMsgSendCalls = 0;
     auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
         if (rec.threadName.find("Render") != std::string::npos || rec.wakeCount >= 64ULL) {
             return kActiveWorkerSpinCap;
@@ -1817,7 +1829,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 const uint64_t tickImp = findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), tgtClsPtr, dlSel);
                 if (tickImp != 0 && tickImp + 4 <= gCpu.memorySize()) {
                     dlCoopSpawned = true;
+                    dlTickImpCached = tickImp;
+                    dlTargetCached = dlTarget;
                     displayLinkTickCount++;
+                    nextDlTickMainSteps = mainStepsExecuted + 2500000;
                     loko2k::SpawnedThreadRecord dlRec{};
                     dlRec.startFn = tickImp;
                     dlRec.arg = dlTarget;
@@ -1835,6 +1850,51 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         flushCoopSyncEvents();
         materializeCoopWorkers();
+        if (dlCoopSpawned && dlCoopWorkerIdx < 0) {
+            for (size_t di = 0; di < coopWorkers.size(); ++di) {
+                if (hleCtx.spawnedThreads[coopWorkers[di].spawnIdx].threadName == "CADisplayLink") {
+                    dlCoopWorkerIdx = static_cast<int>(di);
+                    break;
+                }
+            }
+        }
+        if (dlCoopWorkerIdx >= 0 && displayLinkTickCount < kMaxDisplayLinkTicks &&
+            mainStepsExecuted >= nextDlTickMainSteps && !gRuntime.isDisplayLinkPaused() &&
+            dlTickImpCached != 0 && static_cast<size_t>(dlCoopWorkerIdx) < coopWorkers.size()) {
+            auto& dw = coopWorkers[static_cast<size_t>(dlCoopWorkerIdx)];
+            auto& drec = hleCtx.spawnedThreads[dw.spawnIdx];
+            if (dw.state == 2 && drec.stackTop != 0 && drec.stepsExecuted < workerSpinCapFor(drec)) {
+                dw.cpu = initBaseState;
+                dw.cpu.sp = drec.stackTop;
+                dw.cpu.pc = dlTickImpCached;
+                dw.cpu.x[0] = dlTargetCached;
+                dw.cpu.x[1] = gRuntime.displayLinkSelectorPtr();
+                dw.cpu.x[2] = gRuntime.displayLinkHandle();
+                dw.cpu.x[3] = 0;
+                dw.cpu.x[29] = 0;
+                dw.cpu.x[30] = 0;
+                dw.cpu.halted = false;
+                dw.callStack.clear();
+                dw.waitCondAddr = 0;
+                dw.waitMutexAddr = 0;
+                dw.relockMutexAddr = 0;
+                dw.waitIsTimed = false;
+                dw.state = 0;
+                drec.state = 0;
+                drec.waitingOn = 0;
+                drec.lastPc = dlTickImpCached;
+                displayLinkTickCount++;
+                nextDlTickMainSteps = mainStepsExecuted + 2500000;
+                if (displayLinkTickCount == 2 || displayLinkTickCount == 5 ||
+                    displayLinkTickCount == 10 || displayLinkTickCount == 30 ||
+                    displayLinkTickCount == kMaxDisplayLinkTicks) {
+                    std::ostringstream dlr;
+                    dlr << "=== CADisplayLink coop tick #" << displayLinkTickCount
+                        << " re-armed (mainSteps=" << mainStepsExecuted << ") ===\n";
+                    out += dlr.str();
+                }
+            }
+        }
         if (coopWorkers.empty()) return false;
         const size_t n = coopWorkers.size();
         auto tryPickIdx = [&](size_t idx) -> bool {
@@ -2840,13 +2900,24 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         }
                         if (!inInitPhase) {
                             mainSymCounts[ordinal]++;
+                            const bool isMainThr = (activeCoopIdx < 0);
+                            if (sym.name == "_pthread_mach_thread_np") {
+                                if (isMainThr) mainMachTidCalls++; else wkMachTidCalls++;
+                            } else if (sym.name == "_pthread_cond_broadcast") {
+                                if (isMainThr) mainBcastCalls++; else wkBcastCalls++;
+                            } else if (sym.name == "_objc_msgSend") {
+                                if (isMainThr) mainMsgSendCalls++; else wkMsgSendCalls++;
+                            }
                             if (sym.name == "_pthread_create") {
                                 pthreadCreateCount++;
                                 if (firstPthreadFn == 0) firstPthreadFn = gCpu.state().x[2];
                             }
                             else if (sym.name == "_pthread_cond_wait" || sym.name == "_pthread_cond_timedwait" || sym.name == "_pthread_join") pthreadWaitCount++;
                             else if (sym.name == "_usleep" || sym.name == "_sleep" || sym.name == "_nanosleep" || sym.name == "_sched_yield") sleepYieldCount++;
-                            else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_clock_gettime_nsec_np" || sym.name == "_gettimeofday") timeQueryCount++;
+                            else if (sym.name == "_mach_absolute_time" || sym.name == "_clock_gettime" || sym.name == "_clock_gettime_nsec_np" || sym.name == "_gettimeofday") {
+                                timeQueryCount++;
+                                if (isMainThr) mainGetTimeCalls++; else wkGetTimeCalls++;
+                            }
                         }
                         bool extCHalted = false;
                         if (loko2k::tryHandleExtendedCFunction(hleCtx, sym.name, extCHalted)) {
@@ -4481,6 +4552,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 ? img.chainedImports[ord].name : ("ord#" + std::to_string(ord));
             ss << "  Last X16: " << sname << " (0x" << std::hex << lx16 << std::dec << ")\n";
         }
+        ss << "  Split(main/wk): machTid=" << mainMachTidCalls << "/" << wkMachTidCalls
+           << " getTime=" << mainGetTimeCalls << "/" << wkGetTimeCalls
+           << " bcast=" << mainBcastCalls << "/" << wkBcastCalls
+           << " msgSend=" << mainMsgSendCalls << "/" << wkMsgSendCalls << "\n";
         out += ss.str();
     }
     if (!hleCtx.spawnedThreads.empty()) {
@@ -4543,6 +4618,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         const uint64_t stopPc = gCpu.state().pc & ~3ULL;
         if (stopPc >= 0x20ULL) dumpRange("Spin PC dump", stopPc - 0x20ULL, stopPc + 0x30ULL);
         if (firstPthreadFn >= 0x4ULL) dumpRange("pthread worker entry", firstPthreadFn & ~3ULL, (firstPthreadFn & ~3ULL) + 0x40ULL);
+        dumpRange("Main wait helper", 0x1282f0ULL, 0x128380ULL);
+        dumpRange("Main caller 0x24dc40", 0x24dc40ULL, 0x24dcb0ULL);
+        dumpRange("DebugMsg spin 0x15a50", 0x15a50ULL, 0x15a90ULL);
+        for (size_t wi = 0; wi < coopWorkers.size(); ++wi) {
+            const auto& wr = hleCtx.spawnedThreads[coopWorkers[wi].spawnIdx];
+            if (wr.threadName == "RenderThread") {
+                const uint64_t rPc = wr.lastPc & ~3ULL;
+                if (rPc >= 0x20ULL) dumpRange("RenderThread stop PC", rPc - 0x20ULL, rPc + 0x40ULL);
+                std::ostringstream rbt;
+                rbt << "  -> RenderThread FP backtrace: LR=0x" << std::hex << coopWorkers[wi].cpu.x[30];
+                uint64_t rfp = coopWorkers[wi].cpu.x[29];
+                for (int rf = 0; rf < 8; ++rf) {
+                    if (rfp < 0x1000ULL || rfp + 16ULL > msz || (rfp & 7ULL) != 0ULL) break;
+                    uint64_t nfp = 0, rlr = 0;
+                    std::memcpy(&nfp, mem + rfp, 8);
+                    std::memcpy(&rlr, mem + rfp + 8ULL, 8);
+                    if (rlr == 0ULL) break;
+                    rbt << " <- 0x" << rlr;
+                    if (nfp <= rfp) break;
+                    rfp = nfp;
+                }
+                rbt << std::dec << "\n";
+                out += rbt.str();
+                break;
+            }
+        }
     }
     if (nilMsgSendCount > 25) {
         out += "  -> (" + std::to_string(nilMsgSendCount - 25) + " additional objc_msgSend(nil) no-ops suppressed)\n";
