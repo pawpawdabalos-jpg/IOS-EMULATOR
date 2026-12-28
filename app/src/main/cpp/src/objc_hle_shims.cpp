@@ -7947,6 +7947,16 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
+    if (instCls == "CAMetalLayer" || instCls == "CAMetalDrawable" || instCls.rfind("MTL", 0) == 0) {
+        const std::string key = instCls + "." + selStr;
+        auto sit = ctx.mtlSelectorCounts.find(key);
+        if (sit != ctx.mtlSelectorCounts.end()) {
+            sit->second++;
+        } else if (ctx.mtlSelectorCounts.size() < 128u) {
+            ctx.mtlSelectorCounts.emplace(key, 1u);
+        }
+    }
+
     if (instCls == "CALayer" || instCls == "CAEAGLLayer" || instCls == "CAMetalLayer") {
         if (selStr == "setContentsScale:") {
             ctx.runtime.setObjDoubleProp(rx, "contentsScale", ctx.cpu.getDoubleReg(0));
@@ -8205,7 +8215,8 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.runtime.setObjProp(t, "mipmapLevelCount", mips);
                 ctx.runtime.setObjProp(t, "sampleCount", sc);
             }
-            if (ctx.mtlCommitCount < 8u) {
+            ctx.mtlTextureAllocCount++;
+            if (ctx.mtlTextureAllocCount <= 16u) {
                 logHle(ctx, "HLE [MTLDevice newTextureWithDescriptor: " +
                        std::to_string(w) + "x" + std::to_string(h) +
                        " fmt=" + std::to_string(fmt) + " mips=" + std::to_string(mips) +
@@ -8380,10 +8391,103 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(0);
             return true;
         }
+        if (selStr == "addCompletedHandler:" || selStr == "addScheduledHandler:") {
+            const uint64_t blk = st.x[2];
+            const bool isComp = (selStr == "addCompletedHandler:");
+            bool queued = false;
+            if (blk != 0 && inGuestRange(blk, 32ULL, memSize)) {
+                uint32_t blkFlags = 0;
+                uint64_t invokePtr = 0;
+                uint64_t descPtr = 0;
+                std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+                std::memcpy(&invokePtr, mem + blk + 16ULL, 8);
+                std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+                if (invokePtr >= 0x1000ULL && (invokePtr & 3ULL) == 0ULL &&
+                    (invokePtr & (1ULL << 63)) == 0ULL && inGuestRange(invokePtr, 4ULL, memSize)) {
+                    uint64_t storedBlk = blk;
+                    const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+                    if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                        uint64_t blkSize = 0;
+                        std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                        if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                            const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                            if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                                std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                                storedBlk = heapBlk;
+                            }
+                        }
+                    }
+                    if (ctx.mtlPendingHandlers.size() >= 64u) {
+                        ctx.mtlPendingHandlers.erase(ctx.mtlPendingHandlers.begin());
+                        ctx.mtlHandlersDropped++;
+                    }
+                    PendingMtlHandler ph;
+                    ph.cmdBuf = rx;
+                    ph.blockPtr = storedBlk;
+                    ph.invokePtr = invokePtr;
+                    ph.ownerTid = ctx.currentMachThreadId;
+                    ph.isCompleted = isComp;
+                    ctx.mtlPendingHandlers.push_back(ph);
+                    queued = true;
+                }
+            }
+            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (" +
+                   (queued ? "queued for real dispatch on commit" : "no valid guest block") + ")");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "commit" || selStr == "waitUntilCompleted" || selStr == "waitUntilScheduled" ||
-            selStr == "enqueue" ||
-            selStr == "addCompletedHandler:" || selStr == "addScheduledHandler:") {
+            selStr == "enqueue") {
             logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (no-op; AIR->SPIR-V unimplemented)");
+            if (selStr != "enqueue") {
+                std::vector<PendingMtlHandler> scheduledList;
+                std::vector<PendingMtlHandler> completedList;
+                std::vector<PendingMtlHandler> keepList;
+                keepList.reserve(ctx.mtlPendingHandlers.size());
+                for (const auto& ph : ctx.mtlPendingHandlers) {
+                    if (ph.cmdBuf == rx && ph.ownerTid == ctx.currentMachThreadId) {
+                        if (ph.isCompleted) completedList.push_back(ph);
+                        else scheduledList.push_back(ph);
+                    } else {
+                        keepList.push_back(ph);
+                    }
+                }
+                ctx.mtlPendingHandlers.swap(keepList);
+                if (!scheduledList.empty() || !completedList.empty()) {
+                    size_t sentinelDepth = 0;
+                    for (uint64_t r : ctx.callReturnStack) {
+                        if (r == kMtlHandlerChainSentinel) sentinelDepth++;
+                    }
+                    for (const auto& ph : scheduledList) ctx.mtlReadyHandlers.push_back(ph);
+                    for (const auto& ph : completedList) ctx.mtlReadyHandlers.push_back(ph);
+                    if (sentinelDepth < 2u && ctx.callReturnStack.size() < 20u) {
+                        size_t pickIdx = ctx.mtlReadyHandlers.size();
+                        for (size_t hi = 0; hi < ctx.mtlReadyHandlers.size(); ++hi) {
+                            if (ctx.mtlReadyHandlers[hi].ownerTid == ctx.currentMachThreadId) {
+                                pickIdx = hi;
+                                break;
+                            }
+                        }
+                        if (pickIdx < ctx.mtlReadyHandlers.size()) {
+                            const PendingMtlHandler first = ctx.mtlReadyHandlers[pickIdx];
+                            ctx.mtlReadyHandlers.erase(ctx.mtlReadyHandlers.begin() + static_cast<long>(pickIdx));
+                            ctx.callReturnStack.push_back(st.x[30]);
+                            ctx.callReturnStack.push_back(kMtlHandlerChainSentinel);
+                            ctx.mtlHandlersInvoked++;
+                            if (ctx.mtlHandlersInvoked <= 8u) {
+                                std::ostringstream hs;
+                                hs << "HLE [MTLCommandBuffer " << selStr << "] -> invoking "
+                                   << (first.isCompleted ? "completed" : "scheduled")
+                                   << " handler @ 0x" << std::hex << first.invokePtr
+                                   << " blk=0x" << first.blockPtr;
+                                logHle(ctx, hs.str());
+                            }
+                            ctx.cpu.enterMethod(first.invokePtr, first.blockPtr, first.cmdBuf, 0, 0);
+                            return true;
+                        }
+                    }
+                }
+            }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
@@ -8537,7 +8641,15 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         uint64_t val = 0;
-        ctx.runtime.getObjProp(rx, selStr, val);
+        if (!ctx.runtime.getObjProp(rx, selStr, val)) {
+            const std::string ckey = instCls + "." + selStr;
+            auto cit = ctx.mtlCatchallCounts.find(ckey);
+            if (cit != ctx.mtlCatchallCounts.end()) {
+                cit->second++;
+            } else if (ctx.mtlCatchallCounts.size() < 64u) {
+                ctx.mtlCatchallCounts.emplace(ckey, 1u);
+            }
+        }
         ctx.cpu.resumeFromShim(val);
         return true;
     }

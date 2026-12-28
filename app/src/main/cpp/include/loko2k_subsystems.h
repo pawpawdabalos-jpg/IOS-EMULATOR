@@ -283,6 +283,16 @@ struct SpawnedThreadRecord {
 
 class MetalVulkanBackend;
 
+struct PendingMtlHandler {
+    uint64_t cmdBuf = 0;
+    uint64_t blockPtr = 0;
+    uint64_t invokePtr = 0;
+    uint64_t ownerTid = 0;
+    bool isCompleted = false;
+};
+
+constexpr uint64_t kMtlHandlerChainSentinel = 0xFFFFFFFFFFFFFFF0ULL;
+
 struct HleDispatchContext {
     IosRuntime& runtime;
     Arm64Engine& cpu;
@@ -308,8 +318,15 @@ struct HleDispatchContext {
     size_t mtlNewLibraryCount = 0;
     size_t mtlNewPipelineCount = 0;
     size_t mtlTextureViewCount = 0;
+    size_t mtlTextureAllocCount = 0;
+    size_t mtlHandlersInvoked = 0;
+    size_t mtlHandlersDropped = 0;
     uint64_t cachedDrawableHandle = 0;
     uint64_t cachedDrawableTexHandle = 0;
+    std::vector<PendingMtlHandler> mtlPendingHandlers;
+    std::vector<PendingMtlHandler> mtlReadyHandlers;
+    std::unordered_map<std::string, size_t> mtlSelectorCounts;
+    std::unordered_map<std::string, size_t> mtlCatchallCounts;
     std::vector<GuestFreeBlock> heapFreeList;
     size_t heapFreeCount = 0;
     size_t heapReusedCount = 0;

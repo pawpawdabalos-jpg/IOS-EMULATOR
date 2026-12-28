@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r18 (coop-rr-v18 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r19 (coop-rr-v19 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v18 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON\n";
+    out += "EngineRev: coop-rr-v19 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/32M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1614,6 +1614,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr size_t kMainYieldTimeQueries = 128u;
     const int kWorkerTotalCap = limit / 2;
     constexpr uint64_t kPerWorkerSpinCap = 4000000ULL;
+    constexpr uint64_t kActiveWorkerSpinCap = 32000000ULL;
+    auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
+        if (rec.threadName.find("Render") != std::string::npos || rec.wakeCount >= 64ULL) {
+            return kActiveWorkerSpinCap;
+        }
+        return kPerWorkerSpinCap;
+    };
 
     auto releaseMutexesOwnedBy = [&](uint64_t tid) {
         if (tid == 0) return;
@@ -1806,7 +1813,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         auto tryPickIdx = [&](size_t idx) -> bool {
             auto& w = coopWorkers[idx];
             if (w.state != 0) return false;
-            if (hleCtx.spawnedThreads[w.spawnIdx].stepsExecuted >= kPerWorkerSpinCap) return false;
+            const auto& wRec = hleCtx.spawnedThreads[w.spawnIdx];
+            if (wRec.stepsExecuted >= workerSpinCapFor(wRec)) return false;
             if (w.relockMutexAddr != 0) {
                 auto& ms = hleCtx.coopMutexes[w.relockMutexAddr];
                 if (ms.ownerTid != 0 && ms.ownerTid != w.machTid) {
@@ -2330,8 +2338,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             curInitSteps += static_cast<int>(done);
             if (done > 1u) initLoopIter += static_cast<int>(done - 1u);
         } else if (activeCoopIdx >= 0) {
-            const uint64_t wUsed = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx].stepsExecuted;
-            const uint64_t wRem = (wUsed >= kPerWorkerSpinCap) ? 1ULL : (kPerWorkerSpinCap - wUsed);
+            const auto& wRec = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx];
+            const uint64_t wUsed = wRec.stepsExecuted;
+            const uint64_t wCap = workerSpinCapFor(wRec);
+            const uint64_t wRem = (wUsed >= wCap) ? 1ULL : (wCap - wUsed);
             const int remPerWorker = static_cast<int>(std::min<uint64_t>(4096ULL, wRem));
             const int remWorker = std::max(1, std::min(kWorkerQuantumSteps - curWorkerQuantumUsed,
                                                        std::min(kWorkerTotalCap - workerStepsTotal,
@@ -2388,9 +2398,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     finishActiveWorker(2, "pthread_exit");
                     continue;
                 }
-                const uint64_t activeUsed = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx].stepsExecuted;
+                const auto& activeRec = hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(activeCoopIdx)].spawnIdx];
+                const uint64_t activeUsed = activeRec.stepsExecuted;
                 if (hleCtx.coopYieldRequested ||
-                    activeUsed >= kPerWorkerSpinCap ||
+                    activeUsed >= workerSpinCapFor(activeRec) ||
                     curWorkerQuantumUsed >= kWorkerQuantumSteps * 2 ||
                     workerStepsTotal >= kWorkerTotalCap ||
                     (hleCtx.currentHeldMutexCount == 0 &&
@@ -2418,6 +2429,45 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (!callReturnStack.empty()) {
                 const uint64_t resumePc = callReturnStack.back();
                 callReturnStack.pop_back();
+                if (resumePc == loko2k::kMtlHandlerChainSentinel) {
+                    size_t foundIdx = hleCtx.mtlReadyHandlers.size();
+                    for (size_t hi = 0; hi < hleCtx.mtlReadyHandlers.size(); ++hi) {
+                        if (hleCtx.mtlReadyHandlers[hi].ownerTid == hleCtx.currentMachThreadId) {
+                            foundIdx = hi;
+                            break;
+                        }
+                    }
+                    if (foundIdx < hleCtx.mtlReadyHandlers.size()) {
+                        const auto nextH = hleCtx.mtlReadyHandlers[foundIdx];
+                        hleCtx.mtlReadyHandlers.erase(
+                            hleCtx.mtlReadyHandlers.begin() + static_cast<long>(foundIdx));
+                        callReturnStack.push_back(loko2k::kMtlHandlerChainSentinel);
+                        hleCtx.mtlHandlersInvoked++;
+                        gCpu.enterMethod(nextH.invokePtr, nextH.blockPtr, nextH.cmdBuf, 0, 0);
+                        continue;
+                    }
+                    if (!callReturnStack.empty()) {
+                        const uint64_t realCaller = callReturnStack.back();
+                        callReturnStack.pop_back();
+                        if (realCaller == 0) {
+                            if (activeCoopIdx >= 0) {
+                                finishActiveWorker(2, "returned");
+                                continue;
+                            }
+                            if (tryContinueMainOrWorkers()) continue;
+                            out += "  -> Method returned cleanly to sentinel LR=0.\n";
+                            break;
+                        }
+                        gCpu.resumeAt(realCaller);
+                        continue;
+                    }
+                    if (activeCoopIdx >= 0) {
+                        finishActiveWorker(2, "returned");
+                        continue;
+                    }
+                    if (tryContinueMainOrWorkers()) continue;
+                    break;
+                }
                 if (resumePc == 0) {
                     if (inInitPhase) {
                         if (initLogMark >= 16384u && out.size() > initLogMark) out.resize(initLogMark);
@@ -4127,10 +4177,41 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " newLib=" + std::to_string(hleCtx.mtlNewLibraryCount) +
                " newPSO=" + std::to_string(hleCtx.mtlNewPipelineCount) +
                " texView=" + std::to_string(hleCtx.mtlTextureViewCount) +
+               " texAlloc=" + std::to_string(hleCtx.mtlTextureAllocCount) +
                " mtlHandlers=" + std::to_string(hleCtx.mtlHandlerCount) +
+               " hdlRun=" + std::to_string(hleCtx.mtlHandlersInvoked) +
+               " hdlDrop=" + std::to_string(hleCtx.mtlHandlersDropped) +
                " nsAutoPool=" + std::to_string(nsAutoPoolAllocCount) +
                " objcRetain=" + std::to_string(objcRetainLogCount) +
                " objcRelease=" + std::to_string(objcReleaseLogCount) + "\n";
+        if (!hleCtx.mtlSelectorCounts.empty()) {
+            std::vector<std::pair<std::string, size_t>> sorted(
+                hleCtx.mtlSelectorCounts.begin(), hleCtx.mtlSelectorCounts.end());
+            std::sort(sorted.begin(), sorted.end(),
+                [](const auto& a, const auto& b) { return a.second > b.second; });
+            std::ostringstream ms;
+            ms << "  -> Metal selector X-ray (" << sorted.size() << " uniq):";
+            const size_t showN = std::min<size_t>(24u, sorted.size());
+            for (size_t i = 0; i < showN; ++i) {
+                ms << " " << sorted[i].first << "=" << sorted[i].second;
+            }
+            ms << "\n";
+            out += ms.str();
+        }
+        if (!hleCtx.mtlCatchallCounts.empty()) {
+            std::vector<std::pair<std::string, size_t>> sorted(
+                hleCtx.mtlCatchallCounts.begin(), hleCtx.mtlCatchallCounts.end());
+            std::sort(sorted.begin(), sorted.end(),
+                [](const auto& a, const auto& b) { return a.second > b.second; });
+            std::ostringstream cs;
+            cs << "  -> Metal catchall misses (" << sorted.size() << " uniq):";
+            const size_t showN = std::min<size_t>(16u, sorted.size());
+            for (size_t i = 0; i < showN; ++i) {
+                cs << " " << sorted[i].first << "=" << sorted[i].second;
+            }
+            cs << "\n";
+            out += cs.str();
+        }
     }
     if (gCpu.nullWriteCount() > 0) {
         uint64_t hdr0 = 0;
@@ -4363,7 +4444,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             const char* stName = (rec.state == 2) ? "DONE"
                 : (rec.state == 3 ? "TRAP"
                 : (rec.state == 4 ? "WAIT"
-                : (rec.stepsExecuted >= kPerWorkerSpinCap ? "CAP"
+                : (rec.stepsExecuted >= workerSpinCapFor(rec) ? "CAP"
                 : (rec.state == 1 ? "RUN" : "QUEUE"))));
             ps << "  #" << i << " [" << stName << "] ";
             if (!rec.threadName.empty()) ps << "\"" << rec.threadName << "\" ";
