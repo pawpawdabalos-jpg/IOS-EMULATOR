@@ -371,8 +371,13 @@ struct HleDispatchContext {
     std::vector<std::string> condSyncLog;
     std::vector<std::string> mtx3bRing;
     std::string lastMainMtx3bBt;
+    std::string lastMainMtx3bUnlockBt;
     std::string lastMainMtxD3Bt;
     std::string lastWorkerMtx3bBt;
+    size_t mainMtx3bLockCount = 0;
+    size_t mainMtx3bUnlockCount = 0;
+    size_t mainMtxD3LockCount = 0;
+    size_t mainMtxD3UnlockCount = 0;
     std::unordered_map<uint64_t, CoopMutexState> coopMutexes;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;

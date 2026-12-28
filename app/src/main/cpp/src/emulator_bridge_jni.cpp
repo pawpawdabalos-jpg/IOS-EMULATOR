@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r26 (coop-rr-v26 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r27 (coop-rr-v27 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v26 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON\n";
+    out += "EngineRev: coop-rr-v27 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | init28-53=4M | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1528,9 +1528,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr int kMaxInitLoopIter = kMaxInitTotalSteps + 100000;
     constexpr int kMaxStepsPerInit = 1500000;
     constexpr int kMaxStepsInit0 = 2000000; // Root pool bootstrapper (init[0]) initializes ~8,000+ slab entries
+    constexpr int kMaxStepsInitProbe = 4000000; // Diagnostic probe for init[28] (0x2003b650) and init[53]
     constexpr int64_t kMaxInitElapsedMs = 4000LL;
     auto maxStepsForInit = [&](size_t idx) -> int {
-        return (idx == 0u) ? kMaxStepsInit0 : kMaxStepsPerInit;
+        if (idx == 0u) return kMaxStepsInit0;
+        if (idx == 28u || idx == 53u) return kMaxStepsInitProbe;
+        return kMaxStepsPerInit;
     };
     constexpr size_t kMaxInitTrapLogs = 30u;
     constexpr size_t kMaxInitTimeoutLogs = 20u;
@@ -2230,6 +2233,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             hleCtx.lastMainCondAddr = 0;
             hleCtx.lastMainCondMutexAddr = 0;
             hleCtx.condSyncLog.clear();
+            hleCtx.mtx3bRing.clear();
+            hleCtx.lastMainMtx3bBt.clear();
+            hleCtx.lastMainMtx3bUnlockBt.clear();
+            hleCtx.lastMainMtxD3Bt.clear();
+            hleCtx.lastWorkerMtx3bBt.clear();
+            hleCtx.mainMtx3bLockCount = 0;
+            hleCtx.mainMtx3bUnlockCount = 0;
+            hleCtx.mainMtxD3LockCount = 0;
+            hleCtx.mainMtxD3UnlockCount = 0;
             mainStartMs = initEndMs;
             if (gCpu.nullWriteCount() > 0) {
                 std::ostringstream inw;
@@ -4712,6 +4724,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Caller 0x2d8f820", 0x2d8f820ULL, 0x2d8f870ULL);
         dumpRange("Caller 0x18ed40", 0x18ed40ULL, 0x18ed90ULL);
         dumpRange("JobMgr ctor body 0x24d310", 0x24d310ULL, 0x24d370ULL);
+        dumpRange("Init28 PC 0x6def0", 0x6def0ULL, 0x6df40ULL);
+        dumpRange("Init28 LR 0x6eab0", 0x6eab0ULL, 0x6eb00ULL);
+        dumpRange("Init53 PC 0x27500", 0x27500ULL, 0x27550ULL);
+        dumpRange("Init53 LR 0x25960", 0x25960ULL, 0x259b0ULL);
+        dumpRange("Caller 0x3d280", 0x3d280ULL, 0x3d2c0ULL);
+        dumpRange("Caller 0x25440", 0x25440ULL, 0x25490ULL);
+        dumpRange("D3Lock 0xe8acb0", 0xe8acb0ULL, 0xe8ad30ULL);
+        dumpRange("D3Caller 0x2ecae40", 0x2ecae40ULL, 0x2ecaec0ULL);
         auto dumpQwords = [&](const char* label, uint64_t addr, uint64_t len) {
             if (addr < 0x1000ULL || addr + len > msz) return;
             std::ostringstream qd;
@@ -4730,15 +4750,36 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         };
         dumpQwords("g_JobMgr head", 0x20034640ULL, 128ULL);
         dumpQwords("g_JobMgr tail", 0x200346a0ULL, 192ULL);
+        dumpQwords("obj 0x2003b650", 0x2003b650ULL, 96ULL);
         dumpQwords("mtx 0x2003b698", 0x2003b698ULL, 96ULL);
         dumpQwords("mtx 0xd3778f0", 0xd3778f0ULL, 96ULL);
-        if (!hleCtx.mtx3bRing.empty()) {
+        if (0x2003b650ULL + 8ULL <= msz) {
+            uint64_t vtbl3b = 0;
+            std::memcpy(&vtbl3b, mem + 0x2003b650ULL, 8);
+            if (vtbl3b >= 0x1000ULL && vtbl3b + 0x80ULL <= msz) {
+                dumpQwords("obj 0x2003b650 vtbl", vtbl3b, 128ULL);
+                uint64_t fn70 = 0;
+                std::memcpy(&fn70, mem + vtbl3b + 0x70ULL, 8);
+                std::ostringstream vfs;
+                vfs << "  -> 0x2003b650 vtbl=0x" << std::hex << vtbl3b
+                    << " fn[+0x70]=0x" << fn70 << std::dec << "\n";
+                out += vfs.str();
+                const uint64_t fn70Aligned = fn70 & ~3ULL;
+                if (fn70Aligned >= 0x1000ULL && fn70Aligned + 0x80ULL <= msz) {
+                    dumpRange("obj3b650 vtbl[0x70]", fn70Aligned, fn70Aligned + 0x70ULL);
+                }
+            }
+        }
+        if (!hleCtx.mtx3bRing.empty() || hleCtx.mainMtx3bLockCount > 0 || hleCtx.mainMtxD3LockCount > 0) {
             std::ostringstream m3r;
-            m3r << "--- Mutex 0x2003b698 LC_MAIN ring (last " << hleCtx.mtx3bRing.size() << ") ---\n";
+            m3r << "--- Mutex 0x2003b698 LC_MAIN ring (last " << hleCtx.mtx3bRing.size()
+                << ", main3b L=" << hleCtx.mainMtx3bLockCount << "/U=" << hleCtx.mainMtx3bUnlockCount
+                << ", mainD3 L=" << hleCtx.mainMtxD3LockCount << "/U=" << hleCtx.mainMtxD3UnlockCount << ") ---\n";
             for (const auto& ev : hleCtx.mtx3bRing) {
                 m3r << "  " << ev << "\n";
             }
             if (!hleCtx.lastMainMtx3bBt.empty()) m3r << "  -> lastMainLOCK(0x2003b698): " << hleCtx.lastMainMtx3bBt << "\n";
+            if (!hleCtx.lastMainMtx3bUnlockBt.empty()) m3r << "  -> lastMainUNLOCK(0x2003b698): " << hleCtx.lastMainMtx3bUnlockBt << "\n";
             if (!hleCtx.lastMainMtxD3Bt.empty()) m3r << "  -> lastMainLOCK(0xd3778f0): " << hleCtx.lastMainMtxD3Bt << "\n";
             if (!hleCtx.lastWorkerMtx3bBt.empty()) m3r << "  -> lastWorkerCONTEND(0x2003b698): " << hleCtx.lastWorkerMtx3bBt << "\n";
             out += m3r.str();

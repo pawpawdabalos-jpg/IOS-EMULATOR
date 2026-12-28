@@ -1174,8 +1174,13 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                         ctx.currentHeldMutexCount++;
                         recordMtx3bEvent("LOCK", mtx, ms.ownerTid, ms.depth);
                         if (ctx.currentInitIdx < 0 && ctx.currentMachThreadId == 0x102ULL) {
-                            if (mtx == 0x2003b698ULL) ctx.lastMainMtx3bBt = captureBt();
-                            else if (mtx == 0xd3778f0ULL) ctx.lastMainMtxD3Bt = captureBt();
+                            if (mtx == 0x2003b698ULL) {
+                                ctx.mainMtx3bLockCount++;
+                                ctx.lastMainMtx3bBt = captureBt();
+                            } else if (mtx == 0xd3778f0ULL) {
+                                ctx.mainMtxD3LockCount++;
+                                ctx.lastMainMtxD3Bt = captureBt();
+                            }
                         }
                         ctx.cpu.resumeFromShim(0);
                         return true;
@@ -1209,6 +1214,14 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                             ctx.coopWakeMutexAddr = mtx;
                         }
                         recordMtx3bEvent("UNLOCK", mtx, it->second.ownerTid, newDepth);
+                        if (ctx.currentInitIdx < 0 && ctx.currentMachThreadId == 0x102ULL) {
+                            if (mtx == 0x2003b698ULL) {
+                                ctx.mainMtx3bUnlockCount++;
+                                ctx.lastMainMtx3bUnlockBt = captureBt();
+                            } else if (mtx == 0xd3778f0ULL) {
+                                ctx.mainMtxD3UnlockCount++;
+                            }
+                        }
                     } else if (mtx == 0x2003b698ULL && ctx.currentInitIdx < 0) {
                         const uint64_t own = (it != ctx.coopMutexes.end()) ? it->second.ownerTid : 0ULL;
                         const uint32_t dep = (it != ctx.coopMutexes.end()) ? it->second.depth : 0u;
