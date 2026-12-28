@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r23 (coop-rr-v23 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r24 (coop-rr-v24 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v23 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON\n";
+    out += "EngineRev: coop-rr-v24 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1769,6 +1769,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             mainSaved.machTid = hleCtx.currentMachThreadId;
             mainSaved.pthreadHandle = hleCtx.currentPthreadHandle;
             mainSaved.heldMutexCount = hleCtx.currentHeldMutexCount;
+            if (hleCtx.coopCondRelockMutexAddr != 0) {
+                mainSaved.relockMutexAddr = hleCtx.coopCondRelockMutexAddr;
+                hleCtx.coopCondRelockMutexAddr = 0;
+            }
         } else {
             auto& w = coopWorkers[static_cast<size_t>(activeCoopIdx)];
             w.cpu = gCpu.state();
@@ -1813,6 +1817,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         hleCtx.coopWaitMutexAddr = 0;
         hleCtx.coopCondRelockMutexAddr = 0;
         hleCtx.coopWaitIsTimed = false;
+        if (mainSaved.relockMutexAddr != 0) {
+            auto& ms = hleCtx.coopMutexes[mainSaved.relockMutexAddr];
+            if (ms.ownerTid == 0 || ms.ownerTid == 0x102ULL) {
+                ms.ownerTid = 0x102ULL;
+                ms.depth++;
+                hleCtx.currentHeldMutexCount++;
+                mainSaved.relockMutexAddr = 0;
+            }
+        }
         stepsSinceMainYield = 0;
         timeQueriesAtLastYield = timeQueryCount;
         workersRunSinceMain = 0;
@@ -2450,6 +2463,23 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             rec.stepsExecuted += done;
             rec.lastPc = gCpu.state().pc;
         } else {
+            if (mainSaved.relockMutexAddr != 0) {
+                auto& ms = hleCtx.coopMutexes[mainSaved.relockMutexAddr];
+                if (ms.ownerTid == 0 || ms.ownerTid == 0x102ULL) {
+                    ms.ownerTid = 0x102ULL;
+                    ms.depth++;
+                    hleCtx.currentHeldMutexCount++;
+                    mainSaved.relockMutexAddr = 0;
+                } else if (trySwitchToNextWorker(ms.ownerTid, false)) {
+                    continue;
+                } else {
+                    // Owner worker is unavailable/capped; reclaim mutex cleanly to avoid deadlock.
+                    ms.ownerTid = 0x102ULL;
+                    ms.depth = 1;
+                    hleCtx.currentHeldMutexCount++;
+                    mainSaved.relockMutexAddr = 0;
+                }
+            }
             if (stepsSinceTimedWake >= kTimedWakeIntervalSteps) {
                 stepsSinceTimedWake = 0;
                 wakeTimedCondWaiters();
@@ -3050,9 +3080,26 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                     if (mainHeadLogged >= 220 && workerStepsTotal < kWorkerTotalCap) {
                                         if (!trySwitchToNextWorker()) {
+                                            if (hleCtx.coopCondRelockMutexAddr != 0) {
+                                                auto& ms = hleCtx.coopMutexes[hleCtx.coopCondRelockMutexAddr];
+                                                if (ms.ownerTid == 0 || ms.ownerTid == 0x102ULL) {
+                                                    ms.ownerTid = 0x102ULL;
+                                                    ms.depth++;
+                                                    hleCtx.currentHeldMutexCount++;
+                                                } else {
+                                                    mainSaved.relockMutexAddr = hleCtx.coopCondRelockMutexAddr;
+                                                }
+                                                hleCtx.coopCondRelockMutexAddr = 0;
+                                            }
                                             stepsSinceMainYield = 0;
                                             timeQueriesAtLastYield = timeQueryCount;
                                         }
+                                    } else if (hleCtx.coopCondRelockMutexAddr != 0) {
+                                        auto& ms = hleCtx.coopMutexes[hleCtx.coopCondRelockMutexAddr];
+                                        ms.ownerTid = 0x102ULL;
+                                        ms.depth++;
+                                        hleCtx.currentHeldMutexCount++;
+                                        hleCtx.coopCondRelockMutexAddr = 0;
                                     }
                                     continue;
                                 }
@@ -4644,6 +4691,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Main caller 0x24dc40", 0x24dc40ULL, 0x24dcb0ULL);
         dumpRange("DebugMsg spin 0x15a50", 0x15a50ULL, 0x15a90ULL);
         dumpRange("InitNullW PC 0x24d2b0", 0x24d2b0ULL, 0x24d310ULL);
+        dumpRange("SubCtor 0x24d270", 0x24d270ULL, 0x24d2b4ULL);
+        dumpRange("VCMutexLock 0x15b3c", 0x15b3cULL, 0x15ba4ULL);
         dumpRange("InitNullW LR 0x2b9490", 0x2b9490ULL, 0x2b94e0ULL);
         dumpRange("JobMgr ctor 0x24da34", 0x24da34ULL, 0x24dab0ULL);
         dumpRange("PumpJobs entry 0x2b5dd0", 0x2b5dd0ULL, 0x2b5e20ULL);

@@ -1135,6 +1135,17 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                         ms.ownerTid = ctx.currentMachThreadId;
                         ms.depth++;
                         ctx.currentHeldMutexCount++;
+                        if (mtx == 0x2003b698ULL) {
+                            static size_t m3bLogs = 0;
+                            if (m3bLogs < 16u) {
+                                m3bLogs++;
+                                std::ostringstream mslog;
+                                mslog << "HLE mtx LOCK 0x2003b698 tid=0x" << std::hex << ctx.currentMachThreadId
+                                      << std::dec << " d=" << ms.depth << " held=" << ctx.currentHeldMutexCount
+                                      << " lr=0x" << std::hex << st.x[30];
+                                logHle(ctx, mslog.str());
+                            }
+                        }
                         ctx.cpu.resumeFromShim(0);
                         return true;
                     }
@@ -1157,6 +1168,17 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                         it->second.depth > 0) {
                         it->second.depth--;
                         if (ctx.currentHeldMutexCount > 0) ctx.currentHeldMutexCount--;
+                        if (mtx == 0x2003b698ULL) {
+                            static size_t m3bULogs = 0;
+                            if (m3bULogs < 16u) {
+                                m3bULogs++;
+                                std::ostringstream mslog;
+                                mslog << "HLE mtx UNLOCK 0x2003b698 tid=0x" << std::hex << ctx.currentMachThreadId
+                                      << std::dec << " d=" << it->second.depth << " held=" << ctx.currentHeldMutexCount
+                                      << " lr=0x" << std::hex << st.x[30];
+                                logHle(ctx, mslog.str());
+                            }
+                        }
                         if (it->second.depth == 0) {
                             it->second.ownerTid = 0;
                             ctx.coopWakeMutexAddr = mtx;
@@ -1469,7 +1491,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     if (symName == "_usleep" || symName == "_sched_yield" || symName == "_pthread_mutex_init" ||
         symName == "_pthread_mutex_destroy" || symName == "_pthread_mutexattr_init" ||
         symName == "_pthread_mutexattr_destroy" || symName == "_pthread_mutexattr_settype") {
-        if (symName == "_pthread_mutex_destroy" && st.x[0] != 0) {
+        if ((symName == "_pthread_mutex_destroy" || symName == "_pthread_mutex_init") && st.x[0] != 0) {
             auto it = ctx.coopMutexes.find(st.x[0]);
             if (it != ctx.coopMutexes.end()) {
                 if (it->second.ownerTid == ctx.currentMachThreadId &&
@@ -2248,7 +2270,24 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.cpu.resumeFromShim(0);
             return true;
         }
-        // Main thread: yield to runnable workers without parking indefinitely.
+        // Main thread: release associated mutex while yielding (POSIX semantics) so workers
+        // waiting on mtx (e.g., VCAUDIO3) are never deadlocked, then relock on resume.
+        if (mtx != 0) {
+            auto it = ctx.coopMutexes.find(mtx);
+            if (it != ctx.coopMutexes.end() &&
+                it->second.ownerTid == ctx.currentMachThreadId &&
+                it->second.depth > 0) {
+                if (ctx.currentHeldMutexCount >= it->second.depth) {
+                    ctx.currentHeldMutexCount -= it->second.depth;
+                } else {
+                    ctx.currentHeldMutexCount = 0;
+                }
+                it->second.depth = 0;
+                it->second.ownerTid = 0;
+                ctx.coopWakeMutexAddr = mtx;
+                ctx.coopCondRelockMutexAddr = mtx;
+            }
+        }
         ctx.mainCondWaitCount++;
         ctx.lastMainCondAddr = cond;
         ctx.lastMainCondMutexAddr = mtx;
