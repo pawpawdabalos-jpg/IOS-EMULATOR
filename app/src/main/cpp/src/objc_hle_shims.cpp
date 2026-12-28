@@ -3230,12 +3230,18 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         gVfsBytesWritten += static_cast<uint64_t>(n);
         if (n > 0) {
             static size_t anyPwriteLogs = 0;
-            if (anyPwriteLogs < 8u) {
-                anyPwriteLogs++;
+            static size_t cfgPwriteLogs = 0;
+            const bool isCfg = (entry->label.find(".cfg") != std::string::npos ||
+                                entry->label.find(".CFG") != std::string::npos);
+            const bool logGeneral = (anyPwriteLogs < 8u);
+            const bool logCfg = (isCfg && cfgPwriteLogs < 4u);
+            if (logGeneral || logCfg) {
+                if (logGeneral) anyPwriteLogs++;
+                if (logCfg) cfgPwriteLogs++;
                 std::ostringstream pws;
                 pws << "HLE _pwrite(\"" << entry->label << "\", off=0x" << std::hex << static_cast<uint64_t>(offset)
                     << std::dec << ", " << n << "B)";
-                if (entry->label.find(".cfg") != std::string::npos || entry->label.find(".CFG") != std::string::npos) {
+                if (isCfg) {
                     const size_t peekN = std::min<size_t>(256u, static_cast<size_t>(n));
                     std::string ascii;
                     ascii.reserve(peekN);
