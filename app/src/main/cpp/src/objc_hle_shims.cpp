@@ -3132,7 +3132,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         gVfsWriteCalls++;
         gVfsBytesWritten += static_cast<uint64_t>(n);
-        if (n > 0 && (entry->path.find(".cfg") != std::string::npos || entry->path.find(".CFG") != std::string::npos)) {
+        if (n > 0 && (entry->label.find(".cfg") != std::string::npos || entry->label.find(".CFG") != std::string::npos)) {
             static size_t cfgWriteLogs = 0;
             if (cfgWriteLogs < 4u) {
                 cfgWriteLogs++;
@@ -3143,9 +3143,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     const uint8_t ch = mem[buf + pi];
                     ascii.push_back((ch >= 32u && ch < 127u) ? static_cast<char>(ch) : (ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : '.'));
                 }
-                const size_t sl = entry->path.find_last_of('/');
-                const std::string base = (sl != std::string::npos) ? entry->path.substr(sl + 1) : entry->path;
-                logHle(ctx, "HLE _write(\"" + base + "\", " + std::to_string(n) + "B) ascii=\"" + ascii + "\"");
+                logHle(ctx, "HLE _write(\"" + entry->label + "\", " + std::to_string(n) + "B) ascii=\"" + ascii + "\"");
             }
         }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
