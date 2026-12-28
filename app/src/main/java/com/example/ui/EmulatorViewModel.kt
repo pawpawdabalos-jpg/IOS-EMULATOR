@@ -378,6 +378,14 @@ class EmulatorViewModel(
         pushOverlay(OverlayScreen.LaunchDiagnostics(game.id))
         viewModelScope.launch {
             _launchState.value = LaunchSessionUiState(isLaunching = true, game = game)
+            var waitedMs = 0
+            while (com.example.nativebridge.EmulatorBridge.isNativeLoaded &&
+                !com.example.nativebridge.EmulatorBridge.isSurfaceReady &&
+                waitedMs < 650
+            ) {
+                kotlinx.coroutines.delay(25)
+                waitedMs += 25
+            }
             val currentTelemetry = repository.getDeviceTelemetry()
             _telemetry.value = currentTelemetry
             val pkgCount = dataPackages.value.count { it.gameId == game.id }

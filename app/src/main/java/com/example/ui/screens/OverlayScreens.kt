@@ -267,16 +267,6 @@ fun GameDetailOverlayScreen(
     }
     var traceResult by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
     var isTracing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var surfaceStatus by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf("Waiting for ANativeWindow surface…")
-    }
-    var surfaceReady by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            EmulatorBridge.detachSurfaceSafe()
-        }
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OverlayTopBar(
@@ -318,76 +308,7 @@ fun GameDetailOverlayScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
-                        Surface(
-                            color = SurfaceLevel3,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (surfaceReady) StatusPass.copy(alpha = 0.55f) else OutlineSubtle
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Live Vulkan 1.1 Viewport",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (surfaceReady) StatusPass else StatusWarn
-                                    )
-                                    Text(
-                                        text = if (surfaceReady) "SWAPCHAIN ON" else "DETACHED",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (surfaceReady) StatusPass else TextMuted
-                                    )
-                                }
-                                AndroidView(
-                                    factory = { ctx ->
-                                        SurfaceView(ctx).apply {
-                                            holder.addCallback(object : SurfaceHolder.Callback {
-                                                override fun surfaceCreated(holder: SurfaceHolder) {
-                                                    surfaceStatus = "Surface created; binding VkSwapchainKHR…"
-                                                }
-
-                                                override fun surfaceChanged(
-                                                    holder: SurfaceHolder,
-                                                    format: Int,
-                                                    width: Int,
-                                                    height: Int
-                                                ) {
-                                                    val res = EmulatorBridge.attachSurfaceSafe(holder.surface)
-                                                    surfaceStatus = res
-                                                    surfaceReady = res.contains("READY")
-                                                }
-
-                                                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                                    EmulatorBridge.detachSurfaceSafe()
-                                                    surfaceReady = false
-                                                    surfaceStatus = "Surface detached"
-                                                }
-                                            })
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .testTag("vulkan_surface_view")
-                                )
-                                Text(
-                                    text = "$surfaceStatus · clear-only until AIR→SPIR-V",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
-                                    modifier = Modifier.testTag("vulkan_surface_status")
-                                )
-                            }
-                        }
+                        LiveVulkanViewportCard(ownerId = "game_detail")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GradientPrimaryButton(
                                 text = if (isTracing) "Tracing…" else "Trace Entry",
@@ -561,6 +482,7 @@ fun GameDetailOverlayScreen(
 fun LaunchDiagnosticsOverlayScreen(
     state: LaunchSessionUiState,
     onOpenNativeDocs: () -> Unit,
+    onRerunLaunch: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -601,6 +523,10 @@ fun LaunchDiagnosticsOverlayScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                LiveVulkanViewportCard(ownerId = "launch_diag")
+            }
+
             if (state.isLaunching) {
                 item {
                     TelemetryCard {
@@ -650,6 +576,15 @@ fun LaunchDiagnosticsOverlayScreen(
                             }
                             androidx.compose.foundation.text.selection.SelectionContainer {
                                 Text(outcome.report, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                            if (onRerunLaunch != null && !state.isLaunching) {
+                                SecondaryActionButton(
+                                    text = "Re-Run with Live Surface",
+                                    icon = Icons.Filled.Refresh,
+                                    onClick = onRerunLaunch,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "rerun_live_surface_button"
+                                )
                             }
                             if (!outcome.executed) {
                                 SecondaryActionButton(
@@ -856,6 +791,96 @@ fun NativeArchitectureOverlayScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveVulkanViewportCard(
+    ownerId: String,
+    modifier: Modifier = Modifier
+) {
+    var surfaceStatus by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf("Waiting for ANativeWindow surface…")
+    }
+    var surfaceReady by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+
+    DisposableEffect(ownerId) {
+        onDispose {
+            EmulatorBridge.detachSurfaceSafe(ownerId)
+        }
+    }
+
+    Surface(
+        color = SurfaceLevel3,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(
+            1.dp,
+            if (surfaceReady) StatusPass.copy(alpha = 0.55f) else OutlineSubtle
+        ),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Live Vulkan 1.1 Viewport",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (surfaceReady) StatusPass else StatusWarn
+                )
+                Text(
+                    text = if (surfaceReady) "SWAPCHAIN ON" else "DETACHED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (surfaceReady) StatusPass else TextMuted
+                )
+            }
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                surfaceStatus = "Surface created; binding VkSwapchainKHR…"
+                            }
+
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int
+                            ) {
+                                val res = EmulatorBridge.attachSurfaceSafe(holder.surface, ownerId)
+                                surfaceStatus = res
+                                surfaceReady = res.contains("READY")
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                EmulatorBridge.detachSurfaceSafe(ownerId)
+                                surfaceReady = false
+                                surfaceStatus = "Surface detached"
+                            }
+                        })
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .testTag("vulkan_surface_view")
+            )
+            Text(
+                text = "$surfaceStatus · clear-only until AIR→SPIR-V",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                modifier = Modifier.testTag("vulkan_surface_status")
+            )
         }
     }
 }

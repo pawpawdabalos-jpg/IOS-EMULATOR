@@ -389,15 +389,6 @@ fun DashboardScreen(
                     )
                     HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
                     ToolRowItem(
-                        title = "IPSW Firmware Inspector",
-                        subtitle = "Stream BuildManifest.plist without extracting DMGs",
-                        icon = Icons.Filled.Layers,
-                        iconTint = CyanTelemetry,
-                        testTag = "tile_import_ipsw",
-                        onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) }
-                    )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 60.dp))
-                    ToolRowItem(
                         title = "Emulator Logs",
                         subtitle = "Runtime traces, traps, and diagnostics",
                         icon = Icons.Filled.Terminal,

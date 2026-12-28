@@ -328,7 +328,7 @@ fun SettingsScreen(
             }
         }
 
-        // Shortcuts to System Info, Native Engine Docs, IPSW Inspector
+        // Shortcuts to System Info and Native Engine Docs (no IPSW OS firmware required)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryActionButton(
@@ -341,12 +341,6 @@ fun SettingsScreen(
                     text = "Native C++17 NDK Architecture & Build Guide",
                     icon = Icons.Filled.Build,
                     onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                SecondaryActionButton(
-                    text = "Import iOS IPSW Firmware (Manifest Inspector)",
-                    icon = Icons.Filled.Info,
-                    onClick = { onOpenOverlay(OverlayScreen.ImportIpsw) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

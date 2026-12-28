@@ -300,6 +300,7 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                 LaunchDiagnosticsOverlayScreen(
                                     state = launchState,
                                     onOpenNativeDocs = { viewModel.pushOverlay(OverlayScreen.NativeArchitectureDocs) },
+                                    onRerunLaunch = { launchState.game?.let(viewModel::launchGame) },
                                     onBack = viewModel::popOverlay
                                 )
                             }
