@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r28 (coop-rr-v28 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r29 (coop-rr-v29 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v28 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON\n";
+    out += "EngineRev: coop-rr-v29 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1342,6 +1342,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     constexpr int kMaxDisplayLinkTicks = 60;
     bool vcmainLoopActive = false;
     size_t mtxContendLogCount = 0;
+    size_t mainMtxSwitchCount = 0;
+    size_t mainMtxBreakCount = 0;
+    size_t mainMtxAbbaCount = 0;
+    size_t workerMtxAbbaCount = 0;
     size_t nilMsgSendCount = 0;
     size_t stackGuardLogCount = 0;
     size_t bzeroCount = 0;
@@ -1659,6 +1663,43 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             if (mainSaved.waitMutexAddr == m) mainSaved.waitMutexAddr = 0;
         }
+    };
+
+    auto decOwnerHeldMutexCount = [&](uint64_t ownerTid, uint32_t depth) {
+        if (ownerTid == 0 || depth == 0) return;
+        if (ownerTid == hleCtx.currentMachThreadId) {
+            hleCtx.currentHeldMutexCount = (hleCtx.currentHeldMutexCount >= depth)
+                ? (hleCtx.currentHeldMutexCount - depth) : 0u;
+        }
+        if (ownerTid == 0x102ULL) {
+            if (activeCoopIdx >= 0) {
+                mainSaved.heldMutexCount = (mainSaved.heldMutexCount >= depth)
+                    ? (mainSaved.heldMutexCount - depth) : 0u;
+            }
+            return;
+        }
+        for (auto& cw : coopWorkers) {
+            if (cw.machTid == ownerTid) {
+                cw.heldMutexCount = (cw.heldMutexCount >= depth)
+                    ? (cw.heldMutexCount - depth) : 0u;
+                break;
+            }
+        }
+    };
+
+    auto wakeWaitersOnMutex = [&](uint64_t m) {
+        if (m == 0) return;
+        for (auto& cw : coopWorkers) {
+            if (cw.state == 4 && cw.waitMutexAddr == m) {
+                cw.waitMutexAddr = 0;
+                cw.state = 0;
+                auto& rec = hleCtx.spawnedThreads[cw.spawnIdx];
+                rec.state = 0;
+                rec.waitingOn = 0;
+                rec.wakeCount++;
+            }
+        }
+        if (mainSaved.waitMutexAddr == m) mainSaved.waitMutexAddr = 0;
     };
 
     auto flushCoopSyncEvents = [&]() {
@@ -2483,7 +2524,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 } else if (trySwitchToNextWorker(ms.ownerTid, false)) {
                     continue;
                 } else {
-                    // Owner worker is unavailable/capped; reclaim mutex cleanly to avoid deadlock.
+                    // Owner worker is unavailable/capped; reclaim mutex cleanly and keep heldMutexCount in sync.
+                    decOwnerHeldMutexCount(ms.ownerTid, ms.depth);
                     ms.ownerTid = 0x102ULL;
                     ms.depth = 1;
                     hleCtx.currentHeldMutexCount++;
@@ -3020,10 +3062,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             walkTid = nextTid;
                                         }
                                         if (abba) {
+                                            workerMtxAbbaCount++;
                                             hleCtx.coopWaitMutexAddr = 0;
                                             if (it != hleCtx.coopMutexes.end()) {
+                                                decOwnerHeldMutexCount(it->second.ownerTid, it->second.depth);
                                                 it->second.ownerTid = 0;
                                                 it->second.depth = 0;
+                                                wakeWaitersOnMutex(mtx);
                                             }
                                             if (mtxContendLogCount < 6u) {
                                                 mtxContendLogCount++;
@@ -3068,22 +3113,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             walkTid = nextTid;
                                         }
                                         const bool switched = abba ? false : trySwitchToNextWorker(ownerTid);
-                                        if (mtxContendLogCount < 6u) {
+                                        if (abba) mainMtxAbbaCount++;
+                                        else if (switched) mainMtxSwitchCount++;
+                                        else mainMtxBreakCount++;
+                                        if (mtxContendLogCount < 8u) {
                                             mtxContendLogCount++;
+                                            int ownerSt = -99;
+                                            for (const auto& pw : coopWorkers) {
+                                                if (pw.machTid == ownerTid) { ownerSt = pw.state; break; }
+                                            }
                                             std::ostringstream mc;
                                             mc << "  -> HLE mtx contend (main): mtx=0x" << std::hex << mtx
                                                << " owner=0x" << ownerTid
                                                << " pc=0x" << mainPc
                                                << " lr=0x" << mainLr << std::dec
+                                               << " ownerSt=" << ownerSt
                                                << " action=" << (abba ? "abba-break" : (switched ? "switch" : "break"))
                                                << (vcmainLoopActive ? " [vcmainLoop]" : "") << "\n";
                                             out += mc.str();
                                         }
                                         if (!switched) {
-                                            // AB-BA cycle or owner unavailable; break deadlock cleanly so main advances.
+                                            // AB-BA cycle or owner unavailable; break deadlock cleanly and keep heldMutexCount in sync.
                                             if (it != hleCtx.coopMutexes.end()) {
+                                                decOwnerHeldMutexCount(it->second.ownerTid, it->second.depth);
                                                 it->second.ownerTid = 0;
                                                 it->second.depth = 0;
+                                                wakeWaitersOnMutex(mtx);
                                             }
                                             stepsSinceMainYield = 0;
                                             timeQueriesAtLastYield = timeQueryCount;
@@ -4324,6 +4379,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " pthread_create=" + std::to_string(pthreadCreateCount) +
                " wait/join=" + std::to_string(pthreadWaitCount) +
                " mtxContend=" + std::to_string(hleCtx.mutexContendCount) +
+               " (mSw=" + std::to_string(mainMtxSwitchCount) +
+               ",mBrk=" + std::to_string(mainMtxBreakCount) +
+               ",mAbba=" + std::to_string(mainMtxAbbaCount) +
+               ",wAbba=" + std::to_string(workerMtxAbbaCount) + ")" +
                " condSig=" + std::to_string(hleCtx.condSignalCount) +
                " condBcast=" + std::to_string(hleCtx.condBroadcastCount) +
                " condWake=" + std::to_string(hleCtx.condWakeMatchCount) + "/" +
@@ -4738,6 +4797,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Render 0x1eab90", 0x1eab90ULL, 0x1eac00ULL);
         dumpRange("Render 0x247cb0", 0x247cb0ULL, 0x247d00ULL);
         dumpRange("Render 0x2b5000", 0x2b5000ULL, 0x2b5060ULL);
+        dumpRange("Trap6a3c4 entry 0x6a350", 0x6a350ULL, 0x6a388ULL);
+        dumpRange("Trap6a3c4 pro 0x184a00", 0x184a00ULL, 0x184a44ULL);
+        dumpRange("Trap6a3c4 alloc 0x2ec94c0", 0x2ec94c0ULL, 0x2ec9510ULL);
+        dumpRange("NullW 0x3043dd0", 0x3043dd0ULL, 0x3043e10ULL);
+        dumpRange("Mtx208 clr 0x46400", 0x46400ULL, 0x46450ULL);
         auto dumpQwords = [&](const char* label, uint64_t addr, uint64_t len) {
             if (addr < 0x1000ULL || addr + len > msz) return;
             std::ostringstream qd;
@@ -4761,6 +4825,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpQwords("obj 0x2003b650", 0x2003b650ULL, 96ULL);
         dumpQwords("mtx 0x2003b698", 0x2003b698ULL, 96ULL);
         dumpQwords("mtx 0xd3778f0", 0xd3778f0ULL, 96ULL);
+        dumpQwords("g_Registry @0xc5abab0", 0xc5abab0ULL, 32ULL);
         if (0x2003b650ULL + 8ULL <= msz) {
             uint64_t vtbl3b = 0;
             std::memcpy(&vtbl3b, mem + 0x2003b650ULL, 8);
