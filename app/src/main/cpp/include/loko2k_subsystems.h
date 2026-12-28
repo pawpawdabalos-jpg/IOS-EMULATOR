@@ -369,6 +369,7 @@ struct HleDispatchContext {
     uint64_t lastMainCondAddr = 0;
     uint64_t lastMainCondMutexAddr = 0;
     std::vector<std::string> condSyncLog;
+    std::vector<std::string> mtx3bRing;
     std::unordered_map<uint64_t, CoopMutexState> coopMutexes;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;
