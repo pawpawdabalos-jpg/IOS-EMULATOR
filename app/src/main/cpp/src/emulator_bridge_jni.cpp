@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r25 (coop-rr-v25 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r26 (coop-rr-v26 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v25 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON\n";
+    out += "EngineRev: coop-rr-v26 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -4706,6 +4706,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Caller 0x2eef380", 0x2eef380ULL, 0x2eef410ULL);
         dumpRange("Caller 0x2ecb060", 0x2ecb060ULL, 0x2ecb0e0ULL);
         dumpRange("CondWaitHelper 0x16000", 0x16000ULL, 0x16050ULL);
+        dumpRange("CondWaitHelper tail 0x16048", 0x16048ULL, 0x160e0ULL);
+        dumpRange("Caller 0x71ca0", 0x71ca0ULL, 0x71d40ULL);
+        dumpRange("MainCaller head 0x2eef1c0", 0x2eef1c0ULL, 0x2eef214ULL);
+        dumpRange("Caller 0x2d8f820", 0x2d8f820ULL, 0x2d8f870ULL);
+        dumpRange("Caller 0x18ed40", 0x18ed40ULL, 0x18ed90ULL);
+        dumpRange("JobMgr ctor body 0x24d310", 0x24d310ULL, 0x24d370ULL);
         auto dumpQwords = [&](const char* label, uint64_t addr, uint64_t len) {
             if (addr < 0x1000ULL || addr + len > msz) return;
             std::ostringstream qd;
@@ -4725,12 +4731,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpQwords("g_JobMgr head", 0x20034640ULL, 128ULL);
         dumpQwords("g_JobMgr tail", 0x200346a0ULL, 192ULL);
         dumpQwords("mtx 0x2003b698", 0x2003b698ULL, 96ULL);
+        dumpQwords("mtx 0xd3778f0", 0xd3778f0ULL, 96ULL);
         if (!hleCtx.mtx3bRing.empty()) {
             std::ostringstream m3r;
             m3r << "--- Mutex 0x2003b698 LC_MAIN ring (last " << hleCtx.mtx3bRing.size() << ") ---\n";
             for (const auto& ev : hleCtx.mtx3bRing) {
                 m3r << "  " << ev << "\n";
             }
+            if (!hleCtx.lastMainMtx3bBt.empty()) m3r << "  -> lastMainLOCK(0x2003b698): " << hleCtx.lastMainMtx3bBt << "\n";
+            if (!hleCtx.lastMainMtxD3Bt.empty()) m3r << "  -> lastMainLOCK(0xd3778f0): " << hleCtx.lastMainMtxD3Bt << "\n";
+            if (!hleCtx.lastWorkerMtx3bBt.empty()) m3r << "  -> lastWorkerCONTEND(0x2003b698): " << hleCtx.lastWorkerMtx3bBt << "\n";
             out += m3r.str();
         }
         {

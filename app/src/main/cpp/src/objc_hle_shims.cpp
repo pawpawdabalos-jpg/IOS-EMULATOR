@@ -1108,6 +1108,23 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     uint8_t* mem = ctx.cpu.memoryBase();
     const size_t memSize = ctx.cpu.memorySize();
 
+    auto captureBt = [&]() -> std::string {
+        std::ostringstream bs;
+        bs << "tid=0x" << std::hex << ctx.currentMachThreadId << " LR=0x" << st.x[30];
+        uint64_t fp = st.x[29];
+        for (int f = 0; f < 6; ++f) {
+            if (!mem || fp < 0x1000ULL || (fp & 7ULL) != 0ULL || fp + 16ULL > memSize) break;
+            uint64_t nextFp = 0, retLr = 0;
+            std::memcpy(&nextFp, mem + fp, 8);
+            std::memcpy(&retLr, mem + fp + 8ULL, 8);
+            if (retLr == 0ULL) break;
+            bs << " <- 0x" << retLr;
+            if (nextFp <= fp) break;
+            fp = nextFp;
+        }
+        return bs.str();
+    };
+
     auto recordMtx3bEvent = [&](const char* op, uint64_t mtxAddr, uint64_t ownerTid, uint32_t depth) {
         if (mtxAddr != 0x2003b698ULL || ctx.currentInitIdx >= 0) return;
         uint64_t callerLr = 0;
@@ -1156,11 +1173,18 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                         ms.depth++;
                         ctx.currentHeldMutexCount++;
                         recordMtx3bEvent("LOCK", mtx, ms.ownerTid, ms.depth);
+                        if (ctx.currentInitIdx < 0 && ctx.currentMachThreadId == 0x102ULL) {
+                            if (mtx == 0x2003b698ULL) ctx.lastMainMtx3bBt = captureBt();
+                            else if (mtx == 0xd3778f0ULL) ctx.lastMainMtxD3Bt = captureBt();
+                        }
                         ctx.cpu.resumeFromShim(0);
                         return true;
                     }
                     // Contended: leave PC at stub so thread retries lock once woken.
                     recordMtx3bEvent("CONTEND", mtx, ms.ownerTid, ms.depth);
+                    if (ctx.currentInitIdx < 0 && mtx == 0x2003b698ULL && ctx.currentMachThreadId != 0x102ULL) {
+                        ctx.lastWorkerMtx3bBt = captureBt();
+                    }
                     ctx.mutexContendCount++;
                     ctx.coopWaitMutexAddr = mtx;
                     ctx.coopYieldRequested = true;
