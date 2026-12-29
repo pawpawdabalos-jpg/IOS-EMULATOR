@@ -3713,6 +3713,53 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // NEON Vector Shift Left Long by Immediate: SSHLL/SSHLL2/USHLL/USHLL2 (alias SXTL/SXTL2/UXTL/UXTL2 when shift==0)
+    if ((insn & 0x9F80FC00u) == 0x0F00A400u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const uint32_t immh = (insn >> 19) & 0xFu;
+        const uint32_t immb = (insn >> 16) & 0x7u;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (immh != 0u && (immh & 0x8u) == 0u) {
+            uint32_t esize = 0u;
+            if (immh & 0x4u) esize = 32u;
+            else if (immh & 0x2u) esize = 16u;
+            else esize = 8u;
+            const uint32_t immhb = (immh << 3) | immb;
+            const uint32_t shift = immhb - esize;
+            const size_t srcBytes = static_cast<size_t>(esize / 8u);
+            const size_t dstBytes = srcBytes * 2u;
+            uint8_t src[16]{};
+            uint8_t dst[16]{};
+            std::memcpy(src, &state_.v[rn].lo, 8);
+            std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            const size_t srcBase = isQ ? 8u : 0u;
+            const size_t lanes = 8u / srcBytes;
+            for (size_t i = 0; i < lanes; ++i) {
+                uint64_t val = 0;
+                if (isU) {
+                    std::memcpy(&val, src + srcBase + i * srcBytes, srcBytes);
+                } else {
+                    int64_t sval = 0;
+                    if (srcBytes == 1u) { int8_t t = 0; std::memcpy(&t, src + srcBase + i, 1); sval = t; }
+                    else if (srcBytes == 2u) { int16_t t = 0; std::memcpy(&t, src + srcBase + i * 2u, 2); sval = t; }
+                    else { int32_t t = 0; std::memcpy(&t, src + srcBase + i * 4u, 4); sval = t; }
+                    val = static_cast<uint64_t>(sval);
+                }
+                const uint64_t res = (shift < esize * 2u) ? (val << shift) : 0ULL;
+                std::memcpy(dst + i * dstBytes, &res, dstBytes);
+            }
+            std::memcpy(&state_.v[rd].lo, dst, 8);
+            std::memcpy(&state_.v[rd].hi, dst + 8, 8);
+            tr << (isU ? "USHLL" : "SSHLL") << (isQ ? "2" : "") << " V" << rd << ", V" << rn << ", #" << shift;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // NEON Scalar Two-Register Misc: SCVTF/UCVTF (fixes 0x5e21d800), FCVTZS/FCVTZU, FCVT*S/*U, ABS, NEG, CM*#0, FCM*#0
     if ((insn & 0xDF3E0C00u) == 0x5E200800u) {
         const bool isU = (insn & 0x20000000u) != 0;
