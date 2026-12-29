@@ -4562,6 +4562,130 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // NEON AdvSIMD Three-Different: SADDL/UADDL/SADDW/UADDW/SSUBL/USUBL/SSUBW/USUBW/
+    // ADDHN/RADDHN/SABAL/UABAL/SUBHN/RSUBHN/SABDL/UABDL/SMLAL/UMLAL/SMLSL/UMLSL/SMULL/UMULL
+    // Encoding: 0 Q U 01110 size 1 Rm opcode 00 Rn Rd
+    // Fixes 0x0e3210b5 = SADDW V21.8H, V5.8H, V18.8B at 0x315eb1c on VCGlobalAsyncThread.
+    if ((insn & 0x9F200C00u) == 0x0E200000u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const bool isU = (insn & 0x20000000u) != 0;
+        const uint32_t size = (insn >> 22) & 0x3u;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t opc = (insn >> 12) & 0xFu;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        if (size < 3u) {
+            const size_t eb = 1u << size;       // 1, 2, 4
+            const size_t wEb = eb * 2u;         // 2, 4, 8
+            const size_t lanes = 8u / eb;       // 8, 4, 2
+            const size_t halfOff = isQ ? 8u : 0u;
+            uint8_t nBytes[16]{}, mBytes[16]{}, dBytes[16]{};
+            std::memcpy(nBytes, &state_.v[rn].lo, 8);
+            std::memcpy(nBytes + 8, &state_.v[rn].hi, 8);
+            std::memcpy(mBytes, &state_.v[rm].lo, 8);
+            std::memcpy(mBytes + 8, &state_.v[rm].hi, 8);
+            std::memcpy(dBytes, &state_.v[rd].lo, 8);
+            std::memcpy(dBytes + 8, &state_.v[rd].hi, 8);
+
+            auto loadNarrow = [&](const uint8_t* buf, size_t off) -> uint64_t {
+                if (eb == 1u) {
+                    return isU ? static_cast<uint64_t>(buf[off])
+                               : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(buf[off])));
+                }
+                if (eb == 2u) {
+                    uint16_t u = 0; std::memcpy(&u, buf + off, 2);
+                    return isU ? static_cast<uint64_t>(u)
+                               : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(u)));
+                }
+                uint32_t u = 0; std::memcpy(&u, buf + off, 4);
+                return isU ? static_cast<uint64_t>(u)
+                           : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(u)));
+            };
+            auto loadWide = [&](const uint8_t* buf, size_t off) -> uint64_t {
+                if (wEb == 2u) {
+                    uint16_t u = 0; std::memcpy(&u, buf + off, 2);
+                    return static_cast<uint64_t>(u);
+                }
+                if (wEb == 4u) {
+                    uint32_t u = 0; std::memcpy(&u, buf + off, 4);
+                    return static_cast<uint64_t>(u);
+                }
+                uint64_t u = 0; std::memcpy(&u, buf + off, 8);
+                return u;
+            };
+            auto storeWide = [&](uint8_t* buf, size_t off, uint64_t val) {
+                if (wEb == 2u) { uint16_t u = static_cast<uint16_t>(val); std::memcpy(buf + off, &u, 2); }
+                else if (wEb == 4u) { uint32_t u = static_cast<uint32_t>(val); std::memcpy(buf + off, &u, 4); }
+                else { std::memcpy(buf + off, &val, 8); }
+            };
+            auto storeNarrow = [&](uint8_t* buf, size_t off, uint64_t val) {
+                if (eb == 1u) { buf[off] = static_cast<uint8_t>(val); }
+                else if (eb == 2u) { uint16_t u = static_cast<uint16_t>(val); std::memcpy(buf + off, &u, 2); }
+                else { uint32_t u = static_cast<uint32_t>(val); std::memcpy(buf + off, &u, 4); }
+            };
+            auto absDiff = [&](uint64_t a, uint64_t b) -> uint64_t {
+                if (isU) return (a >= b) ? (a - b) : (b - a);
+                const int64_t sa = static_cast<int64_t>(a);
+                const int64_t sb = static_cast<int64_t>(b);
+                return (sa >= sb) ? static_cast<uint64_t>(sa - sb) : static_cast<uint64_t>(sb - sa);
+            };
+
+            const char* mnem = nullptr;
+            uint8_t outBytes[16]{};
+            bool isNarrowOut = false;
+            if (opc == 0x4u || opc == 0x6u) {
+                isNarrowOut = true;
+                if (isQ) std::memcpy(outBytes, dBytes, 8);
+            }
+            for (size_t i = 0; i < lanes; ++i) {
+                const size_t nOff = halfOff + i * eb;
+                const size_t wOff = i * wEb;
+                const uint64_t nv = loadNarrow(nBytes, nOff);
+                const uint64_t mv = loadNarrow(mBytes, nOff);
+                const uint64_t nw = loadWide(nBytes, wOff);
+                const uint64_t mw = loadWide(mBytes, wOff);
+                const uint64_t dw = loadWide(dBytes, wOff);
+                uint64_t res = 0;
+                switch (opc) {
+                    case 0x0u: res = nv + mv; mnem = isU ? "UADDL" : "SADDL"; break;
+                    case 0x1u: res = nw + mv; mnem = isU ? "UADDW" : "SADDW"; break;
+                    case 0x2u: res = nv - mv; mnem = isU ? "USUBL" : "SSUBL"; break;
+                    case 0x3u: res = nw - mv; mnem = isU ? "USUBW" : "SSUBW"; break;
+                    case 0x4u: {
+                        const uint64_t r = isU ? (1ULL << (eb * 8u - 1u)) : 0ULL;
+                        res = (nw + mw + r) >> (eb * 8u);
+                        mnem = isU ? "RADDHN" : "ADDHN";
+                        break;
+                    }
+                    case 0x5u: res = dw + absDiff(nv, mv); mnem = isU ? "UABAL" : "SABAL"; break;
+                    case 0x6u: {
+                        const uint64_t r = isU ? (1ULL << (eb * 8u - 1u)) : 0ULL;
+                        res = (nw - mw + r) >> (eb * 8u);
+                        mnem = isU ? "RSUBHN" : "SUBHN";
+                        break;
+                    }
+                    case 0x7u: res = absDiff(nv, mv); mnem = isU ? "UABDL" : "SABDL"; break;
+                    case 0x8u: res = dw + (nv * mv); mnem = isU ? "UMLAL" : "SMLAL"; break;
+                    case 0xAu: res = dw - (nv * mv); mnem = isU ? "UMLSL" : "SMLSL"; break;
+                    case 0xCu: res = nv * mv; mnem = isU ? "UMULL" : "SMULL"; break;
+                    default: break;
+                }
+                if (!mnem) break;
+                if (isNarrowOut) storeNarrow(outBytes, nOff, res);
+                else storeWide(outBytes, wOff, res);
+            }
+            if (mnem) {
+                std::memcpy(&state_.v[rd].lo, outBytes, 8);
+                std::memcpy(&state_.v[rd].hi, outBytes + 8, 8);
+                tr << mnem << (isQ ? "2" : "") << " V" << rd << ", V" << rn << ", V" << rm;
+                outTrace = tr.str();
+                state_.pc += 4;
+                state_.instructionsExecuted++;
+                return EngineStatus::Ok;
+            }
+        }
+    }
+
     // NEON Permute: UZP1/UZP2, TRN1/TRN2, ZIP1/ZIP2 (8B/16B/4H/8H/2S/4S/2D)
     if ((insn & 0xBF208C00u) == 0x0E000800u) {
         const bool isQ = (insn & 0x40000000u) != 0;

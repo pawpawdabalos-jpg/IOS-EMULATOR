@@ -1765,6 +1765,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             "NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
             "NSNumber", "NSString", "NSLock", "NSRecursiveLock",
             "NSMachPort", "NSPort", "AVAudioSession",
+            "AVAsset", "AVURLAsset", "AVPlayerItem", "AVPlayer", "AVPlayerLayer",
             "GCController", "GCKeyboard", "GCMouse",
             "NSSet", "NSMutableSet", "NSDate", "NSData", "NSMutableData",
             "NSEnumerator", "NSNull", "NSUUID", "NSAutoreleasePool",
@@ -5695,7 +5696,15 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "resignFirstResponder" || sel == "isFirstResponder" ||
             sel == "canBecomeFirstResponder" || sel == "setCenter:";
     }
-    if (clsName == "CALayer" || clsName == "CAEAGLLayer" || clsName == "CAMetalLayer") {
+    if (clsName == "AVPlayerLayer") {
+        if (sel == "player" || sel == "setPlayer:" ||
+            sel == "videoGravity" || sel == "setVideoGravity:" ||
+            sel == "isReadyForDisplay" || sel == "videoRect" ||
+            sel == "pixelBufferAttributes" || sel == "setPixelBufferAttributes:") {
+            return true;
+        }
+    }
+    if (clsName == "CALayer" || clsName == "CAEAGLLayer" || clsName == "CAMetalLayer" || clsName == "AVPlayerLayer") {
         return sel == "setContentsScale:" || sel == "contentsScale" ||
             sel == "setOpaque:" || sel == "isOpaque" ||
             sel == "setFrame:" || sel == "frame" || sel == "setBounds:" || sel == "bounds" ||
@@ -5848,6 +5857,53 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "availableCategories" || sel == "availableModes" ||
             sel == "availableInputs" || sel == "preferredInput" || sel == "setPreferredInput:error:" ||
             sel == "currentRoute";
+    }
+    if (clsName == "AVAsset" || clsName == "AVURLAsset") {
+        return sel == "initWithURL:" || sel == "initWithURL:options:" ||
+            sel == "URL" || sel == "duration" ||
+            sel == "isPlayable" || sel == "isReadable" || sel == "hasProtectedContent" ||
+            sel == "tracks" || sel == "tracksWithMediaType:" ||
+            sel == "naturalSize" ||
+            sel == "loadValuesAsynchronouslyForKeys:completionHandler:" ||
+            sel == "statusOfValueForKey:error:";
+    }
+    if (clsName == "AVPlayerItem") {
+        return sel == "initWithAsset:" || sel == "initWithAsset:automaticallyLoadedAssetKeys:" ||
+            sel == "initWithURL:" || sel == "asset" ||
+            sel == "status" || sel == "error" ||
+            sel == "duration" || sel == "currentTime" ||
+            sel == "isPlaybackLikelyToKeepUp" || sel == "isPlaybackBufferEmpty" ||
+            sel == "isPlaybackBufferFull" || sel == "presentationSize" ||
+            sel == "tracks" || sel == "canPlayFastForward" || sel == "canPlayReverse" ||
+            sel == "seekToTime:" || sel == "seekToTime:completionHandler:" ||
+            sel == "seekToTime:toleranceBefore:toleranceAfter:" ||
+            sel == "seekToTime:toleranceBefore:toleranceAfter:completionHandler:" ||
+            sel == "setForwardPlaybackEndTime:" || sel == "setReversePlaybackEndTime:" ||
+            sel == "videoComposition" || sel == "setVideoComposition:" ||
+            sel == "audioMix" || sel == "setAudioMix:" ||
+            sel == "preferredMaximumResolution" || sel == "setPreferredMaximumResolution:";
+    }
+    if (clsName == "AVPlayer") {
+        return sel == "initWithPlayerItem:" || sel == "initWithURL:" ||
+            sel == "replaceCurrentItemWithPlayerItem:" || sel == "currentItem" ||
+            sel == "status" || sel == "error" ||
+            sel == "rate" || sel == "setRate:" || sel == "play" || sel == "pause" ||
+            sel == "volume" || sel == "setVolume:" ||
+            sel == "isMuted" || sel == "setMuted:" ||
+            sel == "actionAtItemEnd" || sel == "setActionAtItemEnd:" ||
+            sel == "currentTime" ||
+            sel == "seekToTime:" || sel == "seekToTime:completionHandler:" ||
+            sel == "seekToTime:toleranceBefore:toleranceAfter:" ||
+            sel == "seekToTime:toleranceBefore:toleranceAfter:completionHandler:" ||
+            sel == "timeControlStatus" || sel == "reasonForWaitingToPlay" ||
+            sel == "automaticallyWaitsToMinimizeStalling" ||
+            sel == "setAutomaticallyWaitsToMinimizeStalling:" ||
+            sel == "addPeriodicTimeObserverForInterval:queue:usingBlock:" ||
+            sel == "addBoundaryTimeObserverForTimes:queue:usingBlock:" ||
+            sel == "removeTimeObserver:" ||
+            sel == "allowsExternalPlayback" || sel == "setAllowsExternalPlayback:" ||
+            sel == "preventsDisplaySleepDuringVideoPlayback" ||
+            sel == "setPreventsDisplaySleepDuringVideoPlayback:";
     }
     if (clsName == "UIViewController" || clsName.find("ViewController") != std::string::npos) {
         return sel == "initWithNibName:bundle:" || sel == "initWithCoder:" ||
@@ -6104,6 +6160,18 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
     if (clsName == "NSMachPort" || clsName == "NSPort") return sel == "port";
     if (clsName == "EAGLContext") return sel == "setCurrentContext:";
     if (clsName == "AVAudioSession") return sel == "sharedInstance";
+    if (clsName == "AVAsset" || clsName == "AVURLAsset") {
+        return sel == "assetWithURL:" || sel == "URLAssetWithURL:options:";
+    }
+    if (clsName == "AVPlayerItem") {
+        return sel == "playerItemWithAsset:" || sel == "playerItemWithURL:";
+    }
+    if (clsName == "AVPlayer") {
+        return sel == "playerWithPlayerItem:" || sel == "playerWithURL:";
+    }
+    if (clsName == "AVPlayerLayer") {
+        return sel == "playerLayerWithPlayer:";
+    }
     if (clsName == "GCController") {
         return sel == "controllers" || sel == "current" ||
             sel == "shouldMonitorBackgroundEvents" || sel == "setShouldMonitorBackgroundEvents:" ||
@@ -6729,6 +6797,60 @@ bool tryHandleExtendedObjcMsgSend(
             const uint64_t sess = ctx.runtime.getOrCreateSingleton("AVAudioSession");
             logHle(ctx, "HLE [AVAudioSession sharedInstance] -> singleton");
             ctx.cpu.resumeFromShim(sess);
+            return true;
+        }
+        if ((rxBindCls == "AVAsset" || rxBindCls == "AVURLAsset") &&
+            (selStr == "assetWithURL:" || selStr == "URLAssetWithURL:options:")) {
+            const uint64_t asset = ctx.runtime.createObjectInstance("AVURLAsset", 0);
+            ctx.runtime.setObjProp(asset, "url", st.x[2]);
+            std::string urlPath;
+            if (st.x[2] != 0) ctx.runtime.getObjStrProp(st.x[2], "path", urlPath);
+            logHle(ctx, "HLE [" + rxBindCls + " " + selStr +
+                   (urlPath.empty() ? "" : " \"" + urlPath + "\"") + "] -> AVURLAsset");
+            ctx.cpu.resumeFromShim(asset);
+            return true;
+        }
+        if (rxBindCls == "AVPlayerItem" &&
+            (selStr == "playerItemWithAsset:" || selStr == "playerItemWithURL:")) {
+            const uint64_t item = ctx.runtime.createObjectInstance("AVPlayerItem", 0);
+            if (selStr == "playerItemWithAsset:") {
+                ctx.runtime.setObjProp(item, "asset", st.x[2]);
+            } else {
+                const uint64_t asset = ctx.runtime.createObjectInstance("AVURLAsset", 0);
+                ctx.runtime.setObjProp(asset, "url", st.x[2]);
+                ctx.runtime.setObjProp(item, "asset", asset);
+            }
+            ctx.runtime.setObjProp(item, "status", 1ULL); // AVPlayerItemStatusReadyToPlay
+            logHle(ctx, "HLE [AVPlayerItem " + selStr + "] -> ready AVPlayerItem");
+            ctx.cpu.resumeFromShim(item);
+            return true;
+        }
+        if (rxBindCls == "AVPlayer" &&
+            (selStr == "playerWithPlayerItem:" || selStr == "playerWithURL:")) {
+            const uint64_t player = ctx.runtime.createObjectInstance("AVPlayer", 0);
+            uint64_t item = st.x[2];
+            if (selStr == "playerWithURL:") {
+                item = ctx.runtime.createObjectInstance("AVPlayerItem", 0);
+                const uint64_t asset = ctx.runtime.createObjectInstance("AVURLAsset", 0);
+                ctx.runtime.setObjProp(asset, "url", st.x[2]);
+                ctx.runtime.setObjProp(item, "asset", asset);
+                ctx.runtime.setObjProp(item, "status", 1ULL);
+            }
+            ctx.runtime.setObjProp(player, "currentItem", item);
+            ctx.runtime.setObjProp(player, "status", 1ULL); // AVPlayerStatusReadyToPlay
+            ctx.runtime.setObjDoubleProp(player, "volume", 1.0);
+            ctx.runtime.setObjDoubleProp(player, "rate", 0.0);
+            logHle(ctx, "HLE [AVPlayer " + selStr + "] -> ready AVPlayer");
+            ctx.cpu.resumeFromShim(player);
+            return true;
+        }
+        if (rxBindCls == "AVPlayerLayer" && selStr == "playerLayerWithPlayer:") {
+            const uint64_t layer = ctx.runtime.createObjectInstance("AVPlayerLayer", 0);
+            ctx.runtime.setObjProp(layer, "player", st.x[2]);
+            ctx.runtime.setObjStrProp(layer, "videoGravity", "AVLayerVideoGravityResizeAspect");
+            ctx.runtime.setWindowFrame(layer, 0.0, 0.0, ctx.runtime.displayWidthPt(), ctx.runtime.displayHeightPt());
+            logHle(ctx, "HLE [AVPlayerLayer playerLayerWithPlayer:] -> AVPlayerLayer");
+            ctx.cpu.resumeFromShim(layer);
             return true;
         }
         if (rxBindCls == "GCController") {
@@ -9010,7 +9132,34 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
-    if (instCls == "CALayer" || instCls == "CAEAGLLayer" || instCls == "CAMetalLayer") {
+    if (instCls == "AVPlayerLayer") {
+        if (selStr == "setPlayer:") { ctx.runtime.setObjProp(rx, "player", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "player") { uint64_t p = 0; ctx.runtime.getObjProp(rx, "player", p); ctx.cpu.resumeFromShim(p); return true; }
+        if (selStr == "setVideoGravity:") {
+            std::string vg;
+            if (st.x[2] != 0) readObjcStrOrCFStr(ctx, st.x[2], vg);
+            ctx.runtime.setObjStrProp(rx, "videoGravity", vg);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "videoGravity") {
+            std::string vg = "AVLayerVideoGravityResizeAspect";
+            ctx.runtime.getObjStrProp(rx, "videoGravity", vg);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(vg));
+            return true;
+        }
+        if (selStr == "isReadyForDisplay") { ctx.cpu.resumeFromShim(1ULL); return true; }
+        if (selStr == "videoRect") {
+            double x = 0, y = 0, w = ctx.runtime.displayWidthPt(), h = ctx.runtime.displayHeightPt();
+            ctx.runtime.getWindowFrame(rx, x, y, w, h);
+            setRectRet(ctx, 0.0, 0.0, w, h);
+            return true;
+        }
+        if (selStr == "setPixelBufferAttributes:") { ctx.runtime.setObjProp(rx, "pbAttrs", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "pixelBufferAttributes") { uint64_t a = 0; ctx.runtime.getObjProp(rx, "pbAttrs", a); ctx.cpu.resumeFromShim(a); return true; }
+    }
+
+    if (instCls == "CALayer" || instCls == "CAEAGLLayer" || instCls == "CAMetalLayer" || instCls == "AVPlayerLayer") {
         if (selStr == "setContentsScale:") {
             ctx.runtime.setObjDoubleProp(rx, "contentsScale", ctx.cpu.getDoubleReg(0));
             ctx.cpu.resumeFromShim(0);
@@ -10032,6 +10181,256 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "currentRoute") {
             ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("AVAudioSessionRouteDescription", 0));
             return true;
+        }
+    }
+
+    if (instCls == "AVAsset" || instCls == "AVURLAsset" || instCls == "AVPlayerItem" || instCls == "AVPlayer") {
+        // CMTime is 24 bytes (non-HFA): ARM64 AAPCS64 returns indirectly via x8.
+        auto writeCmTimeRet = [&](int64_t value, int32_t timescale, uint32_t flags, int64_t epoch) {
+            if (st.x[8] != 0 && inGuestRange(st.x[8], 24ULL, memSize)) {
+                std::memcpy(mem + st.x[8], &value, 8);
+                std::memcpy(mem + st.x[8] + 8, &timescale, 4);
+                std::memcpy(mem + st.x[8] + 12, &flags, 4);
+                std::memcpy(mem + st.x[8] + 16, &epoch, 8);
+            }
+            ctx.cpu.resumeFromShim(0);
+        };
+        auto enqueueAvBlock = [&](uint64_t blk, uint64_t arg1, const char* origin) {
+            if (blk == 0 || !inGuestRange(blk, 32ULL, memSize)) return;
+            uint32_t blkFlags = 0;
+            uint64_t inv = 0, descPtr = 0;
+            std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+            std::memcpy(&inv, mem + blk + 16ULL, 8);
+            std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+            if (inv == 0 || (inv & (1ULL << 63)) != 0ULL || (inv & 3ULL) != 0ULL ||
+                !inGuestRange(inv, 4ULL, memSize)) {
+                return;
+            }
+            uint64_t storedBlk = blk;
+            const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+            if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                uint64_t blkSize = 0;
+                std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                    const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                    if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                        std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                        storedBlk = heapBlk;
+                    }
+                }
+            }
+            if (ctx.gcdPendingBlocks.size() >= 128u) {
+                ctx.gcdPendingBlocks.erase(ctx.gcdPendingBlocks.begin());
+                ctx.gcdDropCount++;
+            }
+            PendingGcdBlock pb;
+            pb.queuePtr = 0;
+            pb.blockPtr = storedBlk;
+            pb.invokePtr = inv;
+            pb.arg1 = arg1;
+            pb.isMainQueue = true;
+            pb.origin = origin;
+            ctx.gcdPendingBlocks.push_back(pb);
+            ctx.gcdEnqueueCount++;
+            ctx.coopYieldRequested = true;
+        };
+        auto readFloatArg0 = [&]() -> double {
+            const double d = ctx.cpu.getDoubleReg(0);
+            uint64_t raw = 0;
+            std::memcpy(&raw, &d, 8);
+            uint32_t bits = static_cast<uint32_t>(raw);
+            float f = 0.0f;
+            std::memcpy(&f, &bits, 4);
+            return static_cast<double>(f);
+        };
+
+        if (instCls == "AVAsset" || instCls == "AVURLAsset") {
+            if (selStr == "initWithURL:" || selStr == "initWithURL:options:") {
+                ctx.runtime.setObjProp(rx, "url", st.x[2]);
+                ctx.cpu.resumeFromShim(rx);
+                return true;
+            }
+            if (selStr == "URL") { uint64_t u = 0; ctx.runtime.getObjProp(rx, "url", u); ctx.cpu.resumeFromShim(u); return true; }
+            if (selStr == "duration") { writeCmTimeRet(600, 600, 1u, 0); return true; }
+            if (selStr == "isPlayable" || selStr == "isReadable") { ctx.cpu.resumeFromShim(1ULL); return true; }
+            if (selStr == "hasProtectedContent") { ctx.cpu.resumeFromShim(0ULL); return true; }
+            if (selStr == "tracks" || selStr == "tracksWithMediaType:") {
+                ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+                return true;
+            }
+            if (selStr == "naturalSize") {
+                ctx.cpu.resumeFromShim(0);
+                ctx.cpu.setDoubleReg(0, 1280.0);
+                ctx.cpu.setDoubleReg(1, 720.0);
+                return true;
+            }
+            if (selStr == "loadValuesAsynchronouslyForKeys:completionHandler:") {
+                logHle(ctx, "HLE [" + instCls + " loadValuesAsynchronouslyForKeys:completionHandler:] -> enqueue");
+                enqueueAvBlock(st.x[3], 0, "avAssetLoad");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "statusOfValueForKey:error:") {
+                ctx.cpu.resumeFromShim(2ULL); // AVKeyValueStatusLoaded
+                return true;
+            }
+        } else if (instCls == "AVPlayerItem") {
+            if (selStr == "initWithAsset:" || selStr == "initWithAsset:automaticallyLoadedAssetKeys:") {
+                ctx.runtime.setObjProp(rx, "asset", st.x[2]);
+                ctx.runtime.setObjProp(rx, "status", 1ULL);
+                ctx.cpu.resumeFromShim(rx);
+                return true;
+            }
+            if (selStr == "initWithURL:") {
+                const uint64_t asset = ctx.runtime.createObjectInstance("AVURLAsset", 0);
+                ctx.runtime.setObjProp(asset, "url", st.x[2]);
+                ctx.runtime.setObjProp(rx, "asset", asset);
+                ctx.runtime.setObjProp(rx, "status", 1ULL);
+                ctx.cpu.resumeFromShim(rx);
+                return true;
+            }
+            if (selStr == "asset") { uint64_t a = 0; ctx.runtime.getObjProp(rx, "asset", a); ctx.cpu.resumeFromShim(a); return true; }
+            if (selStr == "status") { ctx.cpu.resumeFromShim(1ULL); return true; }
+            if (selStr == "error") { ctx.cpu.resumeFromShim(0ULL); return true; }
+            if (selStr == "duration") { writeCmTimeRet(600, 600, 1u, 0); return true; }
+            if (selStr == "currentTime") { writeCmTimeRet(0, 600, 1u, 0); return true; }
+            if (selStr == "isPlaybackLikelyToKeepUp" || selStr == "isPlaybackBufferFull" ||
+                selStr == "canPlayFastForward") {
+                ctx.cpu.resumeFromShim(1ULL);
+                return true;
+            }
+            if (selStr == "isPlaybackBufferEmpty" || selStr == "canPlayReverse") {
+                ctx.cpu.resumeFromShim(0ULL);
+                return true;
+            }
+            if (selStr == "presentationSize") {
+                ctx.cpu.resumeFromShim(0);
+                ctx.cpu.setDoubleReg(0, 1280.0);
+                ctx.cpu.setDoubleReg(1, 720.0);
+                return true;
+            }
+            if (selStr == "tracks") {
+                ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0));
+                return true;
+            }
+            if (selStr == "seekToTime:completionHandler:") {
+                // On ARM64 AAPCS64, 24-byte CMTime passes by pointer in x2, so completionHandler is in x3.
+                enqueueAvBlock(st.x[3], 1ULL, "avSeek");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "seekToTime:toleranceBefore:toleranceAfter:completionHandler:") {
+                // On ARM64 AAPCS64, three 24-byte CMTime args pass by pointer in x2..x4, so block is in x5.
+                enqueueAvBlock(st.x[5], 1ULL, "avSeekTol");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "seekToTime:" || selStr == "seekToTime:toleranceBefore:toleranceAfter:" ||
+                selStr == "setForwardPlaybackEndTime:" || selStr == "setReversePlaybackEndTime:" ||
+                selStr == "setVideoComposition:" || selStr == "setAudioMix:" ||
+                selStr == "setPreferredMaximumResolution:") {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "videoComposition" || selStr == "audioMix") { ctx.cpu.resumeFromShim(0); return true; }
+            if (selStr == "preferredMaximumResolution") {
+                ctx.cpu.resumeFromShim(0);
+                ctx.cpu.setDoubleReg(0, 0.0);
+                ctx.cpu.setDoubleReg(1, 0.0);
+                return true;
+            }
+        } else if (instCls == "AVPlayer") {
+            if (selStr == "initWithPlayerItem:") {
+                ctx.runtime.setObjProp(rx, "currentItem", st.x[2]);
+                ctx.runtime.setObjProp(rx, "status", 1ULL);
+                ctx.runtime.setObjDoubleProp(rx, "volume", 1.0);
+                ctx.runtime.setObjDoubleProp(rx, "rate", 0.0);
+                ctx.cpu.resumeFromShim(rx);
+                return true;
+            }
+            if (selStr == "initWithURL:") {
+                const uint64_t item = ctx.runtime.createObjectInstance("AVPlayerItem", 0);
+                const uint64_t asset = ctx.runtime.createObjectInstance("AVURLAsset", 0);
+                ctx.runtime.setObjProp(asset, "url", st.x[2]);
+                ctx.runtime.setObjProp(item, "asset", asset);
+                ctx.runtime.setObjProp(item, "status", 1ULL);
+                ctx.runtime.setObjProp(rx, "currentItem", item);
+                ctx.runtime.setObjProp(rx, "status", 1ULL);
+                ctx.runtime.setObjDoubleProp(rx, "volume", 1.0);
+                ctx.runtime.setObjDoubleProp(rx, "rate", 0.0);
+                ctx.cpu.resumeFromShim(rx);
+                return true;
+            }
+            if (selStr == "replaceCurrentItemWithPlayerItem:") {
+                ctx.runtime.setObjProp(rx, "currentItem", st.x[2]);
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "currentItem") { uint64_t it = 0; ctx.runtime.getObjProp(rx, "currentItem", it); ctx.cpu.resumeFromShim(it); return true; }
+            if (selStr == "status") { ctx.cpu.resumeFromShim(1ULL); return true; }
+            if (selStr == "error" || selStr == "reasonForWaitingToPlay") { ctx.cpu.resumeFromShim(0ULL); return true; }
+            if (selStr == "play") {
+                ctx.runtime.setObjDoubleProp(rx, "rate", 1.0);
+                logHle(ctx, "HLE [AVPlayer play] -> rate=1.0 (video decode unimplemented)");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "pause") {
+                ctx.runtime.setObjDoubleProp(rx, "rate", 0.0);
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "setRate:") { ctx.runtime.setObjDoubleProp(rx, "rate", readFloatArg0()); ctx.cpu.resumeFromShim(0); return true; }
+            if (selStr == "rate") {
+                double r = 0.0;
+                ctx.runtime.getObjDoubleProp(rx, "rate", r);
+                setFloatRet(ctx, static_cast<float>(r));
+                return true;
+            }
+            if (selStr == "timeControlStatus") {
+                double r = 0.0;
+                ctx.runtime.getObjDoubleProp(rx, "rate", r);
+                ctx.cpu.resumeFromShim(r > 0.0 ? 2ULL : 0ULL);
+                return true;
+            }
+            if (selStr == "setVolume:") { ctx.runtime.setObjDoubleProp(rx, "volume", readFloatArg0()); ctx.cpu.resumeFromShim(0); return true; }
+            if (selStr == "volume") {
+                double v = 1.0;
+                ctx.runtime.getObjDoubleProp(rx, "volume", v);
+                setFloatRet(ctx, static_cast<float>(v));
+                return true;
+            }
+            if (selStr == "setMuted:") { ctx.runtime.setObjProp(rx, "muted", st.x[2] & 1ULL); ctx.cpu.resumeFromShim(0); return true; }
+            if (selStr == "isMuted") { uint64_t m = 0; ctx.runtime.getObjProp(rx, "muted", m); ctx.cpu.resumeFromShim(m & 1ULL); return true; }
+            if (selStr == "setActionAtItemEnd:") { ctx.runtime.setObjProp(rx, "actionAtItemEnd", st.x[2]); ctx.cpu.resumeFromShim(0); return true; }
+            if (selStr == "actionAtItemEnd") { uint64_t a = 0; ctx.runtime.getObjProp(rx, "actionAtItemEnd", a); ctx.cpu.resumeFromShim(a); return true; }
+            if (selStr == "currentTime") { writeCmTimeRet(0, 600, 1u, 0); return true; }
+            if (selStr == "seekToTime:completionHandler:") {
+                enqueueAvBlock(st.x[3], 1ULL, "avPlayerSeek");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "seekToTime:toleranceBefore:toleranceAfter:completionHandler:") {
+                enqueueAvBlock(st.x[5], 1ULL, "avPlayerSeekTol");
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "seekToTime:" || selStr == "seekToTime:toleranceBefore:toleranceAfter:" ||
+                selStr == "removeTimeObserver:" || selStr == "setAutomaticallyWaitsToMinimizeStalling:" ||
+                selStr == "setAllowsExternalPlayback:" || selStr == "setPreventsDisplaySleepDuringVideoPlayback:") {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "automaticallyWaitsToMinimizeStalling" || selStr == "allowsExternalPlayback" ||
+                selStr == "preventsDisplaySleepDuringVideoPlayback") {
+                ctx.cpu.resumeFromShim(0);
+                return true;
+            }
+            if (selStr == "addPeriodicTimeObserverForInterval:queue:usingBlock:" ||
+                selStr == "addBoundaryTimeObserverForTimes:queue:usingBlock:") {
+                ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSObject", 0));
+                return true;
+            }
         }
     }
 
