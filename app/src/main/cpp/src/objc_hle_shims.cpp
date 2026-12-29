@@ -2567,10 +2567,17 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         ctx.cppStringAppendCount++;
         if (ctx.cppStringAppendCount <= 8u) {
+            std::string preview;
+            preview.reserve(std::min<size_t>(tmp.size(), 96u));
+            for (size_t i = 0; i < tmp.size() && i < 96u; ++i) {
+                const unsigned char ch = static_cast<unsigned char>(tmp[i]);
+                preview.push_back((ch >= 0x20 && ch <= 0x7E) ? static_cast<char>(ch) : '.');
+            }
             std::ostringstream ss;
             ss << "HLE std::string::append(this=0x" << std::hex << thisPtr
                << ", add=" << std::dec << addLen
-               << ", newSz=" << newSize << ")";
+               << ", newSz=" << newSize
+               << ", txt=\"" << preview << "\")";
             logHle(ctx, ss.str());
         }
         ctx.cpu.resumeFromShim(thisPtr);
