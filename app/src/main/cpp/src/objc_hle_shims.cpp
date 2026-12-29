@@ -1929,35 +1929,96 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    // === Apple libSystem Math Stret Helpers (HFA return in S0/S1 or D0/D1) ===
-    if (symName == "___sincosf_stret") {
-        const uint32_t fbits = static_cast<uint32_t>(st.v[0].lo & 0xFFFFFFFFULL);
-        float x = 0.0f;
-        std::memcpy(&x, &fbits, sizeof(x));
-        const float s = std::sin(x);
-        const float c = std::cos(x);
-        uint32_t sbits = 0, cbits = 0;
-        std::memcpy(&sbits, &s, sizeof(sbits));
-        std::memcpy(&cbits, &c, sizeof(cbits));
-        double ds = 0.0, dc = 0.0;
-        const uint64_t raws = static_cast<uint64_t>(sbits);
-        const uint64_t rawc = static_cast<uint64_t>(cbits);
-        std::memcpy(&ds, &raws, sizeof(ds));
-        std::memcpy(&dc, &rawc, sizeof(dc));
+    // === Apple libSystem Math Stret & libm Helpers (HFA/FP return in S0/D0) ===
+    auto getF32Arg = [&](uint32_t idx) -> float {
+        const uint32_t bits = static_cast<uint32_t>(st.v[idx].lo & 0xFFFFFFFFULL);
+        float v = 0.0f;
+        std::memcpy(&v, &bits, sizeof(v));
+        return v;
+    };
+    auto retF32Pair = [&](float v0, float v1, bool setSecond) {
+        uint32_t b0 = 0, b1 = 0;
+        std::memcpy(&b0, &v0, sizeof(b0));
+        if (setSecond) std::memcpy(&b1, &v1, sizeof(b1));
+        double d0 = 0.0, d1 = 0.0;
+        const uint64_t r0 = static_cast<uint64_t>(b0);
+        const uint64_t r1 = static_cast<uint64_t>(b1);
+        std::memcpy(&d0, &r0, sizeof(d0));
+        if (setSecond) std::memcpy(&d1, &r1, sizeof(d1));
         ctx.cpu.resumeFromShim(0);
-        ctx.cpu.setDoubleReg(0, ds);
-        ctx.cpu.setDoubleReg(1, dc);
+        ctx.cpu.setDoubleReg(0, d0);
+        if (setSecond) ctx.cpu.setDoubleReg(1, d1);
+    };
+    if (symName == "___sincosf_stret") {
+        const float x = getF32Arg(0);
+        retF32Pair(std::sin(x), std::cos(x), true);
         return true;
     }
     if (symName == "___sincos_stret") {
         const double x = ctx.cpu.getDoubleReg(0);
-        const double s = std::sin(x);
-        const double c = std::cos(x);
         ctx.cpu.resumeFromShim(0);
-        ctx.cpu.setDoubleReg(0, s);
-        ctx.cpu.setDoubleReg(1, c);
+        ctx.cpu.setDoubleReg(0, std::sin(x));
+        ctx.cpu.setDoubleReg(1, std::cos(x));
         return true;
     }
+    // 2-arg float math (fixes VCAUDIO3 trap at _atan2f)
+    if (symName == "_atan2f")    { retF32Pair(std::atan2(getF32Arg(0), getF32Arg(1)), 0.0f, false); return true; }
+    if (symName == "_powf")      { retF32Pair(std::pow(getF32Arg(0), getF32Arg(1)), 0.0f, false); return true; }
+    if (symName == "_fmodf")     { retF32Pair(std::fmod(getF32Arg(0), getF32Arg(1)), 0.0f, false); return true; }
+    if (symName == "_hypotf")    { retF32Pair(std::hypot(getF32Arg(0), getF32Arg(1)), 0.0f, false); return true; }
+    if (symName == "_copysignf") { retF32Pair(std::copysign(getF32Arg(0), getF32Arg(1)), 0.0f, false); return true; }
+    if (symName == "_ldexpf")    { retF32Pair(std::ldexp(getF32Arg(0), static_cast<int>(st.x[0])), 0.0f, false); return true; }
+    // 1-arg float math
+    if (symName == "_sinf")      { retF32Pair(std::sin(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_cosf")      { retF32Pair(std::cos(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_tanf")      { retF32Pair(std::tan(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_asinf")     { retF32Pair(std::asin(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_acosf")     { retF32Pair(std::acos(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_atanf")     { retF32Pair(std::atan(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_sinhf")     { retF32Pair(std::sinh(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_coshf")     { retF32Pair(std::cosh(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_tanhf")     { retF32Pair(std::tanh(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_sqrtf")     { retF32Pair(std::sqrt(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_cbrtf")     { retF32Pair(std::cbrt(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_expf")      { retF32Pair(std::exp(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_exp2f")     { retF32Pair(std::exp2(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_logf")      { retF32Pair(std::log(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_log2f")     { retF32Pair(std::log2(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_log10f")    { retF32Pair(std::log10(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_floorf")    { retF32Pair(std::floor(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_ceilf")     { retF32Pair(std::ceil(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_roundf")    { retF32Pair(std::round(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_truncf")    { retF32Pair(std::trunc(getF32Arg(0)), 0.0f, false); return true; }
+    if (symName == "_fabsf")     { retF32Pair(std::fabs(getF32Arg(0)), 0.0f, false); return true; }
+    // 2-arg double math
+    if (symName == "_atan2")     { setDoubleRet(ctx, std::atan2(ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1))); return true; }
+    if (symName == "_pow")       { setDoubleRet(ctx, std::pow(ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1))); return true; }
+    if (symName == "_fmod")      { setDoubleRet(ctx, std::fmod(ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1))); return true; }
+    if (symName == "_hypot")     { setDoubleRet(ctx, std::hypot(ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1))); return true; }
+    if (symName == "_copysign")  { setDoubleRet(ctx, std::copysign(ctx.cpu.getDoubleReg(0), ctx.cpu.getDoubleReg(1))); return true; }
+    if (symName == "_ldexp")     { setDoubleRet(ctx, std::ldexp(ctx.cpu.getDoubleReg(0), static_cast<int>(st.x[0]))); return true; }
+    // 1-arg double math
+    if (symName == "_sin")       { setDoubleRet(ctx, std::sin(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_cos")       { setDoubleRet(ctx, std::cos(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_tan")       { setDoubleRet(ctx, std::tan(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_asin")      { setDoubleRet(ctx, std::asin(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_acos")      { setDoubleRet(ctx, std::acos(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_atan")      { setDoubleRet(ctx, std::atan(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_sinh")      { setDoubleRet(ctx, std::sinh(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_cosh")      { setDoubleRet(ctx, std::cosh(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_tanh")      { setDoubleRet(ctx, std::tanh(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_sqrt")      { setDoubleRet(ctx, std::sqrt(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_cbrt")      { setDoubleRet(ctx, std::cbrt(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_exp")       { setDoubleRet(ctx, std::exp(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_exp2")      { setDoubleRet(ctx, std::exp2(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_log")       { setDoubleRet(ctx, std::log(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_log2")      { setDoubleRet(ctx, std::log2(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_log10")     { setDoubleRet(ctx, std::log10(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_floor")     { setDoubleRet(ctx, std::floor(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_ceil")      { setDoubleRet(ctx, std::ceil(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_round")     { setDoubleRet(ctx, std::round(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_trunc")     { setDoubleRet(ctx, std::trunc(ctx.cpu.getDoubleReg(0))); return true; }
+    if (symName == "_fabs")      { setDoubleRet(ctx, std::fabs(ctx.cpu.getDoubleReg(0))); return true; }
 
     // === Signals (SIGPIPE etc. — first real call inside NBA 2K26 vcmainLoop!) ===
     if (symName == "_signal") {
