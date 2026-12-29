@@ -2975,9 +2975,154 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
-    if (symName == "_dispatch_async" || symName == "_dispatch_sync" ||
-        symName == "_dispatch_after" || symName == "_dispatch_apply" ||
-        symName == "_dispatch_resume" || symName == "_dispatch_suspend" ||
+    auto gcdQueueIsMain = [&](uint64_t q) -> bool {
+        if (q == 0) return false;
+        std::string qCls;
+        uint64_t qClsPtr = 0;
+        if (ctx.runtime.lookupObjectInstance(q, qCls, qClsPtr)) {
+            return qCls == "OS_dispatch_queue_main";
+        }
+        return false;
+    };
+    auto gcdCopyBlock = [&](uint64_t blk, uint64_t& outInvoke, uint64_t& outStored) -> bool {
+        outInvoke = 0;
+        outStored = blk;
+        if (blk < 0x1000ULL || (blk & (1ULL << 63)) != 0ULL || !inGuestRange(blk, 32ULL, memSize)) {
+            return false;
+        }
+        uint32_t blkFlags = 0;
+        uint64_t invokePtr = 0;
+        uint64_t descPtr = 0;
+        std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+        std::memcpy(&invokePtr, mem + blk + 16ULL, 8);
+        std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+        if (invokePtr < 0x1000ULL || (invokePtr & 3ULL) != 0ULL ||
+            (invokePtr & (1ULL << 63)) != 0ULL || !inGuestRange(invokePtr, 4ULL, memSize)) {
+            return false;
+        }
+        const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+        if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+            uint64_t blkSize = 0;
+            std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+            if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                    std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                    outStored = heapBlk;
+                }
+            }
+        }
+        outInvoke = invokePtr;
+        return true;
+    };
+    auto gcdLogSubmit = [&](const char* origin, uint64_t q, bool isMain, uint64_t blk, uint64_t inv, uint64_t arg1) {
+        if (ctx.gcdLogCount >= 32u && inv != 0xd804ULL) return;
+        ctx.gcdLogCount++;
+        std::ostringstream gs;
+        gs << "HLE GCD " << origin << " q=" << (isMain ? "MAIN" : "BG")
+           << "(0x" << std::hex << q << ") inv=0x" << inv
+           << " blk=0x" << blk;
+        if (arg1 != 0) gs << " arg1=0x" << arg1;
+        if (blk >= 0x1000ULL && (blk & (1ULL << 63)) == 0ULL && inGuestRange(blk, 40ULL, memSize)) {
+            uint32_t w20 = 0, w24 = 0;
+            std::memcpy(&w20, mem + blk + 32ULL, 4);
+            std::memcpy(&w24, mem + blk + 36ULL, 4);
+            gs << " [+20=" << std::dec << w20 << "," << w24 << "]";
+        }
+        logHle(ctx, gs.str());
+    };
+    auto gcdEnqueue = [&](uint64_t q, uint64_t blk, uint64_t inv, uint64_t arg1, bool isFunc, const char* origin) {
+        const bool isMain = gcdQueueIsMain(q);
+        if (ctx.gcdPendingBlocks.size() >= 128u) {
+            ctx.gcdPendingBlocks.erase(ctx.gcdPendingBlocks.begin());
+            ctx.gcdDropCount++;
+        }
+        PendingGcdBlock pb;
+        pb.queuePtr = q;
+        pb.blockPtr = blk;
+        pb.invokePtr = inv;
+        pb.arg1 = arg1;
+        pb.isMainQueue = isMain;
+        pb.isFunc = isFunc;
+        pb.origin = origin;
+        ctx.gcdPendingBlocks.push_back(pb);
+        ctx.gcdEnqueueCount++;
+        ctx.coopYieldRequested = true;
+        gcdLogSubmit(origin, q, isMain, blk, inv, arg1);
+    };
+    if (symName == "_dispatch_async" || symName == "_dispatch_after") {
+        const bool isAfter = (symName == "_dispatch_after");
+        const uint64_t q = isAfter ? st.x[1] : st.x[0];
+        const uint64_t blk = isAfter ? st.x[2] : st.x[1];
+        uint64_t inv = 0, storedBlk = 0;
+        if (gcdCopyBlock(blk, inv, storedBlk)) {
+            gcdEnqueue(q, storedBlk, inv, 0, false, isAfter ? "after" : "async");
+        } else {
+            ctx.gcdDropCount++;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_async_f" || symName == "_dispatch_after_f") {
+        const bool isAfter = (symName == "_dispatch_after_f");
+        const uint64_t q = isAfter ? st.x[1] : st.x[0];
+        const uint64_t fctx = isAfter ? st.x[2] : st.x[1];
+        const uint64_t fn = isAfter ? st.x[3] : st.x[2];
+        if (fn >= 0x1000ULL && (fn & 3ULL) == 0ULL && (fn & (1ULL << 63)) == 0ULL &&
+            inGuestRange(fn, 4ULL, memSize)) {
+            gcdEnqueue(q, fctx, fn, 0, true, isAfter ? "after_f" : "async_f");
+        } else {
+            ctx.gcdDropCount++;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_sync") {
+        const uint64_t q = st.x[0];
+        const uint64_t blk = st.x[1];
+        uint64_t inv = 0, storedBlk = 0;
+        if (gcdCopyBlock(blk, inv, storedBlk) && ctx.callReturnStack.size() < 24) {
+            ctx.gcdSyncRunCount++;
+            gcdLogSubmit("sync", q, gcdQueueIsMain(q), storedBlk, inv, 0);
+            if (st.x[30] != 0) ctx.callReturnStack.push_back(st.x[30]);
+            ctx.cpu.enterMethod(inv, storedBlk, 0, 0, 0);
+            return true;
+        }
+        ctx.gcdDropCount++;
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_sync_f") {
+        const uint64_t q = st.x[0];
+        const uint64_t fctx = st.x[1];
+        const uint64_t fn = st.x[2];
+        if (fn >= 0x1000ULL && (fn & 3ULL) == 0ULL && (fn & (1ULL << 63)) == 0ULL &&
+            inGuestRange(fn, 4ULL, memSize) && ctx.callReturnStack.size() < 24) {
+            ctx.gcdSyncRunCount++;
+            gcdLogSubmit("sync_f", q, gcdQueueIsMain(q), fctx, fn, 0);
+            if (st.x[30] != 0) ctx.callReturnStack.push_back(st.x[30]);
+            ctx.cpu.enterMethod(fn, fctx, 0, 0, 0);
+            return true;
+        }
+        ctx.gcdDropCount++;
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_apply") {
+        const uint64_t iters = st.x[0];
+        const uint64_t q = st.x[1];
+        const uint64_t blk = st.x[2];
+        uint64_t inv = 0, storedBlk = 0;
+        if (iters > 0 && gcdCopyBlock(blk, inv, storedBlk)) {
+            const uint64_t capped = (iters > 64ULL) ? 64ULL : iters;
+            for (uint64_t i = 0; i < capped; ++i) {
+                gcdEnqueue(q, storedBlk, inv, i, false, "apply");
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+    if (symName == "_dispatch_resume" || symName == "_dispatch_suspend" ||
         symName == "_dispatch_source_cancel") {
         ctx.cpu.resumeFromShim(0);
         return true;
@@ -6711,7 +6856,8 @@ bool tryHandleExtendedObjcMsgSend(
     if (selStr == "performSelector:" || selStr == "performSelector:withObject:" ||
         selStr == "performSelector:onThread:withObject:waitUntilDone:" ||
         selStr == "performSelectorInBackground:withObject:") {
-        logHle(ctx, "HLE [" + rxDesc + " " + selStr + "] (deferred/no-op)");
+        std::string tgtSel = readGuestCStr(mem, memSize, st.x[2], 96);
+        logHle(ctx, "HLE [" + rxDesc + " " + selStr + "] sel=" + tgtSel + " (deferred/no-op)");
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -8095,7 +8241,51 @@ bool tryHandleExtendedObjcMsgSend(
             uint64_t v = 0; ctx.runtime.getObjProp(rx, "suspended", v);
             ctx.cpu.resumeFromShim(v); return true;
         }
-        if (selStr == "cancelAllOperations" || selStr == "addOperationWithBlock:" || selStr == "waitUntilAllOperationsAreFinished") {
+        if (selStr == "addOperationWithBlock:") {
+            const uint64_t blk = st.x[2];
+            if (blk >= 0x1000ULL && (blk & (1ULL << 63)) == 0ULL && inGuestRange(blk, 32ULL, memSize)) {
+                uint32_t blkFlags = 0;
+                uint64_t inv = 0, descPtr = 0;
+                std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+                std::memcpy(&inv, mem + blk + 16ULL, 8);
+                std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+                if (inv >= 0x1000ULL && (inv & 3ULL) == 0ULL && (inv & (1ULL << 63)) == 0ULL &&
+                    inGuestRange(inv, 4ULL, memSize)) {
+                    uint64_t storedBlk = blk;
+                    const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+                    if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                        uint64_t blkSize = 0;
+                        std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                        if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                            const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                            if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                                std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                                storedBlk = heapBlk;
+                            }
+                        }
+                    }
+                    if (ctx.gcdPendingBlocks.size() >= 128u) {
+                        ctx.gcdPendingBlocks.erase(ctx.gcdPendingBlocks.begin());
+                        ctx.gcdDropCount++;
+                    }
+                    PendingGcdBlock pb;
+                    pb.queuePtr = rx;
+                    pb.blockPtr = storedBlk;
+                    pb.invokePtr = inv;
+                    pb.isMainQueue = true;
+                    pb.origin = "nsop";
+                    ctx.gcdPendingBlocks.push_back(pb);
+                    ctx.gcdEnqueueCount++;
+                    ctx.coopYieldRequested = true;
+                    std::ostringstream os;
+                    os << "HLE [NSOperationQueue addOperationWithBlock:] inv=0x" << std::hex << inv
+                       << " blk=0x" << storedBlk;
+                    logHle(ctx, os.str());
+                }
+            }
+            ctx.cpu.resumeFromShim(0); return true;
+        }
+        if (selStr == "cancelAllOperations" || selStr == "waitUntilAllOperationsAreFinished") {
             ctx.cpu.resumeFromShim(0); return true;
         }
     }

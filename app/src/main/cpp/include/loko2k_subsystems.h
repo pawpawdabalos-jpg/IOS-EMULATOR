@@ -294,6 +294,16 @@ struct PendingMtlHandler {
     bool isCompleted = false;
 };
 
+struct PendingGcdBlock {
+    uint64_t queuePtr = 0;
+    uint64_t blockPtr = 0;
+    uint64_t invokePtr = 0;
+    uint64_t arg1 = 0;
+    bool isMainQueue = false;
+    bool isFunc = false;
+    const char* origin = "async";
+};
+
 constexpr uint64_t kMtlHandlerChainSentinel = 0xFFFFFFFFFFFFFFF0ULL;
 
 struct HleDispatchContext {
@@ -328,6 +338,12 @@ struct HleDispatchContext {
     uint64_t cachedDrawableTexHandle = 0;
     std::vector<PendingMtlHandler> mtlPendingHandlers;
     std::vector<PendingMtlHandler> mtlReadyHandlers;
+    std::vector<PendingGcdBlock> gcdPendingBlocks;
+    size_t gcdEnqueueCount = 0;
+    size_t gcdSyncRunCount = 0;
+    size_t gcdAsyncRunCount = 0;
+    size_t gcdDropCount = 0;
+    size_t gcdLogCount = 0;
     std::unordered_map<std::string, size_t> mtlSelectorCounts;
     std::unordered_map<std::string, size_t> mtlCatchallCounts;
     std::unordered_map<std::string, size_t> objcSelCounts;

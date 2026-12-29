@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r43 (coop-rr-v43 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r44 (coop-rr-v44 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v43 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON\n";
+    out += "EngineRev: coop-rr-v44 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1602,7 +1602,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     };
     const uint64_t workerStackBase = is2GbArena ? 0x79000000ULL : 0x3E800000ULL;
     const uint64_t workerStackStride = is2GbArena ? 0x80000ULL : 0x40000ULL; // 512 KB / 256 KB
-    const size_t maxCoopWorkers = is2GbArena ? 24u : 12u;
+    const size_t maxCoopWorkers = is2GbArena ? 28u : 14u;
     std::vector<CoopThread> coopWorkers;
     CoopThread mainSaved{};
     int activeCoopIdx = -1; // -1 = main thread, >=0 = coopWorkers[activeCoopIdx]
@@ -1626,6 +1626,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int nextDlTickMainSteps = 0;
     uint64_t dlTickImpCached = 0;
     uint64_t dlTargetCached = 0;
+    bool gcdCoopSpawned = false;
+    int gcdCoopWorkerIdx = -1;
     uint64_t mainMachTidCalls = 0;
     uint64_t wkMachTidCalls = 0;
     uint64_t mainGetTimeCalls = 0;
@@ -1635,7 +1637,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t mainMsgSendCalls = 0;
     uint64_t wkMsgSendCalls = 0;
     auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
-        if (rec.threadName.find("Render") != std::string::npos || rec.wakeCount >= 64ULL) {
+        if (rec.threadName.find("Render") != std::string::npos ||
+            rec.threadName == "GCDMainQ" || rec.threadName == "GCDQueue" ||
+            rec.wakeCount >= 64ULL) {
             return kActiveWorkerSpinCap;
         }
         return kPerWorkerSpinCap;
@@ -1921,12 +1925,58 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
             }
         }
+        bool gcdJustArmed = false;
+        auto popNextGcdBlock = [&](loko2k::PendingGcdBlock& outBlk) -> bool {
+            if (hleCtx.gcdPendingBlocks.empty()) return false;
+            size_t pickIdx = 0;
+            for (size_t gi = 0; gi < hleCtx.gcdPendingBlocks.size(); ++gi) {
+                if (hleCtx.gcdPendingBlocks[gi].isMainQueue) {
+                    pickIdx = gi;
+                    break;
+                }
+            }
+            outBlk = hleCtx.gcdPendingBlocks[pickIdx];
+            hleCtx.gcdPendingBlocks.erase(
+                hleCtx.gcdPendingBlocks.begin() + static_cast<long>(pickIdx));
+            return true;
+        };
+        if (!gcdCoopSpawned && !hleCtx.gcdPendingBlocks.empty() &&
+            hleCtx.spawnedThreads.size() < maxCoopWorkers) {
+            loko2k::PendingGcdBlock blk{};
+            if (popNextGcdBlock(blk)) {
+                gcdCoopSpawned = true;
+                gcdJustArmed = true;
+                hleCtx.gcdAsyncRunCount++;
+                loko2k::SpawnedThreadRecord gr{};
+                gr.startFn = blk.invokePtr;
+                gr.arg = blk.blockPtr;
+                gr.initX1 = blk.arg1;
+                gr.threadName = blk.isMainQueue ? "GCDMainQ" : "GCDQueue";
+                gr.state = 0;
+                hleCtx.spawnedThreads.push_back(gr);
+                std::ostringstream gc;
+                gc << "=== GCD coop spawn (" << blk.origin << ", "
+                   << (blk.isMainQueue ? "MAIN" : "BG") << ") -> inv=0x"
+                   << std::hex << blk.invokePtr << " blk=0x" << blk.blockPtr
+                   << std::dec << " ===\n";
+                out += gc.str();
+            }
+        }
         flushCoopSyncEvents();
         materializeCoopWorkers();
         if (dlCoopSpawned && dlCoopWorkerIdx < 0) {
             for (size_t di = 0; di < coopWorkers.size(); ++di) {
                 if (hleCtx.spawnedThreads[coopWorkers[di].spawnIdx].threadName == "CADisplayLink") {
                     dlCoopWorkerIdx = static_cast<int>(di);
+                    break;
+                }
+            }
+        }
+        if (gcdCoopSpawned && gcdCoopWorkerIdx < 0) {
+            for (size_t gi = 0; gi < coopWorkers.size(); ++gi) {
+                const auto& gname = hleCtx.spawnedThreads[coopWorkers[gi].spawnIdx].threadName;
+                if (gname == "GCDMainQ" || gname == "GCDQueue") {
+                    gcdCoopWorkerIdx = static_cast<int>(gi);
                     break;
                 }
             }
@@ -1965,6 +2015,50 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     dlr << "=== CADisplayLink coop tick #" << displayLinkTickCount
                         << " re-armed (mainSteps=" << mainStepsExecuted << ") ===\n";
                     out += dlr.str();
+                }
+            }
+        }
+        if (gcdCoopWorkerIdx >= 0 && !hleCtx.gcdPendingBlocks.empty() &&
+            static_cast<size_t>(gcdCoopWorkerIdx) < coopWorkers.size()) {
+            auto& gw = coopWorkers[static_cast<size_t>(gcdCoopWorkerIdx)];
+            auto& grec = hleCtx.spawnedThreads[gw.spawnIdx];
+            if (gw.state == 2 && grec.stackTop != 0 &&
+                grec.stepsExecuted < workerSpinCapFor(grec)) {
+                loko2k::PendingGcdBlock blk{};
+                if (popNextGcdBlock(blk)) {
+                    gw.cpu = initBaseState;
+                    gw.cpu.sp = grec.stackTop;
+                    gw.cpu.pc = blk.invokePtr;
+                    gw.cpu.x[0] = blk.blockPtr;
+                    gw.cpu.x[1] = blk.arg1;
+                    gw.cpu.x[2] = 0;
+                    gw.cpu.x[3] = 0;
+                    gw.cpu.x[29] = 0;
+                    gw.cpu.x[30] = 0;
+                    gw.cpu.halted = false;
+                    gw.callStack.clear();
+                    gw.waitCondAddr = 0;
+                    gw.waitMutexAddr = 0;
+                    gw.relockMutexAddr = 0;
+                    gw.waitIsTimed = false;
+                    gw.state = 0;
+                    grec.startFn = blk.invokePtr;
+                    grec.arg = blk.blockPtr;
+                    grec.initX1 = blk.arg1;
+                    grec.threadName = blk.isMainQueue ? "GCDMainQ" : "GCDQueue";
+                    grec.state = 0;
+                    grec.waitingOn = 0;
+                    grec.lastPc = blk.invokePtr;
+                    hleCtx.gcdAsyncRunCount++;
+                    gcdJustArmed = true;
+                    if (hleCtx.gcdAsyncRunCount <= 12u || blk.invokePtr == 0xd804ULL) {
+                        std::ostringstream grl;
+                        grl << "=== GCD coop run #" << hleCtx.gcdAsyncRunCount
+                            << " (" << blk.origin << ", " << (blk.isMainQueue ? "MAIN" : "BG")
+                            << ") inv=0x" << std::hex << blk.invokePtr
+                            << " blk=0x" << blk.blockPtr << std::dec << " ===\n";
+                        out += grl.str();
+                    }
                 }
             }
         }
@@ -2009,6 +2103,11 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             rec.yieldCount++;
             return true;
         };
+        if (gcdJustArmed && gcdCoopWorkerIdx >= 0 &&
+            static_cast<size_t>(gcdCoopWorkerIdx) < n &&
+            tryPickIdx(static_cast<size_t>(gcdCoopWorkerIdx))) {
+            return true;
+        }
         if (preferTid != 0 && preferTid != hleCtx.currentMachThreadId) {
             uint64_t walkTid = preferTid;
             for (int hop = 0; hop < 8 && walkTid != 0 && walkTid != hleCtx.currentMachThreadId; ++hop) {
@@ -4926,6 +5025,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("RenderThread dispatch 0x247980", 0x247980ULL, 0x2479e0ULL);
         dumpRange("RenderThread op7 0x249d10", 0x249d10ULL, 0x249d90ULL);
         dumpRange("VCBoot_GlView 0xd7c0", 0xd7c0ULL, 0xd8a0ULL);
+        dumpRange("VCBoot_GlView layoutSubviews 0xdc7c", 0xdc7cULL, 0xdd20ULL);
+        dumpRange("VCBoot_GlView startAnimation 0xe3ec", 0xe3ecULL, 0xe450ULL);
+        dumpRange("VCBoot_GlView setDrawableSize 0xe500", 0xe500ULL, 0xe560ULL);
         dumpRange("0x2b73a0 caller", 0x2b73a0ULL, 0x2b7468ULL);
         if (glViewClsPtr != 0 && (glViewClsPtr & (1ULL << 63)) == 0 && glViewClsPtr + 40ULL <= msz) {
             uint64_t gBits = 0, gBaseMethods = 0;
@@ -5000,6 +5102,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             XrefTarget b72b8    = {"B 0x2b72b0..c8", 0, ""};
             XrefTarget p4d30    = {"ADRP 0x2b4000+0xd30", 0, ""};
             XrefTarget blGlv    = {"BL 0xd7c0..d868", 0, ""};
+            XrefTarget pD804    = {"ADRP 0xd000+0x804", 0, ""};
             auto addHit = [&](XrefTarget& t, uint64_t a, uint32_t w, int limit) {
                 if (t.hits >= limit) return;
                 uint32_t p1 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0;
@@ -5112,11 +5215,22 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 break;
                             }
                         }
+                    } else if (page == 0xd000ULL) {
+                        const uint32_t rd = w & 31u;
+                        for (int k = 1; k <= 4; ++k) {
+                            uint32_t nw = 0;
+                            std::memcpy(&nw, mem + a + static_cast<uint64_t>(k) * 4ULL, 4);
+                            if (((nw >> 5) & 31u) != rd) continue;
+                            if ((nw & 0xFFC00000u) == 0x91000000u && ((nw >> 10) & 0xFFFu) == 0x804u) {
+                                addHit(pD804, a, w, 12);
+                                break;
+                            }
+                        }
                     }
                 }
             }
             out += "--- AppState wide xrefs & callers (full __TEXT) ---\n";
-            const XrefTarget* allTargets[17] = {&mov8d88, &mov98b0, &add8d88, &add98b0, &bl5c90, &bl72b8, &bl2b58dc, &xC66d0b8, &xC66d0bc, &bl7200, &bl4ce0, &bl4d30, &bl4d78, &b4d30, &b72b8, &p4d30, &blGlv};
+            const XrefTarget* allTargets[18] = {&mov8d88, &mov98b0, &add8d88, &add98b0, &bl5c90, &bl72b8, &bl2b58dc, &xC66d0b8, &xC66d0bc, &bl7200, &bl4ce0, &bl4d30, &bl4d78, &b4d30, &b72b8, &p4d30, &blGlv, &pD804};
             for (const auto* t : allTargets) {
                 out += "  " + std::string(t->name) + " (" + std::to_string(t->hits) + " hits):\n" + t->lines;
             }
@@ -5272,6 +5386,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
             }
             mrs << "\n";
+            const int gState = (gcdCoopWorkerIdx >= 0 && static_cast<size_t>(gcdCoopWorkerIdx) < coopWorkers.size())
+                ? coopWorkers[static_cast<size_t>(gcdCoopWorkerIdx)].state : -1;
+            const uint64_t gSteps = (gcdCoopWorkerIdx >= 0 && static_cast<size_t>(gcdCoopWorkerIdx) < coopWorkers.size())
+                ? hleCtx.spawnedThreads[coopWorkers[static_cast<size_t>(gcdCoopWorkerIdx)].spawnIdx].stepsExecuted : 0ULL;
+            mrs << "  -> GCD state: enq=" << hleCtx.gcdEnqueueCount
+                << " sync=" << hleCtx.gcdSyncRunCount
+                << " asyncRun=" << hleCtx.gcdAsyncRunCount
+                << " drop=" << hleCtx.gcdDropCount
+                << " pending=" << hleCtx.gcdPendingBlocks.size()
+                << " workerIdx=" << gcdCoopWorkerIdx
+                << " state=" << gState
+                << " steps=" << gSteps << "\n";
             out += mrs.str();
         }
         for (size_t wi = 0; wi < coopWorkers.size(); ++wi) {
