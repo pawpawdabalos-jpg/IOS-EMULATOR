@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r31 (coop-rr-v31 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r32 (coop-rr-v32 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v31 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON\n";
+    out += "EngineRev: coop-rr-v32 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | appstate-xref=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -4395,6 +4395,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                " (timed=" + std::to_string(hleCtx.mainCondTimedWaitCount) +
                ",etimedout=" + std::to_string(hleCtx.mainCondTimeoutCount) + ")" +
                " strResize=" + std::to_string(hleCtx.cppStringResizeCount) +
+               " strAppend=" + std::to_string(hleCtx.cppStringAppendCount) +
                " sleep/yield=" + std::to_string(sleepYieldCount) +
                " timeQueries=" + std::to_string(timeQueryCount) + "\n";
     }
@@ -4812,6 +4813,53 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("CondWaitHelper ret 0x160e0", 0x160e0ULL, 0x16150ULL);
         dumpRange("Render outer 0x2b4ed0", 0x2b4ed0ULL, 0x2b4f40ULL);
         dumpRange("Render next 0x238640", 0x238640ULL, 0x2386a0ULL);
+        dumpRange("DbgMsg cap 0x16300", 0x16300ULL, 0x16350ULL);
+        dumpRange("Render body 0x2b4f30", 0x2b4f30ULL, 0x2b4f90ULL);
+        dumpRange("MainLoop body 0x2b5f30", 0x2b5f30ULL, 0x2b5f70ULL);
+        dumpRange("WaitExit 0x2eef290", 0x2eef290ULL, 0x2eef2d0ULL);
+        {
+            uint64_t scanEnd = 0x04000000ULL;
+            for (const auto& seg : img.segments) {
+                if (seg.name == "__TEXT" && seg.vmSize > 0) {
+                    scanEnd = std::min<uint64_t>(seg.vmSize, 0x04000000ULL);
+                    break;
+                }
+            }
+            if (scanEnd > msz) scanEnd = msz;
+            struct XrefTarget { uint32_t imm; const char* name; int hits; std::string lines; };
+            XrefTarget targets[3] = {
+                {0x8d88u, "+0x8d88", 0, ""},
+                {0x98b0u, "+0x98b0", 0, ""},
+                {0x9478u, "+0x9478", 0, ""}
+            };
+            for (uint64_t a = 0x1000ULL; a + 12ULL <= scanEnd; a += 4ULL) {
+                uint32_t w = 0;
+                std::memcpy(&w, mem + a, 4);
+                // MOVZ Wd, #imm16 (hw=0): 0x52800000 | (imm16 << 5) | rd
+                if ((w & 0xFFE00000u) != 0x52800000u) continue;
+                const uint32_t imm = (w >> 5) & 0xFFFFu;
+                for (auto& t : targets) {
+                    if (imm == t.imm && t.hits < 10) {
+                        uint32_t p1 = 0, n1 = 0, n2 = 0;
+                        std::memcpy(&p1, mem + a - 4ULL, 4);
+                        std::memcpy(&n1, mem + a + 4ULL, 4);
+                        std::memcpy(&n2, mem + a + 8ULL, 4);
+                        std::ostringstream xs;
+                        xs << "  0x" << std::hex << a
+                           << ": [" << std::setw(8) << std::setfill('0') << p1
+                           << " *" << std::setw(8) << std::setfill('0') << w
+                           << " " << std::setw(8) << std::setfill('0') << n1
+                           << " " << std::setw(8) << std::setfill('0') << n2 << "]\n";
+                        t.lines += xs.str();
+                        t.hits++;
+                    }
+                }
+            }
+            out += "--- AppState field MOVZ xrefs (first 64MB __TEXT) ---\n";
+            for (const auto& t : targets) {
+                out += "  " + std::string(t.name) + " (" + std::to_string(t.hits) + " hits):\n" + t.lines;
+            }
+        }
         auto dumpQwords = [&](const char* label, uint64_t addr, uint64_t len) {
             if (addr < 0x1000ULL || addr + len > msz) return;
             std::ostringstream qd;
