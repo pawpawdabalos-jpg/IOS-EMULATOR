@@ -249,12 +249,15 @@ void Arm64Engine::resumeAt(uint64_t nextPc) {
 }
 
 void Arm64Engine::completeDataBindLoad(uint32_t destReg, uint64_t value) {
-    if (destReg < 31) state_.x[destReg] = value;
+    if (destReg < 31) {
+        state_.x[destReg] = lastTrapIsDataBind32_ ? (value & 0xFFFFFFFFULL) : value;
+    }
     state_.pc += 4;
     state_.halted = false;
     state_.instructionsExecuted++;
     lastTrapTarget_ = 0;
     lastTrapIsDataBind_ = false;
+    lastTrapIsDataBind32_ = false;
     lastTrapDestReg_ = 0;
 }
 
@@ -1615,11 +1618,12 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const size_t width = is64 ? 8u : 4u;
         tr << (isLoad ? "LDR" : "STR") << (is64 ? " X" : " W") << rt << ", ["
            << (rn == 31 ? "SP" : "X" + std::to_string(rn)) << ", #0x" << std::hex << off << "]";
-        if (isLoad && is64 && off == 0 && (base & (1ULL << 63)) != 0) {
+        if (isLoad && off == 0 && isChainedBindTag(base)) {
             tr << " -> data bind 0x" << std::hex << base;
             outTrace = tr.str();
             lastTrapTarget_ = base;
             lastTrapIsDataBind_ = true;
+            lastTrapIsDataBind32_ = !is64;
             lastTrapDestReg_ = rt;
             outError = "LDR dereferenced unresolved chained data bind (requires runtime data shim).";
             state_.halted = true;

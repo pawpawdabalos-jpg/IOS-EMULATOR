@@ -84,6 +84,7 @@ private:
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
     bool lastTrapIsDataBind_ = false;
+    bool lastTrapIsDataBind32_ = false;
     uint32_t lastTrapDestReg_ = 0;
     uint64_t nullWriteCount_ = 0;
     uint64_t firstNullWritePc_ = 0;
