@@ -304,6 +304,29 @@ struct PendingGcdBlock {
     const char* origin = "async";
 };
 
+struct NotificationObserverRecord {
+    uint64_t observer = 0;
+    uint64_t token = 0;
+    uint64_t selPtr = 0;
+    std::string selName;
+    std::string name;
+    uint64_t filterObject = 0;
+    uint64_t blockPtr = 0;
+    uint64_t invokePtr = 0;
+    bool isBlock = false;
+};
+
+struct PendingNotifDispatch {
+    uint64_t observer = 0;
+    uint64_t selPtr = 0;
+    std::string selName;
+    std::string name;
+    uint64_t notifHandle = 0;
+    uint64_t blockPtr = 0;
+    uint64_t invokePtr = 0;
+    bool isBlock = false;
+};
+
 constexpr uint64_t kMtlHandlerChainSentinel = 0xFFFFFFFFFFFFFFF0ULL;
 
 struct HleDispatchContext {
@@ -344,6 +367,12 @@ struct HleDispatchContext {
     size_t gcdAsyncRunCount = 0;
     size_t gcdDropCount = 0;
     size_t gcdLogCount = 0;
+    std::vector<NotificationObserverRecord> notifObservers;
+    std::vector<PendingNotifDispatch> pendingNotifs;
+    size_t notifPostCount = 0;
+    size_t notifDispatchCount = 0;
+    size_t notifDropCount = 0;
+    size_t notifLogCount = 0;
     std::unordered_map<std::string, size_t> mtlSelectorCounts;
     std::unordered_map<std::string, size_t> mtlCatchallCounts;
     std::unordered_map<std::string, size_t> objcSelCounts;

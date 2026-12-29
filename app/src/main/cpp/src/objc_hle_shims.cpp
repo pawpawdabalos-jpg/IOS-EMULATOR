@@ -1760,7 +1760,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             "CADisplayLink", "CALayer", "CAMetalLayer", "CAMetalDrawable", "CAEAGLLayer",
             "UIScreen", "UIView", "UIWindow", "UIViewController",
             "UIDevice", "UIApplication", "UIColor",
-            "NSProcessInfo", "NSNotificationCenter", "NSRunLoop", "NSThread",
+            "NSProcessInfo", "NSNotificationCenter", "NSNotification", "NSRunLoop", "NSThread",
             "NSBundle", "NSFileManager", "NSUserDefaults", "NSLocale", "NSURL",
             "NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
             "NSNumber", "NSString", "NSLock", "NSRecursiveLock",
@@ -5564,6 +5564,9 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "postNotificationName:object:" || sel == "postNotificationName:object:userInfo:" ||
             sel == "postNotification:";
     }
+    if (clsName == "NSNotification") {
+        return sel == "name" || sel == "object" || sel == "userInfo" || sel == "description";
+    }
     if (clsName == "NSArray" || clsName == "NSMutableArray") {
         return sel == "init" || sel == "initWithCapacity:" || sel == "initWithArray:" ||
             sel == "initWithArray:copyItems:" || sel == "initWithObjects:count:" ||
@@ -6005,6 +6008,9 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
         return sel == "standardUserDefaults" || sel == "resetStandardUserDefaults";
     }
     if (clsName == "NSNotificationCenter") return sel == "defaultCenter";
+    if (clsName == "NSNotification") {
+        return sel == "notificationWithName:object:" || sel == "notificationWithName:object:userInfo:";
+    }
     if (clsName == "UIApplication") return sel == "sharedApplication";
     if (clsName == "NSLocale") {
         return sel == "currentLocale" || sel == "autoupdatingCurrentLocale" ||
@@ -6577,6 +6583,17 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.runtime.setObjProp(e, "domain", st.x[2]);
             ctx.runtime.setObjProp(e, "code", st.x[3]);
             ctx.cpu.resumeFromShim(e);
+            return true;
+        }
+        if (rxBindCls == "NSNotification" &&
+            (selStr == "notificationWithName:object:" || selStr == "notificationWithName:object:userInfo:")) {
+            const uint64_t n = ctx.runtime.createObjectInstance("NSNotification", 0);
+            std::string nName;
+            readObjcStrOrCFStr(ctx, st.x[2], nName);
+            ctx.runtime.setObjStrProp(n, "name", nName);
+            ctx.runtime.setObjProp(n, "object", st.x[3]);
+            ctx.runtime.setObjProp(n, "userInfo", selStr == "notificationWithName:object:userInfo:" ? st.x[4] : 0ULL);
+            ctx.cpu.resumeFromShim(n);
             return true;
         }
         if (rxBindCls == "NSNumber") {
@@ -7743,9 +7760,211 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
+    if (instCls == "NSNotification") {
+        if (selStr == "name") {
+            std::string nName;
+            ctx.runtime.getObjStrProp(rx, "name", nName);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(nName));
+            return true;
+        }
+        if (selStr == "object") {
+            uint64_t obj = 0;
+            ctx.runtime.getObjProp(rx, "object", obj);
+            ctx.cpu.resumeFromShim(obj);
+            return true;
+        }
+        if (selStr == "userInfo") {
+            uint64_t ui = 0;
+            ctx.runtime.getObjProp(rx, "userInfo", ui);
+            ctx.cpu.resumeFromShim(ui);
+            return true;
+        }
+        if (selStr == "description") {
+            std::string nName;
+            ctx.runtime.getObjStrProp(rx, "name", nName);
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("<NSNotification name=" + nName + ">"));
+            return true;
+        }
+    }
+
     if (instCls == "NSNotificationCenter") {
+        if (selStr == "addObserver:selector:name:object:") {
+            const uint64_t obs = st.x[2];
+            const uint64_t selPtr = st.x[3];
+            const std::string obsSel = readGuestCStr(mem, memSize, selPtr, 128);
+            std::string nName;
+            if (st.x[4] != 0) readObjcStrOrCFStr(ctx, st.x[4], nName);
+            const uint64_t filterObj = st.x[5];
+            if (obs != 0 && !obsSel.empty() && ctx.notifObservers.size() < 256u) {
+                NotificationObserverRecord rec;
+                rec.observer = obs;
+                rec.selPtr = selPtr;
+                rec.selName = obsSel;
+                rec.name = nName;
+                rec.filterObject = filterObj;
+                rec.isBlock = false;
+                ctx.notifObservers.push_back(rec);
+            }
+            if (ctx.notifLogCount < 48u) {
+                ctx.notifLogCount++;
+                std::ostringstream os;
+                os << "HLE [NSNotificationCenter addObserver] obs=0x" << std::hex << obs
+                   << " sel=" << obsSel
+                   << " name=\"" << (nName.empty() ? "*" : nName) << "\""
+                   << " filter=0x" << filterObj
+                   << std::dec << " total=" << ctx.notifObservers.size();
+                logHle(ctx, os.str());
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "addObserverForName:object:queue:usingBlock:") {
-            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSObject", 0));
+            std::string nName;
+            if (st.x[2] != 0) readObjcStrOrCFStr(ctx, st.x[2], nName);
+            const uint64_t filterObj = st.x[3];
+            const uint64_t blk = st.x[5];
+            const uint64_t token = ctx.runtime.createObjectInstance("NSObject", 0);
+            uint64_t inv = 0;
+            uint64_t storedBlk = blk;
+            if (blk >= 0x1000ULL && inGuestRange(blk, 32ULL, memSize)) {
+                uint32_t blkFlags = 0;
+                uint64_t descPtr = 0;
+                std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+                std::memcpy(&inv, mem + blk + 16ULL, 8);
+                std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+                if (inv >= 0x1000ULL && (inv & 3ULL) == 0ULL && (inv & (1ULL << 63)) == 0ULL &&
+                    inGuestRange(inv, 4ULL, memSize)) {
+                    const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+                    if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                        uint64_t blkSize = 0;
+                        std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                        if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                            const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                            if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                                std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                                storedBlk = heapBlk;
+                            }
+                        }
+                    }
+                    if (ctx.notifObservers.size() < 256u) {
+                        NotificationObserverRecord rec;
+                        rec.token = token;
+                        rec.name = nName;
+                        rec.filterObject = filterObj;
+                        rec.blockPtr = storedBlk;
+                        rec.invokePtr = inv;
+                        rec.isBlock = true;
+                        ctx.notifObservers.push_back(rec);
+                    }
+                } else {
+                    inv = 0;
+                }
+            }
+            if (ctx.notifLogCount < 48u) {
+                ctx.notifLogCount++;
+                std::ostringstream os;
+                os << "HLE [NSNotificationCenter addObserverForName:\""
+                   << (nName.empty() ? "*" : nName) << "\"] filter=0x" << std::hex << filterObj
+                   << " inv=0x" << inv << std::dec << " total=" << ctx.notifObservers.size();
+                logHle(ctx, os.str());
+            }
+            ctx.cpu.resumeFromShim(token);
+            return true;
+        }
+        if (selStr == "removeObserver:" || selStr == "removeObserver:name:object:") {
+            const uint64_t target = st.x[2];
+            std::string filterName;
+            if (selStr == "removeObserver:name:object:" && st.x[3] != 0) {
+                readObjcStrOrCFStr(ctx, st.x[3], filterName);
+            }
+            const uint64_t filterObj = (selStr == "removeObserver:name:object:") ? st.x[4] : 0ULL;
+            auto it = std::remove_if(ctx.notifObservers.begin(), ctx.notifObservers.end(),
+                [&](const NotificationObserverRecord& rec) {
+                    const bool whoMatch = (rec.isBlock ? rec.token == target : rec.observer == target);
+                    if (!whoMatch) return false;
+                    if (selStr == "removeObserver:") return true;
+                    if (!filterName.empty() && rec.name != filterName) return false;
+                    if (filterObj != 0 && rec.filterObject != filterObj) return false;
+                    return true;
+                });
+            ctx.notifObservers.erase(it, ctx.notifObservers.end());
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "postNotificationName:object:" ||
+            selStr == "postNotificationName:object:userInfo:" ||
+            selStr == "postNotification:") {
+            std::string nName;
+            uint64_t postObj = 0;
+            uint64_t userInfo = 0;
+            uint64_t notifHandle = 0;
+            if (selStr == "postNotification:") {
+                notifHandle = st.x[2];
+                if (notifHandle != 0) {
+                    ctx.runtime.getObjStrProp(notifHandle, "name", nName);
+                    ctx.runtime.getObjProp(notifHandle, "object", postObj);
+                    ctx.runtime.getObjProp(notifHandle, "userInfo", userInfo);
+                }
+            } else {
+                if (st.x[2] != 0) readObjcStrOrCFStr(ctx, st.x[2], nName);
+                postObj = st.x[3];
+                if (selStr == "postNotificationName:object:userInfo:") userInfo = st.x[4];
+                notifHandle = ctx.runtime.createObjectInstance("NSNotification", 0);
+                ctx.runtime.setObjStrProp(notifHandle, "name", nName);
+                ctx.runtime.setObjProp(notifHandle, "object", postObj);
+                ctx.runtime.setObjProp(notifHandle, "userInfo", userInfo);
+            }
+            ctx.notifPostCount++;
+            std::string uiSummary;
+            if (userInfo != 0) {
+                if (const auto* dmap = ctx.runtime.dictItems(userInfo)) {
+                    size_t shown = 0;
+                    for (const auto& kv : *dmap) {
+                        if (shown >= 6u) { uiSummary += ", ..."; break; }
+                        if (!uiSummary.empty()) uiSummary += ", ";
+                        std::string valStr;
+                        if (kv.second != 0 && readObjcStrOrCFStr(ctx, kv.second, valStr)) {
+                            uiSummary += kv.first + "=\"" + valStr + "\"";
+                        } else {
+                            std::ostringstream vs;
+                            vs << kv.first << "=0x" << std::hex << kv.second;
+                            uiSummary += vs.str();
+                        }
+                        shown++;
+                    }
+                }
+            }
+            size_t matchCount = 0;
+            for (const auto& rec : ctx.notifObservers) {
+                const bool nameMatch = rec.name.empty() || rec.name == nName;
+                const bool objMatch = rec.filterObject == 0 || rec.filterObject == postObj;
+                if (!nameMatch || !objMatch) continue;
+                matchCount++;
+                if (ctx.pendingNotifs.size() >= 64u) {
+                    ctx.pendingNotifs.erase(ctx.pendingNotifs.begin());
+                    ctx.notifDropCount++;
+                }
+                PendingNotifDispatch pn;
+                pn.observer = rec.observer;
+                pn.selPtr = rec.selPtr;
+                pn.selName = rec.selName;
+                pn.name = nName;
+                pn.notifHandle = notifHandle;
+                pn.blockPtr = rec.blockPtr;
+                pn.invokePtr = rec.invokePtr;
+                pn.isBlock = rec.isBlock;
+                ctx.pendingNotifs.push_back(pn);
+            }
+            if (matchCount > 0) ctx.coopYieldRequested = true;
+            if (ctx.notifPostCount <= 32u || matchCount > 0) {
+                std::ostringstream os;
+                os << "HLE [NSNotificationCenter " << selStr << "] name=\"" << nName
+                   << "\" obj=0x" << std::hex << postObj << std::dec;
+                if (!uiSummary.empty()) os << " userInfo={" << uiSummary << "}";
+                os << " matches=" << matchCount;
+                logHle(ctx, os.str());
+            }
+            ctx.cpu.resumeFromShim(0);
             return true;
         }
         logHle(ctx, "HLE [NSNotificationCenter " + selStr + "] (tracked)");
