@@ -3663,9 +3663,8 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
-    // NEON Vector Shift by Immediate: SSHR, USHR, SHL (8B/16B/4H/8H/2S/4S/2D)
-    if (((insn & 0xBF80FC00u) == 0x0F000400u || (insn & 0xBF80FC00u) == 0x2F000400u ||
-         (insn & 0xBF80FC00u) == 0x0F005400u) && ((insn >> 19) & 0xFu) != 0u) {
+    // NEON Vector Shift by Immediate: SSHR, USHR, SSRA, USRA, SRSHR, URSHR, SRSRA, URSRA, SRI, SHL, SLI
+    if ((insn & 0x9F800400u) == 0x0F000400u && ((insn >> 19) & 0xFu) != 0u) {
         const bool isQ = (insn & 0x40000000u) != 0;
         const bool isU = (insn & 0x20000000u) != 0;
         const uint32_t immh = (insn >> 19) & 0xFu;
@@ -3673,43 +3672,91 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         const uint32_t opc = (insn >> 11) & 0x1Fu;
         const uint32_t rn = (insn >> 5) & 0x1Fu;
         const uint32_t rd = insn & 0x1Fu;
+        const bool opcKnown =
+            (opc == 0x00u) || (opc == 0x02u) || (opc == 0x04u) || (opc == 0x06u) ||
+            (opc == 0x08u && isU) || (opc == 0x0Au);
         uint32_t esize = 0;
         if (immh & 0x8u) esize = 64u;
         else if (immh & 0x4u) esize = 32u;
         else if (immh & 0x2u) esize = 16u;
         else esize = 8u;
-        if (!(esize == 64u && !isQ)) {
+        if (opcKnown && !(esize == 64u && !isQ)) {
             const uint32_t immhb = (immh << 3) | immb;
             const size_t eb = static_cast<size_t>(esize / 8u);
             const size_t totalBytes = isQ ? 16u : 8u;
             uint8_t src[16]{};
+            uint8_t oldDst[16]{};
             uint8_t dst[16]{};
             std::memcpy(src, &state_.v[rn].lo, 8);
             std::memcpy(src + 8, &state_.v[rn].hi, 8);
+            std::memcpy(oldDst, &state_.v[rd].lo, 8);
+            std::memcpy(oldDst + 8, &state_.v[rd].hi, 8);
             const bool isLeft = (opc == 0x0Au);
+            const bool isAccum = (opc == 0x02u || opc == 0x06u);
+            const bool isRound = (opc == 0x04u || opc == 0x06u);
+            const bool isInsert = (opc == 0x08u || (opc == 0x0Au && isU));
             const uint32_t shift = isLeft ? (immhb - esize) : (esize * 2u - immhb);
+            const uint64_t elemMask = (esize == 64u) ? ~0ULL : ((1ULL << esize) - 1ULL);
             for (size_t off = 0; off < totalBytes; off += eb) {
                 uint64_t u = 0;
+                uint64_t od = 0;
                 std::memcpy(&u, src + off, eb);
+                std::memcpy(&od, oldDst + off, eb);
                 uint64_t res = 0;
-                if (isLeft) {
-                    res = (shift < esize) ? (u << shift) : 0ULL;
-                } else if (isU) {
-                    res = (shift < esize) ? (u >> shift) : 0ULL;
+                if (isInsert) {
+                    if (isLeft) {
+                        const uint64_t mask = (shift >= esize) ? 0ULL : (elemMask & (~0ULL << shift));
+                        const uint64_t shv = (shift < esize) ? ((u << shift) & elemMask) : 0ULL;
+                        res = (od & ~mask) | (shv & mask);
+                    } else {
+                        const uint64_t mask = (shift >= esize) ? 0ULL : (elemMask >> shift);
+                        const uint64_t shv = (shift < esize) ? (u >> shift) : 0ULL;
+                        res = (od & ~mask) | (shv & mask);
+                    }
+                } else if (isLeft) {
+                    res = (shift < esize) ? ((u << shift) & elemMask) : 0ULL;
                 } else {
-                    int64_t s = 0;
-                    if (eb == 1u) { int8_t t = 0; std::memcpy(&t, &u, 1); s = t; }
-                    else if (eb == 2u) { int16_t t = 0; std::memcpy(&t, &u, 2); s = t; }
-                    else if (eb == 4u) { int32_t t = 0; std::memcpy(&t, &u, 4); s = t; }
-                    else { std::memcpy(&s, &u, 8); }
-                    const uint32_t sh = (shift >= esize) ? (esize - 1u) : shift;
-                    res = static_cast<uint64_t>(s >> sh);
+                    uint64_t shv = 0;
+                    if (isU) {
+                        if (shift < esize) {
+                            shv = u >> shift;
+                            if (isRound && shift > 0u) shv += (u >> (shift - 1u)) & 1ULL;
+                        } else if (isRound && shift == esize && esize > 0u) {
+                            shv = (u >> (esize - 1u)) & 1ULL;
+                        }
+                        shv &= elemMask;
+                    } else {
+                        int64_t s = 0;
+                        if (eb == 1u) { int8_t t = 0; std::memcpy(&t, &u, 1); s = t; }
+                        else if (eb == 2u) { int16_t t = 0; std::memcpy(&t, &u, 2); s = t; }
+                        else if (eb == 4u) { int32_t t = 0; std::memcpy(&t, &u, 4); s = t; }
+                        else { std::memcpy(&s, &u, 8); }
+                        if (isRound && shift > 0u) {
+                            if (shift < esize) {
+                                const uint64_t rnd = (u >> (shift - 1u)) & 1ULL;
+                                shv = (static_cast<uint64_t>(s >> shift) + rnd) & elemMask;
+                            } else {
+                                shv = 0ULL;
+                            }
+                        } else {
+                            const uint32_t sh = (shift >= esize) ? (esize - 1u) : shift;
+                            shv = static_cast<uint64_t>(s >> sh) & elemMask;
+                        }
+                    }
+                    res = isAccum ? ((od + shv) & elemMask) : shv;
                 }
                 std::memcpy(dst + off, &res, eb);
             }
             std::memcpy(&state_.v[rd].lo, dst, 8);
             state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, dst + 8, 8); return h; }() : 0ULL;
-            tr << (isLeft ? "SHL" : (isU ? "USHR" : "SSHR")) << " V" << rd << ", V" << rn << ", #" << shift;
+            const char* mn = "USHR";
+            if (opc == 0x00u) mn = isU ? "USHR" : "SSHR";
+            else if (opc == 0x02u) mn = isU ? "USRA" : "SSRA";
+            else if (opc == 0x04u) mn = isU ? "URSHR" : "SRSHR";
+            else if (opc == 0x06u) mn = isU ? "URSRA" : "SRSRA";
+            else if (opc == 0x08u) mn = "SRI";
+            else if (opc == 0x0Au) mn = isU ? "SLI" : "SHL";
+            tr << mn << " V" << rd << ", V" << rn << ", #" << shift;
             outTrace = tr.str();
             state_.pc += 4;
             state_.instructionsExecuted++;

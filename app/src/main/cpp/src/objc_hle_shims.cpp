@@ -6023,16 +6023,19 @@ bool isExtendedHleClassSelector(const std::string& clsName, const std::string& s
         return sel == "fileURLWithPath:" || sel == "fileURLWithPath:isDirectory:" || sel == "URLWithString:";
     }
     if (clsName == "NSArray" || clsName == "NSMutableArray") {
-        return sel == "array" || sel == "arrayWithObject:" || sel == "arrayWithObjects:count:" ||
+        return sel == "array" || sel == "arrayWithObject:" || sel == "arrayWithObjects:" ||
+            sel == "arrayWithObjects:count:" ||
             sel == "arrayWithCapacity:" || sel == "arrayWithArray:";
     }
     if (clsName == "NSDictionary" || clsName == "NSMutableDictionary") {
         return sel == "dictionary" || sel == "dictionaryWithObject:forKey:" ||
             sel == "dictionaryWithObjects:forKeys:count:" ||
+            sel == "dictionaryWithObjectsAndKeys:" ||
             sel == "dictionaryWithCapacity:" || sel == "dictionaryWithDictionary:";
     }
     if (clsName == "NSSet" || clsName == "NSMutableSet") {
-        return sel == "set" || sel == "setWithObject:" || sel == "setWithArray:" ||
+        return sel == "set" || sel == "setWithObject:" || sel == "setWithObjects:" ||
+            sel == "setWithArray:" ||
             sel == "setWithCapacity:" || sel == "setWithSet:";
     }
     if (clsName == "NSDate") {
@@ -6354,6 +6357,22 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.cpu.resumeFromShim(a);
                 return true;
             }
+            if (selStr == "arrayWithObjects:") {
+                const uint64_t a = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                if (st.x[2] != 0) {
+                    ctx.runtime.arrayAppend(a, st.x[2]);
+                    for (uint64_t i = 0; i < 64ULL; ++i) {
+                        const uint64_t addr = st.sp + i * 8ULL;
+                        if (!inGuestRange(addr, 8ULL, memSize)) break;
+                        uint64_t v = 0;
+                        std::memcpy(&v, mem + addr, 8);
+                        if (v == 0) break;
+                        ctx.runtime.arrayAppend(a, v);
+                    }
+                }
+                ctx.cpu.resumeFromShim(a);
+                return true;
+            }
         }
         if (rxBindCls == "NSDictionary" || rxBindCls == "NSMutableDictionary") {
             if (selStr == "dictionary" || selStr == "dictionaryWithCapacity:") {
@@ -6395,11 +6414,49 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.cpu.resumeFromShim(d);
                 return true;
             }
+            if (selStr == "dictionaryWithObjectsAndKeys:") {
+                const uint64_t d = ctx.runtime.createObjectInstance(rxBindCls, 0);
+                uint64_t curObj = st.x[2];
+                size_t vaIdx = 0;
+                std::string keysDbg;
+                while (curObj != 0 && vaIdx < 64u) {
+                    const uint64_t kAddr = st.sp + static_cast<uint64_t>(vaIdx) * 8ULL;
+                    if (!inGuestRange(kAddr, 8ULL, memSize)) break;
+                    uint64_t curKey = 0;
+                    std::memcpy(&curKey, mem + kAddr, 8);
+                    if (curKey == 0) break;
+                    std::string k;
+                    if (readObjcStrOrCFStr(ctx, curKey, k)) {
+                        ctx.runtime.dictSet(d, k, curObj);
+                        if (!keysDbg.empty()) keysDbg += ", ";
+                        keysDbg += k;
+                    }
+                    vaIdx++;
+                    const uint64_t oAddr = st.sp + static_cast<uint64_t>(vaIdx) * 8ULL;
+                    if (!inGuestRange(oAddr, 8ULL, memSize)) break;
+                    std::memcpy(&curObj, mem + oAddr, 8);
+                    vaIdx++;
+                }
+                logHle(ctx, "HLE [" + rxBindCls + " dictionaryWithObjectsAndKeys:] (" +
+                    std::to_string(vaIdx / 2u) + " pairs: " + keysDbg + ")");
+                ctx.cpu.resumeFromShim(d);
+                return true;
+            }
         }
         if (rxBindCls == "NSSet" || rxBindCls == "NSMutableSet") {
             const uint64_t s = ctx.runtime.createObjectInstance(rxBindCls, 0);
             if (selStr == "setWithObject:" && st.x[2] != 0) {
                 ctx.runtime.arrayAppend(s, st.x[2]);
+            } else if (selStr == "setWithObjects:" && st.x[2] != 0) {
+                ctx.runtime.arrayAppend(s, st.x[2]);
+                for (uint64_t i = 0; i < 64ULL; ++i) {
+                    const uint64_t addr = st.sp + i * 8ULL;
+                    if (!inGuestRange(addr, 8ULL, memSize)) break;
+                    uint64_t v = 0;
+                    std::memcpy(&v, mem + addr, 8);
+                    if (v == 0) break;
+                    ctx.runtime.arrayAppend(s, v);
+                }
             } else if (selStr == "setWithArray:" || selStr == "setWithSet:") {
                 if (const auto* src = ctx.runtime.arrayItems(st.x[2])) {
                     for (uint64_t it : *src) {
@@ -7907,6 +7964,26 @@ bool tryHandleExtendedObjcMsgSend(
                     std::string k;
                     if (readObjcStrOrCFStr(ctx, kv, k)) ctx.runtime.dictSet(rx, k, ov);
                 }
+            }
+            ctx.cpu.resumeFromShim(rx);
+            return true;
+        }
+        if (selStr == "initWithObjectsAndKeys:") {
+            uint64_t curObj = st.x[2];
+            size_t vaIdx = 0;
+            while (curObj != 0 && vaIdx < 64u) {
+                const uint64_t kAddr = st.sp + static_cast<uint64_t>(vaIdx) * 8ULL;
+                if (!inGuestRange(kAddr, 8ULL, memSize)) break;
+                uint64_t curKey = 0;
+                std::memcpy(&curKey, mem + kAddr, 8);
+                if (curKey == 0) break;
+                std::string k;
+                if (readObjcStrOrCFStr(ctx, curKey, k)) ctx.runtime.dictSet(rx, k, curObj);
+                vaIdx++;
+                const uint64_t oAddr = st.sp + static_cast<uint64_t>(vaIdx) * 8ULL;
+                if (!inGuestRange(oAddr, 8ULL, memSize)) break;
+                std::memcpy(&curObj, mem + oAddr, 8);
+                vaIdx++;
             }
             ctx.cpu.resumeFromShim(rx);
             return true;
