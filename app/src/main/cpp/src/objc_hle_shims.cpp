@@ -1898,6 +1898,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             ctx.coopSignalBroadcast = false;
         }
         ctx.coopSignalCondAddr = st.x[0];
+        if (st.x[0] == ctx.lastMainTimedWaitCond || ctx.lastMainTimedWaitCond == 0) {
+            ctx.mainTimedWaitNoSigStreak = 0;
+        }
         if (ctx.currentInitIdx < 0 && ctx.condSyncLog.size() < 24u) {
             std::ostringstream cs;
             cs << "tid=0x" << std::hex << ctx.currentMachThreadId
@@ -2340,8 +2343,137 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.mainCondWaitCount++;
         ctx.lastMainCondAddr = cond;
         ctx.lastMainCondMutexAddr = mtx;
+        uint64_t retCode = 0ULL;
+        if (isTimed) {
+            ctx.mainCondTimedWaitCount++;
+            if (cond != ctx.lastMainTimedWaitCond) {
+                ctx.lastMainTimedWaitCond = cond;
+                ctx.mainTimedWaitNoSigStreak = 0;
+            }
+            ctx.mainTimedWaitNoSigStreak++;
+            bool expired = false;
+            int64_t dtMs = -999999;
+            if (inGuestRange(st.x[2], 16ULL, memSize)) {
+                int64_t absSec = 0;
+                int64_t absNsec = 0;
+                std::memcpy(&absSec, mem + st.x[2], 8);
+                std::memcpy(&absNsec, mem + st.x[2] + 8, 8);
+                struct timespec nowTs{};
+                ::clock_gettime(CLOCK_REALTIME, &nowTs);
+                const int64_t dSec = absSec - static_cast<int64_t>(nowTs.tv_sec);
+                const int64_t dNsec = absNsec - static_cast<int64_t>(nowTs.tv_nsec);
+                if (dSec < -1000000LL) {
+                    dtMs = -1000000000LL;
+                } else if (dSec > 1000000LL) {
+                    dtMs = 1000000000LL;
+                } else {
+                    dtMs = dSec * 1000LL + (dNsec / 1000000LL);
+                }
+                if (absSec < static_cast<int64_t>(nowTs.tv_sec) ||
+                    (absSec == static_cast<int64_t>(nowTs.tv_sec) &&
+                     absNsec <= static_cast<int64_t>(nowTs.tv_nsec))) {
+                    expired = true;
+                }
+            } else {
+                expired = true;
+            }
+            if (expired || ctx.mainTimedWaitNoSigStreak >= 4u) {
+                retCode = 60ULL; // Darwin ETIMEDOUT
+                ctx.mainCondTimeoutCount++;
+                ctx.mainTimedWaitNoSigStreak = 0;
+            }
+            if (ctx.currentInitIdx < 0 && ctx.mainCondTimedWaitCount <= 8u && ctx.condSyncLog.size() < 32u) {
+                std::ostringstream ts;
+                ts << "tid=0x102 TWAIT_DT cond=0x" << std::hex << cond
+                   << std::dec << " dtMs=" << dtMs
+                   << " ret=" << retCode
+                   << (expired ? " (expired)" : (retCode == 60ULL ? " (nosig)" : " (yield)"));
+                ctx.condSyncLog.push_back(ts.str());
+            }
+        }
         ctx.coopYieldRequested = true;
-        ctx.cpu.resumeFromShim(0);
+        ctx.cpu.resumeFromShim(retCode);
+        return true;
+    }
+    if (symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6resizeEmc") {
+        // Darwin arm64 default libc++ std::string (24 bytes, little-endian):
+        //   short: byte[0] = (size << 1) (bit 0 == 0), data at bytes[1..22], NUL at [1+size]
+        //   long:  qword[0] = (allocCap | 1ULL) (bit 0 == 1), qword[1] = size, qword[2] = dataPtr
+        const uint64_t thisPtr = st.x[0];
+        const uint64_t newSize = st.x[1];
+        const uint8_t fillChar = static_cast<uint8_t>(st.x[2] & 0xFFu);
+        if (!inGuestRange(thisPtr, 24ULL, memSize) || newSize > 0x04000000ULL) {
+            ctx.cpu.resumeFromShim(thisPtr);
+            return true;
+        }
+        uint8_t raw[24];
+        std::memcpy(raw, mem + thisPtr, 24);
+        const bool isLong = (raw[0] & 1u) != 0u;
+        uint64_t oldCap = 22ULL;
+        uint64_t oldSize = 0;
+        uint64_t oldDataPtr = 0;
+        if (!isLong) {
+            oldSize = static_cast<uint64_t>(raw[0] >> 1);
+            if (oldSize > 22ULL) oldSize = 22ULL;
+        } else {
+            uint64_t capWord = 0;
+            std::memcpy(&capWord, raw + 0, 8);
+            std::memcpy(&oldSize, raw + 8, 8);
+            std::memcpy(&oldDataPtr, raw + 16, 8);
+            oldCap = capWord & ~1ULL;
+            if (oldCap > 0x08000000ULL || oldDataPtr == 0 || !inGuestRange(oldDataPtr, oldSize, memSize)) {
+                oldCap = 0;
+                oldSize = 0;
+                oldDataPtr = 0;
+            }
+        }
+        if (!isLong && newSize <= 22ULL) {
+            if (newSize > oldSize) {
+                std::memset(mem + thisPtr + 1ULL + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
+            }
+            mem[thisPtr + 1ULL + newSize] = 0;
+            mem[thisPtr] = static_cast<uint8_t>(newSize << 1);
+        } else if (isLong && oldCap > newSize && oldDataPtr != 0 && inGuestRange(oldDataPtr, newSize + 1ULL, memSize)) {
+            if (newSize > oldSize) {
+                std::memset(mem + oldDataPtr + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
+            }
+            mem[oldDataPtr + newSize] = 0;
+            std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
+        } else {
+            uint64_t allocCap = (newSize + 1ULL + 15ULL) & ~15ULL;
+            if (allocCap < 32ULL) allocCap = 32ULL;
+            const uint64_t newPtr = allocGuestHeap(ctx, allocCap, false, 16ULL);
+            if (newPtr != 0 && inGuestRange(newPtr, allocCap, memSize)) {
+                const uint64_t copyLen = std::min<uint64_t>(oldSize, newSize);
+                if (copyLen > 0) {
+                    if (!isLong) {
+                        std::memcpy(mem + newPtr, raw + 1, static_cast<size_t>(copyLen));
+                    } else if (oldDataPtr != 0 && inGuestRange(oldDataPtr, copyLen, memSize)) {
+                        std::memcpy(mem + newPtr, mem + oldDataPtr, static_cast<size_t>(copyLen));
+                    }
+                }
+                if (newSize > oldSize) {
+                    std::memset(mem + newPtr + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
+                }
+                mem[newPtr + newSize] = 0;
+                if (isLong && oldDataPtr >= kHeapArenaStart && oldDataPtr < ctx.heapArenaEnd) {
+                    freeGuestHeap(ctx, oldDataPtr);
+                }
+                const uint64_t storedCap = allocCap | 1ULL;
+                std::memcpy(mem + thisPtr + 0ULL, &storedCap, 8);
+                std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
+                std::memcpy(mem + thisPtr + 16ULL, &newPtr, 8);
+            }
+        }
+        ctx.cppStringResizeCount++;
+        if (ctx.cppStringResizeCount <= 8u) {
+            std::ostringstream ss;
+            ss << "HLE std::string::resize(this=0x" << std::hex << thisPtr
+               << ", n=" << std::dec << newSize
+               << ", c=0x" << std::hex << static_cast<unsigned>(fillChar) << ")";
+            logHle(ctx, ss.str());
+        }
+        ctx.cpu.resumeFromShim(thisPtr);
         return true;
     }
     if (symName == "_pthread_attr_init" || symName == "_pthread_attr_destroy" ||

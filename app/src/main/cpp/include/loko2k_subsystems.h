@@ -366,6 +366,11 @@ struct HleDispatchContext {
     size_t condWakeMatchCount = 0;
     size_t condWakeMissCount = 0;
     size_t mainCondWaitCount = 0;
+    size_t mainCondTimedWaitCount = 0;
+    size_t mainCondTimeoutCount = 0;
+    size_t mainTimedWaitNoSigStreak = 0;
+    uint64_t lastMainTimedWaitCond = 0;
+    size_t cppStringResizeCount = 0;
     uint64_t lastMainCondAddr = 0;
     uint64_t lastMainCondMutexAddr = 0;
     std::vector<std::string> condSyncLog;
