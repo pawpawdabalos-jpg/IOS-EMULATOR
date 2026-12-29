@@ -4318,6 +4318,111 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             handled = true;
         }
 
+        // Integer halving/saturating three-same: SHADD/UHADD (0x00), SQADD/UQADD (0x01),
+        // SRHADD/URHADD (0x02), SHSUB/UHSUB (0x04), SQSUB/UQSUB (0x05).
+        // Fixes 0x6e210e31 = UQADD V17.16B, V17.16B, V1.16B at 0x315ea9c on VCGlobalAsyncThread.
+        if (!handled && !(size == 3u && !isQ) &&
+            (opc == 0x01u || opc == 0x05u ||
+             (size < 3u && (opc == 0x00u || opc == 0x02u || opc == 0x04u)))) {
+            const size_t eb = 1u << size;
+            const size_t totalBytes = isQ ? 16u : 8u;
+            const uint64_t mask = (eb == 8u) ? ~0ULL : ((1ULL << (eb * 8u)) - 1ULL);
+            auto arithShr1 = [](int64_t x) -> int64_t {
+                const uint64_t ux = static_cast<uint64_t>(x);
+                return static_cast<int64_t>((ux >> 1) | (ux & (1ULL << 63)));
+            };
+            const int64_t smin64 = static_cast<int64_t>(1ULL << 63);
+            const int64_t smax64 = static_cast<int64_t>(~(1ULL << 63));
+            for (size_t off = 0; off < totalBytes; off += eb) {
+                uint64_t ua = 0, ub = 0;
+                std::memcpy(&ua, a + off, eb);
+                std::memcpy(&ub, b + off, eb);
+                int64_t sa = 0, sb = 0;
+                if (eb == 1u) { int8_t t; std::memcpy(&t, &ua, 1); sa = t; std::memcpy(&t, &ub, 1); sb = t; }
+                else if (eb == 2u) { int16_t t; std::memcpy(&t, &ua, 2); sa = t; std::memcpy(&t, &ub, 2); sb = t; }
+                else if (eb == 4u) { int32_t t; std::memcpy(&t, &ua, 4); sa = t; std::memcpy(&t, &ub, 4); sb = t; }
+                else { std::memcpy(&sa, &ua, 8); std::memcpy(&sb, &ub, 8); }
+                uint64_t res = 0;
+                if (opc == 0x00u) {
+                    if (isU) {
+                        res = (ua + ub) >> 1;
+                        mnem = "UHADD";
+                    } else {
+                        res = static_cast<uint64_t>(arithShr1(sa + sb)) & mask;
+                        mnem = "SHADD";
+                    }
+                    handled = true;
+                } else if (opc == 0x02u) {
+                    if (isU) {
+                        res = (ua + ub + 1ULL) >> 1;
+                        mnem = "URHADD";
+                    } else {
+                        res = static_cast<uint64_t>(arithShr1(sa + sb + 1LL)) & mask;
+                        mnem = "SRHADD";
+                    }
+                    handled = true;
+                } else if (opc == 0x04u) {
+                    if (isU) {
+                        res = static_cast<uint64_t>(arithShr1(static_cast<int64_t>(ua) - static_cast<int64_t>(ub))) & mask;
+                        mnem = "UHSUB";
+                    } else {
+                        res = static_cast<uint64_t>(arithShr1(sa - sb)) & mask;
+                        mnem = "SHSUB";
+                    }
+                    handled = true;
+                } else if (opc == 0x01u) {
+                    if (isU) {
+                        const uint64_t sum = ua + ub;
+                        res = (eb == 8u) ? ((sum < ua) ? ~0ULL : sum) : ((sum > mask) ? mask : sum);
+                        mnem = "UQADD";
+                    } else if (eb == 8u) {
+                        const uint64_t usum = static_cast<uint64_t>(sa) + static_cast<uint64_t>(sb);
+                        int64_t ssum = 0;
+                        std::memcpy(&ssum, &usum, 8);
+                        if (((sa ^ sb) >= 0) && ((sa ^ ssum) < 0)) {
+                            ssum = (sa < 0) ? smin64 : smax64;
+                        }
+                        res = static_cast<uint64_t>(ssum);
+                        mnem = "SQADD";
+                    } else {
+                        const int64_t smin = -(1LL << (eb * 8u - 1u));
+                        const int64_t smax = (1LL << (eb * 8u - 1u)) - 1LL;
+                        int64_t ssum = sa + sb;
+                        if (ssum < smin) ssum = smin;
+                        else if (ssum > smax) ssum = smax;
+                        res = static_cast<uint64_t>(ssum) & mask;
+                        mnem = "SQADD";
+                    }
+                    handled = true;
+                } else if (opc == 0x05u) {
+                    if (isU) {
+                        res = (ua < ub) ? 0ULL : (ua - ub);
+                        mnem = "UQSUB";
+                    } else if (eb == 8u) {
+                        const uint64_t udiff = static_cast<uint64_t>(sa) - static_cast<uint64_t>(sb);
+                        int64_t sdiff = 0;
+                        std::memcpy(&sdiff, &udiff, 8);
+                        if (((sa ^ sb) < 0) && ((sa ^ sdiff) < 0)) {
+                            sdiff = (sa < 0) ? smin64 : smax64;
+                        }
+                        res = static_cast<uint64_t>(sdiff);
+                        mnem = "SQSUB";
+                    } else {
+                        const int64_t smin = -(1LL << (eb * 8u - 1u));
+                        const int64_t smax = (1LL << (eb * 8u - 1u)) - 1LL;
+                        int64_t sdiff = sa - sb;
+                        if (sdiff < smin) sdiff = smin;
+                        else if (sdiff > smax) sdiff = smax;
+                        res = static_cast<uint64_t>(sdiff) & mask;
+                        mnem = "SQSUB";
+                    }
+                    handled = true;
+                }
+                if (!handled) break;
+                std::memcpy(d + off, &res, eb);
+            }
+        }
+
         if (handled) {
             std::memcpy(&state_.v[rd].lo, d, 8);
             state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, d + 8, 8); return h; }() : 0ULL;

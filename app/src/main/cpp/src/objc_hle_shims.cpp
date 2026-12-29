@@ -5889,6 +5889,8 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "childViewControllers" ||
             sel == "parentViewController" || sel == "presentingViewController" ||
             sel == "presentedViewController" || sel == "navigationController" ||
+            sel == "presentViewController:animated:completion:" ||
+            sel == "dismissViewControllerAnimated:completion:" ||
             sel == "tabBarController" || sel == "prefersPointerLocked" ||
             sel == "setNeedsUpdateOfPrefersPointerLocked";
     }
@@ -10180,8 +10182,99 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.cpu.resumeFromShim(t.empty() ? 0ULL : ctx.runtime.createStringObject(t));
             return true;
         }
-        if (selStr == "parentViewController" || selStr == "presentingViewController" ||
-            selStr == "presentedViewController" || selStr == "navigationController" ||
+        auto enqueueVcCompletion = [&](uint64_t blk, const char* origin) {
+            if (blk < 0x1000ULL || (blk & (1ULL << 63)) != 0ULL || !inGuestRange(blk, 32ULL, memSize)) {
+                return;
+            }
+            uint32_t blkFlags = 0;
+            uint64_t inv = 0, descPtr = 0;
+            std::memcpy(&blkFlags, mem + blk + 8ULL, 4);
+            std::memcpy(&inv, mem + blk + 16ULL, 8);
+            std::memcpy(&descPtr, mem + blk + 24ULL, 8);
+            if (inv < 0x1000ULL || (inv & 3ULL) != 0ULL || (inv & (1ULL << 63)) != 0ULL ||
+                !inGuestRange(inv, 4ULL, memSize)) {
+                return;
+            }
+            uint64_t storedBlk = blk;
+            const bool isGlobal = (blkFlags & (1U << 28)) != 0U;
+            if (!isGlobal && descPtr != 0 && inGuestRange(descPtr, 16ULL, memSize)) {
+                uint64_t blkSize = 0;
+                std::memcpy(&blkSize, mem + descPtr + 8ULL, 8);
+                if (blkSize >= 32ULL && blkSize <= 4096ULL && inGuestRange(blk, blkSize, memSize)) {
+                    const uint64_t heapBlk = allocGuestHeap(ctx, blkSize, false);
+                    if (heapBlk != 0 && inGuestRange(heapBlk, blkSize, memSize)) {
+                        std::memcpy(mem + heapBlk, mem + blk, static_cast<size_t>(blkSize));
+                        storedBlk = heapBlk;
+                    }
+                }
+            }
+            if (ctx.gcdPendingBlocks.size() >= 128u) {
+                ctx.gcdPendingBlocks.erase(ctx.gcdPendingBlocks.begin());
+                ctx.gcdDropCount++;
+            }
+            PendingGcdBlock pb;
+            pb.queuePtr = 0;
+            pb.blockPtr = storedBlk;
+            pb.invokePtr = inv;
+            pb.isMainQueue = true;
+            pb.origin = origin;
+            ctx.gcdPendingBlocks.push_back(pb);
+            ctx.gcdEnqueueCount++;
+            ctx.coopYieldRequested = true;
+        };
+        if (selStr == "presentViewController:animated:completion:") {
+            const uint64_t vc = st.x[2];
+            const bool anim = (st.x[3] & 1ULL) != 0ULL;
+            const uint64_t comp = st.x[4];
+            if (vc != 0) {
+                ctx.runtime.setObjProp(rx, "presentedVC", vc);
+                ctx.runtime.setObjProp(vc, "presentingVC", rx);
+            }
+            std::string vcCls;
+            uint64_t vcClsPtr = 0;
+            const bool hasVcCls = (vc != 0 && ctx.runtime.lookupObjectInstance(vc, vcCls, vcClsPtr));
+            std::ostringstream os;
+            os << "HLE [" << rxDesc << " presentViewController:"
+               << (hasVcCls ? vcCls : "id") << "(0x" << std::hex << vc << ")"
+               << " animated:" << (anim ? "YES" : "NO")
+               << " comp=0x" << comp << "]";
+            logHle(ctx, os.str());
+            enqueueVcCompletion(comp, "presentVC");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "dismissViewControllerAnimated:completion:") {
+            const bool anim = (st.x[2] & 1ULL) != 0ULL;
+            const uint64_t comp = st.x[3];
+            uint64_t presented = 0, presenting = 0;
+            if (ctx.runtime.getObjProp(rx, "presentedVC", presented) && presented != 0) {
+                ctx.runtime.setObjProp(presented, "presentingVC", 0);
+                ctx.runtime.setObjProp(rx, "presentedVC", 0);
+            } else if (ctx.runtime.getObjProp(rx, "presentingVC", presenting) && presenting != 0) {
+                ctx.runtime.setObjProp(presenting, "presentedVC", 0);
+                ctx.runtime.setObjProp(rx, "presentingVC", 0);
+            }
+            std::ostringstream os;
+            os << "HLE [" << rxDesc << " dismissViewControllerAnimated:"
+               << (anim ? "YES" : "NO") << " comp=0x" << std::hex << comp << "]";
+            logHle(ctx, os.str());
+            enqueueVcCompletion(comp, "dismissVC");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "presentedViewController") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "presentedVC", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "presentingViewController") {
+            uint64_t v = 0;
+            ctx.runtime.getObjProp(rx, "presentingVC", v);
+            ctx.cpu.resumeFromShim(v);
+            return true;
+        }
+        if (selStr == "parentViewController" || selStr == "navigationController" ||
             selStr == "tabBarController" || selStr == "childViewControllerForStatusBarHidden" ||
             selStr == "childViewControllerForStatusBarStyle" ||
             selStr == "childViewControllerForHomeIndicatorAutoHidden" ||
