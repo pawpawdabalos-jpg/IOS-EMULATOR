@@ -2739,7 +2739,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     }
 
     // Unified GPR register-offset load/store (B/H/W/X and signed SB/SH/SW; fixes STRH W8, [X20, X9])
-    if ((insn & 0x3B200C00u) == 0x38200800u) {
+    if ((insn & 0x3F200C00u) == 0x38200800u) {
         const uint32_t size = (insn >> 30) & 0x3u;
         const uint32_t opc = (insn >> 22) & 0x3u;
         const uint32_t rm = (insn >> 16) & 0x1Fu;
@@ -2792,7 +2792,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     }
 
     // GPR pre-index / post-index load/store (B/H/W/X and signed SB/SH/SW)
-    if ((insn & 0x3B200400u) == 0x38000400u) {
+    if ((insn & 0x3F200400u) == 0x38000400u) {
         const uint32_t size = (insn >> 30) & 0x3u;
         const uint32_t opc = (insn >> 22) & 0x3u;
         if (!(size == 3u && opc >= 2u) && !(size == 2u && opc == 3u)) {
@@ -2839,7 +2839,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     }
 
     // SIMD/FP register-offset load/store (B/H/S/D/Q)
-    if ((insn & 0x3B200C00u) == 0x3C200800u) {
+    if ((insn & 0x3F200C00u) == 0x3C200800u) {
         const uint32_t size = (insn >> 30) & 0x3u;
         const uint32_t opc = (insn >> 22) & 0x3u;
         const uint32_t rm = (insn >> 16) & 0x1Fu;
@@ -2879,7 +2879,7 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
     }
 
     // SIMD/FP pre-index / post-index load/store (B/H/S/D/Q)
-    if ((insn & 0x3B200400u) == 0x3C000400u) {
+    if ((insn & 0x3F200400u) == 0x3C000400u) {
         const uint32_t size = (insn >> 30) & 0x3u;
         const uint32_t opc = (insn >> 22) & 0x3u;
         if (size == 0u || (opc & 2u) == 0u) {
