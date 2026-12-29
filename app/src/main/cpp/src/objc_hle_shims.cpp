@@ -1929,6 +1929,36 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(0);
         return true;
     }
+    // === Apple libSystem Math Stret Helpers (HFA return in S0/S1 or D0/D1) ===
+    if (symName == "___sincosf_stret") {
+        const uint32_t fbits = static_cast<uint32_t>(st.v[0].lo & 0xFFFFFFFFULL);
+        float x = 0.0f;
+        std::memcpy(&x, &fbits, sizeof(x));
+        const float s = std::sin(x);
+        const float c = std::cos(x);
+        uint32_t sbits = 0, cbits = 0;
+        std::memcpy(&sbits, &s, sizeof(sbits));
+        std::memcpy(&cbits, &c, sizeof(cbits));
+        double ds = 0.0, dc = 0.0;
+        const uint64_t raws = static_cast<uint64_t>(sbits);
+        const uint64_t rawc = static_cast<uint64_t>(cbits);
+        std::memcpy(&ds, &raws, sizeof(ds));
+        std::memcpy(&dc, &rawc, sizeof(dc));
+        ctx.cpu.resumeFromShim(0);
+        ctx.cpu.setDoubleReg(0, ds);
+        ctx.cpu.setDoubleReg(1, dc);
+        return true;
+    }
+    if (symName == "___sincos_stret") {
+        const double x = ctx.cpu.getDoubleReg(0);
+        const double s = std::sin(x);
+        const double c = std::cos(x);
+        ctx.cpu.resumeFromShim(0);
+        ctx.cpu.setDoubleReg(0, s);
+        ctx.cpu.setDoubleReg(1, c);
+        return true;
+    }
+
     // === Signals (SIGPIPE etc. — first real call inside NBA 2K26 vcmainLoop!) ===
     if (symName == "_signal") {
         const int sig = static_cast<int>(st.x[0]);

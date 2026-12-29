@@ -479,7 +479,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r38 (coop-rr-v38 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r39 (coop-rr-v39 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +667,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v38 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON\n";
+    out += "EngineRev: coop-rr-v39 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -4917,6 +4917,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("AppState 8d88 entry 0x2b57e0", 0x2b57e0ULL, 0x2b5844ULL);
         dumpRange("MainCaller sub 0x2b6450", 0x2b6450ULL, 0x2b64a0ULL);
         dumpRange("Render wait 0x247908", 0x247908ULL, 0x247968ULL);
+        dumpRange("RenderThread q 0x23ed00", 0x23ed00ULL, 0x23ed9cULL);
         {
             uint64_t scanEnd = 0x04000000ULL;
             for (const auto& seg : img.segments) {
@@ -5086,24 +5087,24 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             if (appStatePtr >= 0x1000ULL && appStatePtr + 0x98e0ULL <= msz) {
                 dumpQwords("AppState+0x8d80", appStatePtr + 0x8d80ULL, 32ULL);
                 dumpQwords("AppState+0x9880", appStatePtr + 0x9880ULL, 96ULL);
-                uint32_t g30b0 = 0, g30b4 = 0, g30b8 = 0, g3be8 = 0;
+                uint32_t gd0b0 = 0, gd0b4 = 0, gd0b8 = 0, gd0bc = 0;
                 uint32_t a94d0 = 0, a94d4 = 0, a9550 = 0;
                 uint64_t a9558 = 0;
-                if (0xc663bf0ULL <= msz) {
-                    std::memcpy(&g30b0, mem + 0xc6630b0ULL, 4);
-                    std::memcpy(&g30b4, mem + 0xc6630b4ULL, 4);
-                    std::memcpy(&g30b8, mem + 0xc6630b8ULL, 4);
-                    std::memcpy(&g3be8, mem + 0xc663be8ULL, 4);
+                if (0xc66d0c0ULL <= msz) {
+                    std::memcpy(&gd0b0, mem + 0xc66d0b0ULL, 4);
+                    std::memcpy(&gd0b4, mem + 0xc66d0b4ULL, 4);
+                    std::memcpy(&gd0b8, mem + 0xc66d0b8ULL, 4);
+                    std::memcpy(&gd0bc, mem + 0xc66d0bcULL, 4);
                 }
                 std::memcpy(&a94d0, mem + appStatePtr + 0x94d0ULL, 4);
                 std::memcpy(&a94d4, mem + appStatePtr + 0x94d4ULL, 4);
                 std::memcpy(&a9550, mem + appStatePtr + 0x9550ULL, 4);
                 std::memcpy(&a9558, mem + appStatePtr + 0x9558ULL, 8);
                 std::ostringstream pre;
-                pre << "  -> 98b0 preconditions: c6630b0=" << std::dec << g30b0
-                    << " c6630b4=" << g30b4
-                    << " c6630b8=" << g30b8
-                    << " c663be8=" << g3be8
+                pre << "  -> 98b0 preconditions: c66d0b0=" << std::dec << gd0b0
+                    << " c66d0b4=" << gd0b4
+                    << " c66d0b8=" << gd0b8
+                    << " c66d0bc=" << gd0bc
                     << " | app+94d0=" << a94d0
                     << " app+94d4=" << a94d4
                     << " app+9550=" << a9550
