@@ -2593,6 +2593,89 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(thisPtr);
         return true;
     }
+    if (symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE9push_backEc") {
+        uint8_t* mem = ctx.cpu.memoryBase();
+        const size_t memSize = ctx.cpu.memorySize();
+        const auto& st = ctx.cpu.state();
+        const uint64_t thisPtr = st.x[0];
+        const uint8_t ch = static_cast<uint8_t>(st.x[1] & 0xFFu);
+        if (!inGuestRange(thisPtr, 24ULL, memSize)) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        uint8_t raw[24];
+        std::memcpy(raw, mem + thisPtr, 24);
+        const bool isLong = (raw[23] & 0x80u) != 0u;
+        uint64_t oldCap = 22ULL;
+        uint64_t oldSize = 0;
+        uint64_t oldDataPtr = 0;
+        if (!isLong) {
+            oldSize = static_cast<uint64_t>(raw[23] & 0x7Fu);
+            if (oldSize > 22ULL) oldSize = 22ULL;
+        } else {
+            uint64_t capWord = 0;
+            std::memcpy(&oldDataPtr, raw + 0, 8);
+            std::memcpy(&oldSize, raw + 8, 8);
+            std::memcpy(&capWord, raw + 16, 8);
+            oldCap = capWord & ~(1ULL << 63);
+            if (oldCap > 0x08000000ULL || oldDataPtr == 0 || !inGuestRange(oldDataPtr, oldSize, memSize)) {
+                oldCap = 0;
+                oldSize = 0;
+                oldDataPtr = 0;
+            }
+        }
+        if (oldSize >= 0x04000000ULL) {
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        const uint64_t newSize = oldSize + 1ULL;
+        if (!isLong && newSize <= 22ULL) {
+            mem[thisPtr + oldSize] = ch;
+            mem[thisPtr + newSize] = 0;
+            mem[thisPtr + 23ULL] = static_cast<uint8_t>(newSize);
+        } else if (isLong && oldCap > newSize && oldDataPtr != 0 && inGuestRange(oldDataPtr, newSize + 1ULL, memSize)) {
+            mem[oldDataPtr + oldSize] = ch;
+            mem[oldDataPtr + newSize] = 0;
+            std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
+        } else {
+            uint64_t allocCap = (newSize + 1ULL + 15ULL) & ~15ULL;
+            if (allocCap < 32ULL) allocCap = 32ULL;
+            if (isLong && oldCap > 0 && oldCap <= 0x02000000ULL && oldCap * 2ULL > allocCap) {
+                allocCap = oldCap * 2ULL;
+            }
+            const uint64_t newPtr = allocGuestHeap(ctx, allocCap, false, 16ULL);
+            if (newPtr != 0 && inGuestRange(newPtr, allocCap, memSize)) {
+                if (oldSize > 0) {
+                    if (!isLong) {
+                        std::memcpy(mem + newPtr, raw, static_cast<size_t>(oldSize));
+                    } else if (oldDataPtr != 0 && inGuestRange(oldDataPtr, oldSize, memSize)) {
+                        std::memcpy(mem + newPtr, mem + oldDataPtr, static_cast<size_t>(oldSize));
+                    }
+                }
+                mem[newPtr + oldSize] = ch;
+                mem[newPtr + newSize] = 0;
+                if (isLong && oldDataPtr >= kHeapArenaStart && oldDataPtr < ctx.heapArenaEnd) {
+                    freeGuestHeap(ctx, oldDataPtr);
+                }
+                const uint64_t storedCap = allocCap | (1ULL << 63);
+                std::memcpy(mem + thisPtr + 0ULL, &newPtr, 8);
+                std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
+                std::memcpy(mem + thisPtr + 16ULL, &storedCap, 8);
+            }
+        }
+        static uint32_t sPushBackLog = 0;
+        if (sPushBackLog < 8u) {
+            sPushBackLog++;
+            const char dispCh = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : '.';
+            std::ostringstream ss;
+            ss << "HLE std::string::push_back(this=0x" << std::hex << thisPtr
+               << ", ch=0x" << static_cast<unsigned>(ch) << " '" << dispCh << "'"
+               << ", newSz=" << std::dec << newSize << ")";
+            logHle(ctx, ss.str());
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
     if (symName == "_pthread_attr_init" || symName == "_pthread_attr_destroy" ||
         symName == "_pthread_attr_setstacksize" || symName == "_pthread_attr_getstacksize" ||
         symName == "_pthread_attr_setdetachstate" || symName == "_pthread_attr_setschedpolicy" ||

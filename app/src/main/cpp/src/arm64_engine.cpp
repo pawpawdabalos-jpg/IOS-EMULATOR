@@ -2726,6 +2726,50 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         return EngineStatus::Ok;
     }
 
+    // LDURSB / LDURSH / LDURSW (unscaled signed 9-bit, opc=10 -> 64-bit, opc=11 -> 32-bit)
+    if ((insn & 0x3FA00C00u) == 0x38800000u) {
+        const uint32_t size = (insn >> 30) & 0x3u;
+        const uint32_t opc = (insn >> 22) & 0x3u;
+        if (size <= 2u && !(size == 2u && opc == 3u)) {
+            int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+            if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31) ? state_.sp : state_.x[rn];
+            const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+            const size_t width = (1u << size);
+            const char* mnem = (size == 0u) ? "LDURSB" : (size == 1u) ? "LDURSH" : "LDURSW";
+            if (addr > memorySize_ || memorySize_ - addr < width) {
+                return failMem(mnem, addr, rn, base, imm9, rt);
+            }
+            int64_t sval = 0;
+            if (size == 0u) {
+                int8_t s = 0;
+                std::memcpy(&s, memoryBase_ + addr, 1);
+                sval = static_cast<int64_t>(s);
+            } else if (size == 1u) {
+                int16_t s = 0;
+                std::memcpy(&s, memoryBase_ + addr, 2);
+                sval = static_cast<int64_t>(s);
+            } else {
+                int32_t s = 0;
+                std::memcpy(&s, memoryBase_ + addr, 4);
+                sval = static_cast<int64_t>(s);
+            }
+            const bool dest64 = (opc == 2u);
+            if (rt < 31) {
+                state_.x[rt] = dest64
+                    ? static_cast<uint64_t>(sval)
+                    : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+            }
+            tr << mnem << (dest64 ? " X" : " W") << rt;
+            outTrace = tr.str();
+            state_.pc += 4;
+            state_.instructionsExecuted++;
+            return EngineStatus::Ok;
+        }
+    }
+
     // MRS Xt, TPIDRRO_EL0 / TPIDR_EL0 (iOS/Darwin thread-local base pointer in guest arena)
     if ((insn & 0xFFFFFFC0u) == 0xD53BD040u) {
         const uint32_t rt = insn & 0x1Fu;
