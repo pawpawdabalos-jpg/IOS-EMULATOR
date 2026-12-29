@@ -481,7 +481,8 @@ EngineStatus MetalVulkanBackend::initialize(const std::string& resolutionScale, 
 }
 
 bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& outReport) {
-    detachNativeWindow();
+    std::lock_guard<std::mutex> lock(mutex_);
+    detachNativeWindowUnlocked();
 #if defined(LOKO2K_HAS_VULKAN) && defined(__ANDROID__)
     if (nativeWindow == nullptr) {
         outReport = "ANativeWindow is null";
@@ -767,7 +768,7 @@ bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& out
 #endif
 }
 
-void MetalVulkanBackend::detachNativeWindow() {
+void MetalVulkanBackend::detachNativeWindowUnlocked() {
 #if defined(LOKO2K_HAS_VULKAN) && defined(__ANDROID__)
     if (vkState_ != nullptr) {
         auto* rt = static_cast<VulkanRuntimeSwapchain*>(vkState_);
@@ -779,7 +780,13 @@ void MetalVulkanBackend::detachNativeWindow() {
     swapState_ = VulkanSwapchainState{};
 }
 
+void MetalVulkanBackend::detachNativeWindow() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    detachNativeWindowUnlocked();
+}
+
 bool MetalVulkanBackend::presentClearFrame(float r, float g, float b, float a, std::string& outError) {
+    std::lock_guard<std::mutex> lock(mutex_);
 #if defined(LOKO2K_HAS_VULKAN) && defined(__ANDROID__)
     if (vkState_ == nullptr) {
         outError = "No active VkSwapchainKHR";
@@ -854,11 +861,13 @@ bool MetalVulkanBackend::presentClearFrame(float r, float g, float b, float a, s
 }
 
 VulkanSwapchainState MetalVulkanBackend::swapchainState() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return swapState_;
 }
 
 void MetalVulkanBackend::shutdown() {
-    detachNativeWindow();
+    std::lock_guard<std::mutex> lock(mutex_);
+    detachNativeWindowUnlocked();
     initialized_ = false;
 }
 

@@ -4519,6 +4519,49 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
         }
     }
 
+    // NEON Table Lookup: TBL / TBX Vd.T, {Vn..}, Vm.T (8B / 16B, len 0..3 -> 1..4 regs)
+    // Encoding: 0 Q 0 01110 000 Rm 0 len op 0 0 Rn Rd
+    // Fixes 0x0e150296 = TBL V22.8B, {V20.16B}, V21.8B at 0x315eae8 on VCGlobalAsyncThread.
+    if ((insn & 0xBFE08C00u) == 0x0E000000u) {
+        const bool isQ = (insn & 0x40000000u) != 0;
+        const uint32_t rm = (insn >> 16) & 0x1Fu;
+        const uint32_t len = (insn >> 13) & 0x3u;
+        const bool isTbx = (insn & 0x00001000u) != 0;
+        const uint32_t rn = (insn >> 5) & 0x1Fu;
+        const uint32_t rd = insn & 0x1Fu;
+        const size_t numRegs = static_cast<size_t>(len) + 1u;
+        const size_t tableBytes = numRegs * 16u;
+        uint8_t table[64]{};
+        for (size_t k = 0; k < numRegs; ++k) {
+            const uint32_t vr = (rn + static_cast<uint32_t>(k)) & 0x1Fu;
+            std::memcpy(table + k * 16u, &state_.v[vr].lo, 8);
+            std::memcpy(table + k * 16u + 8u, &state_.v[vr].hi, 8);
+        }
+        uint8_t indices[16]{}, dst[16]{};
+        std::memcpy(indices, &state_.v[rm].lo, 8);
+        std::memcpy(indices + 8, &state_.v[rm].hi, 8);
+        if (isTbx) {
+            std::memcpy(dst, &state_.v[rd].lo, 8);
+            std::memcpy(dst + 8, &state_.v[rd].hi, 8);
+        }
+        const size_t total = isQ ? 16u : 8u;
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t idx = indices[i];
+            if (idx < tableBytes) {
+                dst[i] = table[idx];
+            } else if (!isTbx) {
+                dst[i] = 0u;
+            }
+        }
+        std::memcpy(&state_.v[rd].lo, dst, 8);
+        state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, dst + 8, 8); return h; }() : 0ULL;
+        tr << (isTbx ? "TBX" : "TBL") << " V" << rd << ", {V" << rn << ".." << numRegs << "}, V" << rm;
+        outTrace = tr.str();
+        state_.pc += 4;
+        state_.instructionsExecuted++;
+        return EngineStatus::Ok;
+    }
+
     // NEON Permute: UZP1/UZP2, TRN1/TRN2, ZIP1/ZIP2 (8B/16B/4H/8H/2S/4S/2D)
     if ((insn & 0xBF208C00u) == 0x0E000800u) {
         const bool isQ = (insn & 0x40000000u) != 0;

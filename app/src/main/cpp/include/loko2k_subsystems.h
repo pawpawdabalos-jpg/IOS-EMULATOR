@@ -4,6 +4,7 @@
 #include "loko2k_types.h"
 #include <array>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -531,6 +532,9 @@ public:
     void shutdown();
 
 private:
+    void detachNativeWindowUnlocked();
+
+    mutable std::mutex mutex_;
     bool initialized_ = false;
     VulkanSwapchainState swapState_{};
     void* vkState_ = nullptr;

@@ -278,6 +278,7 @@ bool isHleInstanceSelectorImplemented(
             sel == "stringByAppendingPathExtension:" ||
             sel == "stringByAppendingString:" ||
             sel == "stringByDeletingLastPathComponent" ||
+            sel == "stringByDeletingPathExtension" ||
             sel == "lastPathComponent" || sel == "pathExtension" ||
             sel == "stringByStandardizingPath" ||
             sel == "stringByResolvingSymlinksInPath" ||
@@ -480,7 +481,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r48 (coop-rr-v48 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r49 (coop-rr-v49 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -668,7 +669,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v48 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON\n";
+    out += "EngineRev: coop-rr-v49 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -4059,6 +4060,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         gCpu.resumeFromShim(gRuntime.createStringObject(parent));
                                         continue;
                                     }
+                                    if (selStr == "stringByDeletingPathExtension") {
+                                        std::string t = sVal;
+                                        while (t.size() > 1 && t.back() == '/') t.pop_back();
+                                        const size_t sl = t.find_last_of('/');
+                                        const size_t dot = t.find_last_of('.');
+                                        const size_t baseStart = (sl == std::string::npos) ? 0 : (sl + 1);
+                                        const std::string stem = (dot != std::string::npos && dot > baseStart)
+                                            ? t.substr(0, dot) : t;
+                                        gCpu.resumeFromShim(gRuntime.createStringObject(stem));
+                                        continue;
+                                    }
                                     if (selStr == "lastPathComponent") {
                                         std::string t = sVal;
                                         while (t.size() > 1 && t.back() == '/') t.pop_back();
@@ -5654,7 +5666,9 @@ JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeAttachSurface(
     JNIEnv* env, jobject, jobject surface
 ) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    // Do NOT hold gMutex here: nativeTraceEntry holds gMutex for seconds,
+    // and SurfaceHolder callbacks run on the Android UI thread (would ANR).
+    // MetalVulkanBackend guards swapchain state with its own mutex_.
     if (surface == nullptr) {
         gGraphics.detachNativeWindow();
         return env->NewStringUTF("Surface detached (null)");
@@ -5678,7 +5692,6 @@ Java_com_example_nativebridge_EmulatorBridge_nativeAttachSurface(
 
 JNIEXPORT void JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeDetachSurface(JNIEnv*, jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
     gGraphics.detachNativeWindow();
 }
 
