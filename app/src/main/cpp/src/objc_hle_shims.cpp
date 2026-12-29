@@ -2470,7 +2470,17 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             std::ostringstream ss;
             ss << "HLE std::string::resize(this=0x" << std::hex << thisPtr
                << ", n=" << std::dec << newSize
-               << ", c=0x" << std::hex << static_cast<unsigned>(fillChar) << ")";
+               << ", c=0x" << std::hex << static_cast<unsigned>(fillChar)
+               << ", lr=0x" << st.x[30]
+               << ", oldSz=" << std::dec << oldSize
+               << ", oldLong=" << (isLong ? 1 : 0)
+               << ", raw=" << std::hex;
+            for (int ri = 0; ri < 24; ri += 8) {
+                uint64_t qw = 0;
+                std::memcpy(&qw, raw + ri, 8);
+                ss << (ri ? "," : "") << "0x" << qw;
+            }
+            ss << ")";
             logHle(ctx, ss.str());
         }
         ctx.cpu.resumeFromShim(thisPtr);
