@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -42,11 +44,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.model.CheckStatus
 import com.example.core.model.PreflightCheckItem
 import com.example.core.model.TransferProgress
 import com.example.core.storage.StorageLayout
+import com.example.ui.theme.CyanTelemetry
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.ObsidianBg
@@ -87,38 +91,51 @@ fun StatusBadge(
         modifier = modifier,
         color = bg,
         shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.50f))
     ) {
-        Text(
-            text = label.uppercase(),
+        Row(
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(fg)
+            )
+            Text(
+                text = label.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
 @Composable
 fun TextPill(
     text: String,
-    accent: Color = ElectricBlue,
+    accent: Color = CyanTelemetry,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
-        color = SurfaceLevel3,
+        color = accent.copy(alpha = 0.10f),
         shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, OutlineSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
     ) {
         Text(
             text = text,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             style = MaterialTheme.typography.labelSmall,
             color = accent,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -137,11 +154,19 @@ fun TelemetryCard(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        color = SurfaceLevel2,
+        color = Color.Transparent,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Box(modifier = Modifier.padding(14.dp)) {
+        Box(
+            modifier = Modifier
+                .background(
+                    Brush.linearGradient(
+                        listOf(SurfaceLevel2, SurfaceLevel1)
+                    )
+                )
+                .padding(14.dp)
+        ) {
             content()
         }
     }
@@ -158,13 +183,25 @@ fun SectionHeader(
             .fillMaxWidth()
             .padding(top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(if (!subtitle.isNullOrBlank()) 32.dp else 20.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(ElectricBlueBright, ElectricBlue, CyanTelemetry)
+                    )
+                )
+        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title,
+                text = title.uppercase(),
                 style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary
+                color = TextPrimary,
+                letterSpacing = 0.6.sp
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -187,62 +224,81 @@ fun TransferProgressPanel(
     val rawFraction = progress.fraction?.coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = rawFraction ?: 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = 160),
         label = "transfer_progress_anim"
     )
     val percentText = rawFraction?.let { "${(it * 100f).toInt().coerceIn(0, 100)}%" } ?: "…"
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = SurfaceLevel1,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, OutlineStrong)
+        color = Color.Transparent,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .background(
+                    Brush.linearGradient(
+                        listOf(accent.copy(alpha = 0.12f), SurfaceLevel1)
+                    )
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = progress.stage.ifBlank { "Working…" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                    Text(
+                        text = progress.stage.ifBlank { "Working…" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = percentText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = accent,
-                    fontWeight = FontWeight.Bold
-                )
+                TextPill(text = percentText, accent = accent)
             }
 
             if (rawFraction != null) {
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = accent,
-                    trackColor = SurfaceHighest,
-                    strokeCap = StrokeCap.Butt,
-                    gapSize = 0.dp,
-                    drawStopIndicator = {}
-                )
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(SurfaceHighest)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(accent, CyanTelemetry)
+                                )
+                            )
+                    )
+                }
             } else {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(3.dp)),
                     color = accent,
                     trackColor = SurfaceHighest,
                     strokeCap = StrokeCap.Butt
@@ -270,7 +326,7 @@ fun TransferProgressPanel(
                 Text(
                     text = stats.ifBlank { "Streaming…" },
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = CyanTelemetry,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -298,7 +354,7 @@ fun SegmentedReadinessBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(6.dp),
+            .height(7.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         steps.forEach { step ->
@@ -312,7 +368,7 @@ fun SegmentedReadinessBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(6.dp)
+                    .height(7.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(segColor)
             )
@@ -329,7 +385,7 @@ fun ToolRowItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     trailingText: String? = null,
-    iconTint: Color = TextSecondary
+    iconTint: Color = CyanTelemetry
 ) {
     Row(
         modifier = modifier
@@ -341,19 +397,20 @@ fun ToolRowItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(SurfaceLevel3),
-            contentAlignment = Alignment.Center
+        Surface(
+            modifier = Modifier.size(36.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = iconTint.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, iconTint.copy(alpha = 0.35f))
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -372,17 +429,12 @@ fun ToolRowItem(
             )
         }
         if (!trailingText.isNullOrBlank()) {
-            Text(
-                text = trailingText,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1
-            )
+            TextPill(text = trailingText, accent = iconTint)
         }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = TextMuted,
+            tint = OutlineStrong,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -399,12 +451,14 @@ fun MetricTile(
 ) {
     Surface(
         modifier = modifier,
-        color = SurfaceLevel2,
+        color = Color.Transparent,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, OutlineSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f))
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
@@ -418,9 +472,9 @@ fun MetricTile(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = label,
+                    text = label.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
+                    color = accent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -461,7 +515,7 @@ fun QuickActionTile(
             .testTag(testTag),
         color = SurfaceLevel2,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, OutlineSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -503,22 +557,33 @@ fun GradientPrimaryButton(
     enabled: Boolean = true,
     testTag: String = ""
 ) {
-    // Solid tactile hardware button (replaces generic AI gradient fill)
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier),
-        color = if (enabled) ElectricBlue else SurfaceLevel3,
+        color = Color.Transparent,
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(
             1.dp,
-            if (enabled) ElectricBlueBright.copy(alpha = 0.55f) else OutlineSubtle
+            if (enabled) ElectricBlueBright.copy(alpha = 0.85f) else OutlineSubtle
         )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .background(
+                    if (enabled) {
+                        Brush.horizontalGradient(
+                            listOf(ElectricBlue, ElectricBlueBright)
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            listOf(SurfaceLevel3, SurfaceLevel3)
+                        )
+                    }
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -530,10 +595,11 @@ fun GradientPrimaryButton(
             )
             Spacer(Modifier.width(7.dp))
             Text(
-                text = text,
+                text = text.uppercase(),
                 style = MaterialTheme.typography.labelLarge,
                 color = if (enabled) ObsidianBg else TextMuted,
                 fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
                 maxLines = 1,
                 softWrap = false
             )
@@ -548,12 +614,14 @@ fun EmptyLibraryCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = SurfaceLevel2,
+        color = Color.Transparent,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, OutlineSubtle)
+        border = BorderStroke(1.dp, OutlineStrong)
     ) {
         Column(
-            modifier = Modifier.padding(22.dp),
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
+                .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -561,14 +629,15 @@ fun EmptyLibraryCard(
                 painter = painterResource(id = R.drawable.img_empty_library),
                 contentDescription = "No iOS games installed yet",
                 modifier = Modifier
-                    .size(96.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .size(104.dp)
+                    .clip(RoundedCornerShape(12.dp)),
                 contentScale = ContentScale.Crop
             )
             Text(
-                text = "Library is empty",
+                text = "NO GAMES LOADED",
                 style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary
+                color = TextPrimary,
+                letterSpacing = 0.8.sp
             )
             Text(
                 text = "Import a real .ipa archive to extract Payload/*.app, read Info.plist, and inspect the ARM64 Mach-O binary.",
@@ -609,8 +678,14 @@ fun SecondaryActionButton(
         ),
         border = BorderStroke(1.dp, OutlineStrong)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = CyanTelemetry)
         Spacer(Modifier.width(6.dp))
-        Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+        Text(
+            text.uppercase(),
+            style = MaterialTheme.typography.labelLarge,
+            letterSpacing = 0.5.sp,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }

@@ -18,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
 
@@ -50,6 +51,13 @@ class IpaInstaller(
     private val context: Context,
     private val storageLayout: StorageLayout
 ) {
+    private fun formatThroughput(bytes: Long, startMs: Long, nowMs: Long): String {
+        val elapsedSec = ((nowMs - startMs).coerceAtLeast(1L)) / 1000.0
+        val mbPerSec = (bytes / 1_048_576.0) / elapsedSec
+        return if (mbPerSec >= 1.0) String.format(Locale.US, "%.0f MB/s", mbPerSec)
+        else String.format(Locale.US, "%.1f MB/s", mbPerSec)
+    }
+
     suspend fun installFromUri(
         uri: Uri,
         onProgress: (TransferProgress) -> Unit = {}
@@ -57,7 +65,17 @@ class IpaInstaller(
         val steps = mutableListOf<InstallStepResult>()
         val fileName = resolveDisplayName(uri) ?: "imported.ipa"
         val archiveSizeBytes = resolveFileSize(uri)
-        val tempRoot = File(context.cacheDir, "ipa_staging_${System.currentTimeMillis()}").apply { mkdirs() }
+        val installStartMs = System.currentTimeMillis()
+
+        // Best-effort cleanup of stale legacy cacheDir staging directories
+        runCatching {
+            context.cacheDir.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("ipa_staging_") }
+                ?.forEach { it.deleteRecursively() }
+        }
+
+        // Stage directly inside LOKO2K root so commit to games/<slug>/app is ALWAYS an O(1) rename
+        val tempRoot = File(storageLayout.rootDir, ".ipa_staging_$installStartMs").apply { mkdirs() }
 
         try {
             onProgress(
@@ -75,7 +93,7 @@ class IpaInstaller(
                     "Unable to open selected file stream from Android storage provider."
                 )
 
-            // Step 1: Validate ZIP magic bytes & extract safely
+            // Step 1: Validate ZIP magic bytes & extract safely with 1 MB SAF read-ahead
             var extractedEntries = 0
             var totalBytes = 0L
             var foundAppFolderName: String? = null
@@ -83,7 +101,7 @@ class IpaInstaller(
             var lastProgressEmitMs = 0L
             val countingStream = CountingInputStream(inputStream)
 
-            BufferedInputStream(countingStream, 256 * 1024).use { bis ->
+            BufferedInputStream(countingStream, 1024 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -117,6 +135,7 @@ class IpaInstaller(
                     )
                 )
 
+                val extractStartMs = System.currentTimeMillis()
                 onProgress(
                     TransferProgress(
                         stage = "Extracting Payload/*.app",
@@ -126,21 +145,25 @@ class IpaInstaller(
                     )
                 )
                 ZipInputStream(bis).use { zis ->
-                    val buffer = ByteArray(256 * 1024)
+                    val buffer = ByteArray(512 * 1024)
+                    val dirCache = HashSet<String>(128)
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         val normalized = entry.name.replace('\\', '/')
                         if (normalized.startsWith("Payload/")) {
-                            val parts = normalized.split("/")
-                            if (parts.size >= 2 && parts[1].endsWith(".app") && foundAppFolderName == null) {
-                                foundAppFolderName = parts[1]
+                            val slashIdx = normalized.indexOf('/', 8)
+                            if (slashIdx > 8 && foundAppFolderName == null) {
+                                val candidate = normalized.substring(8, slashIdx)
+                                if (candidate.endsWith(".app")) foundAppFolderName = candidate
                             }
                         }
                         val outFile = storageLayout.resolveSafeZipEntry(tempRoot, normalized)
                         if (entry.isDirectory) {
-                            outFile.mkdirs()
+                            if (dirCache.add(outFile.path)) outFile.mkdirs()
                         } else {
-                            outFile.parentFile?.mkdirs()
+                            outFile.parentFile?.let { parent ->
+                                if (dirCache.add(parent.path)) parent.mkdirs()
+                            }
                             FileOutputStream(outFile).use { fos ->
                                 while (true) {
                                     val len = zis.read(buffer)
@@ -148,17 +171,21 @@ class IpaInstaller(
                                     fos.write(buffer, 0, len)
                                     totalBytes += len
                                     val now = System.currentTimeMillis()
-                                    if (now - lastProgressEmitMs >= 120L) {
+                                    if (now - lastProgressEmitMs >= 160L) {
                                         lastProgressEmitMs = now
+                                        val processed = if (archiveSizeBytes > 0L) {
+                                            countingStream.bytesRead.coerceAtMost(archiveSizeBytes)
+                                        } else totalBytes
                                         val frac = if (archiveSizeBytes > 0L) {
                                             0.04f + (countingStream.bytesRead.toFloat() / archiveSizeBytes.toFloat())
-                                                .coerceIn(0f, 1f) * 0.74f
+                                                .coerceIn(0f, 1f) * 0.80f
                                         } else null
+                                        val speed = formatThroughput(totalBytes, extractStartMs, now)
                                         onProgress(
                                             TransferProgress(
-                                                stage = "Extracting Payload/*.app",
+                                                stage = "Extracting Payload/*.app · $speed",
                                                 fraction = frac,
-                                                bytesProcessed = if (archiveSizeBytes > 0L) countingStream.bytesRead.coerceAtMost(archiveSizeBytes) else totalBytes,
+                                                bytesProcessed = processed,
                                                 totalBytes = archiveSizeBytes,
                                                 itemsProcessed = extractedEntries,
                                                 currentFile = normalized.substringAfterLast('/')
@@ -191,12 +218,19 @@ class IpaInstaller(
                     "Archive extracted but is missing the required iOS Payload/ folder."
                 )
             }
+            val elapsedSec = ((System.currentTimeMillis() - installStartMs).coerceAtLeast(1L)) / 1000.0
             steps.add(
                 InstallStepResult(
                     2,
                     "Locate Payload Directory",
                     CheckStatus.PASS,
-                    "Extracted $extractedEntries files (${StorageLayout.formatBytes(totalBytes)})."
+                    String.format(
+                        Locale.US,
+                        "Extracted %d files (%s) in %.1fs.",
+                        extractedEntries,
+                        StorageLayout.formatBytes(totalBytes),
+                        elapsedSec
+                    )
                 )
             )
 
@@ -289,36 +323,36 @@ class IpaInstaller(
             val stagingAppDir = File(gameRoot, "app/.staging_${appBundleDir.name}")
             if (stagingAppDir.exists()) stagingAppDir.deleteRecursively()
 
-            val bundleFiles = appBundleDir.walkTopDown().filter { it.isFile }.toList()
-            val bundleTotalBytes = bundleFiles.sumOf { it.length() }.coerceAtLeast(1L)
-            var bundleCopiedBytes = 0L
-            var bundleCopiedCount = 0
-
-            // Fast path: O(1) instant rename when tempRoot and managed app dir share the same filesystem
+            // Fast path: O(1) instant rename since tempRoot lives inside storageLayout.rootDir
+            var bundleCopiedBytes = totalBytes
+            var bundleCopiedCount = extractedEntries
             val fastMoved = stagingAppDir.parentFile?.mkdirs() != false && appBundleDir.renameTo(stagingAppDir)
             if (fastMoved) {
-                bundleCopiedBytes = bundleTotalBytes
-                bundleCopiedCount = bundleFiles.size
                 onProgress(
                     TransferProgress(
-                        stage = "Moved bundle into LOKO2K storage",
+                        stage = "Moved bundle into LOKO2K storage (instant)",
                         fraction = 0.94f,
-                        bytesProcessed = bundleTotalBytes,
-                        totalBytes = bundleTotalBytes,
-                        itemsProcessed = bundleCopiedCount,
+                        bytesProcessed = totalBytes,
+                        totalBytes = totalBytes,
+                        itemsProcessed = extractedEntries,
                         currentFile = appBundleDir.name
                     )
                 )
             } else {
+                val bundleFiles = appBundleDir.walkTopDown().filter { it.isFile }.toList()
+                val bundleTotalBytes = bundleFiles.sumOf { it.length() }.coerceAtLeast(1L)
+                bundleCopiedBytes = 0L
+                bundleCopiedCount = 0
                 stagingAppDir.mkdirs()
-                val copyBuf = ByteArray(256 * 1024)
+                val copyBuf = ByteArray(1024 * 1024)
+                val copyStartMs = System.currentTimeMillis()
                 lastProgressEmitMs = 0L
 
                 bundleFiles.forEach { src ->
                     val rel = src.relativeTo(appBundleDir).path
                     val dst = File(stagingAppDir, rel)
                     dst.parentFile?.mkdirs()
-                    src.inputStream().use { ins ->
+                    BufferedInputStream(src.inputStream(), 1024 * 1024).use { ins ->
                         FileOutputStream(dst).use { out ->
                             while (true) {
                                 val len = ins.read(copyBuf)
@@ -326,13 +360,14 @@ class IpaInstaller(
                                 out.write(copyBuf, 0, len)
                                 bundleCopiedBytes += len
                                 val now = System.currentTimeMillis()
-                                if (now - lastProgressEmitMs >= 150L) {
+                                if (now - lastProgressEmitMs >= 160L) {
                                     lastProgressEmitMs = now
                                     val copyFrac = (bundleCopiedBytes.toFloat() / bundleTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                    val speed = formatThroughput(bundleCopiedBytes, copyStartMs, now)
                                     onProgress(
                                         TransferProgress(
-                                            stage = "Installing bundle into LOKO2K storage",
-                                            fraction = 0.82f + copyFrac * 0.12f,
+                                            stage = "Installing bundle · $speed",
+                                            fraction = 0.85f + copyFrac * 0.09f,
                                             bytesProcessed = bundleCopiedBytes,
                                             totalBytes = bundleTotalBytes,
                                             itemsProcessed = bundleCopiedCount,
@@ -359,9 +394,20 @@ class IpaInstaller(
                 return match ?: exact
             }
 
+            onProgress(
+                TransferProgress(
+                    stage = "Auditing Mach-O binary & DRM",
+                    fraction = 0.96f,
+                    bytesProcessed = bundleCopiedBytes,
+                    totalBytes = bundleCopiedBytes,
+                    itemsProcessed = bundleCopiedCount,
+                    currentFile = executableName
+                )
+            )
             val stagedExecFile = findExecutableIn(stagingAppDir)
+            val resolvedExecutableName = stagedExecFile.name
             val stagedMachO = MachOParser.inspectExecutable(stagedExecFile)
-            val existingValidExec = if (targetAppDir.exists()) {
+            val existingValidExec = if (!stagedMachO.isValidMachO && targetAppDir.exists()) {
                 val ex = findExecutableIn(targetAppDir)
                 ex.exists() && MachOParser.inspectExecutable(ex).isValidMachO
             } else {
@@ -408,20 +454,8 @@ class IpaInstaller(
                 )
             )
 
-            // Step 6: Inspect actual Mach-O executable
-            onProgress(
-                TransferProgress(
-                    stage = "Auditing Mach-O binary & DRM",
-                    fraction = 0.96f,
-                    bytesProcessed = bundleTotalBytes,
-                    totalBytes = bundleTotalBytes,
-                    itemsProcessed = bundleCopiedCount,
-                    currentFile = executableName
-                )
-            )
-            val execFile = findExecutableIn(targetAppDir)
-            val resolvedExecutableName = execFile.name
-            val machO = MachOParser.inspectExecutable(execFile)
+            // Step 6: Reuse the single Mach-O audit result (avoids reading + hashing 212 MB twice)
+            val machO = stagedMachO
             val execStepStatus = when {
                 !machO.isValidMachO -> CheckStatus.FAIL
                 !machO.hasArm64 -> CheckStatus.FAIL
@@ -470,23 +504,23 @@ class IpaInstaller(
 
             // Write real install manifest & log file into managed game directory
             val manifestFile = File(gameRoot, "config/install_manifest.txt")
-            manifestFile.writeText(
-                buildString {
-                    appendLine("LOKO2K Install Manifest")
-                    appendLine("Title: $title")
-                    appendLine("BundleID: $bundleId")
-                    appendLine("Version: $version")
-                    appendLine("Executable: $resolvedExecutableName")
-                    appendLine("MachOFormat: ${machO.fileFormatLabel}")
-                    appendLine("Architectures: ${machO.architectures.joinToString()}")
-                    appendLine("CryptID: ${machO.cryptId}")
-                    appendLine("SHA256: ${machO.sha256}")
-                    appendLine("MinOS: ${machO.minOsVersion ?: plist.minimumOsVersion ?: "unknown"}")
-                    appendLine("LinkedDylibs:")
-                    machO.linkedDylibs.forEach { appendLine("  - $it") }
-                }
-            )
-            File(gameRoot, "logs/install.log").writeText(
+            val manifestText = buildString {
+                appendLine("LOKO2K Install Manifest")
+                appendLine("Title: $title")
+                appendLine("BundleID: $bundleId")
+                appendLine("Version: $version")
+                appendLine("Executable: $resolvedExecutableName")
+                appendLine("MachOFormat: ${machO.fileFormatLabel}")
+                appendLine("Architectures: ${machO.architectures.joinToString()}")
+                appendLine("CryptID: ${machO.cryptId}")
+                appendLine("SHA256: ${machO.sha256}")
+                appendLine("MinOS: ${machO.minOsVersion ?: plist.minimumOsVersion ?: "unknown"}")
+                appendLine("LinkedDylibs:")
+                machO.linkedDylibs.forEach { appendLine("  - $it") }
+            }
+            manifestFile.writeText(manifestText)
+            val installLogFile = File(gameRoot, "logs/install.log")
+            installLogFile.writeText(
                 steps.joinToString("\n") { "[${it.status}] Step ${it.index}: ${it.title} — ${it.detail}" }
             )
 
@@ -496,6 +530,9 @@ class IpaInstaller(
                 machO.isFairPlayEncrypted -> "Installed (DRM Locked)"
                 else -> "Installed (Not Playable)"
             }
+
+            val iconSize = iconPath?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
+            val approxTotalSize = bundleCopiedBytes + manifestFile.length() + installLogFile.length() + iconSize
 
             IpaInstallReport(
                 success = true,
@@ -507,7 +544,7 @@ class IpaInstaller(
                 rootPath = gameRoot.absolutePath,
                 appBundlePath = targetAppDir.absolutePath,
                 iconPath = iconPath,
-                installedSizeBytes = storageLayout.dirSize(gameRoot),
+                installedSizeBytes = approxTotalSize,
                 plistMetadata = plist,
                 machOInfo = machO,
                 installStatusLabel = installStatus,

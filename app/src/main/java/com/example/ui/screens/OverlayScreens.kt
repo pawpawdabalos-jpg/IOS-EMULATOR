@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -112,7 +113,20 @@ fun OverlayTopBar(
                 trailing?.invoke()
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = OutlineSubtle)
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(
+                            ElectricBlue.copy(alpha = 0.85f),
+                            CyanTelemetry.copy(alpha = 0.85f),
+                            CyanTelemetry.copy(alpha = 0.1f)
+                        )
+                    )
+                )
+        )
     }
 }
 

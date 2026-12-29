@@ -13,6 +13,8 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 data class DataImportResult(
@@ -45,6 +47,20 @@ class GameDataManager(
     private val context: Context,
     private val storageLayout: StorageLayout
 ) {
+    private fun formatThroughput(bytes: Long, startMs: Long, nowMs: Long): String {
+        val elapsedSec = ((nowMs - startMs).coerceAtLeast(1L)) / 1000.0
+        val mbPerSec = (bytes / 1_048_576.0) / elapsedSec
+        return if (mbPerSec >= 1.0) String.format(Locale.US, "%.0f MB/s", mbPerSec)
+        else String.format(Locale.US, "%.1f MB/s", mbPerSec)
+    }
+
+    private fun toHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+        for (b in bytes) {
+            append(((b.toInt() ushr 4) and 0xF).toString(16))
+            append((b.toInt() and 0xF).toString(16))
+        }
+    }
+
     suspend fun previewArchive(
         uri: Uri,
         gameRootPath: String,
@@ -69,7 +85,7 @@ class GameDataManager(
             ?: return@withContext fileName to emptyList()
 
         val counting = CountingInputStream(input)
-        BufferedInputStream(counting, 64 * 1024).use { bis ->
+        BufferedInputStream(counting, 1024 * 1024).use { bis ->
             bis.mark(8)
             val magic = ByteArray(4)
             val read = bis.read(magic)
@@ -91,7 +107,7 @@ class GameDataManager(
                         )
                         zis.closeEntry()
                         count++
-                        if (count % 15 == 0) {
+                        if (count % 20 == 0) {
                             onProgress(
                                 TransferProgress(
                                     stage = "Previewing ZIP entries",
@@ -112,7 +128,7 @@ class GameDataManager(
                 previews.add(
                     ArchiveEntryPreview(
                         path = fileName,
-                        sizeBytes = resolveFileSize(uri),
+                        sizeBytes = archiveSize,
                         isDirectory = false,
                         isDuplicate = target.exists()
                     )
@@ -174,10 +190,11 @@ class GameDataManager(
                 else -> "RESOURCE"
             }
 
+            val startMs = System.currentTimeMillis()
             val counting = CountingInputStream(input)
             var lastEmitMs = 0L
 
-            BufferedInputStream(counting, 64 * 1024).use { bis ->
+            BufferedInputStream(counting, 1024 * 1024).use { bis ->
                 bis.mark(8)
                 val header = ByteArray(4)
                 val read = bis.read(header)
@@ -195,32 +212,45 @@ class GameDataManager(
                         )
                     )
                     ZipInputStream(bis).use { zis ->
-                        val buf = ByteArray(64 * 1024)
+                        val buf = ByteArray(512 * 1024)
+                        val dirCache = HashSet<String>(128)
                         while (true) {
                             val entry = zis.nextEntry ?: break
                             val target = storageLayout.resolveSafeZipEntry(destDir, entry.name)
                             if (entry.isDirectory) {
-                                target.mkdirs()
+                                if (dirCache.add(target.path)) target.mkdirs()
                             } else {
                                 if (target.exists() && skipDuplicates) {
                                     duplicates++
                                 } else {
-                                    target.parentFile?.mkdirs()
+                                    target.parentFile?.let { parent ->
+                                        if (dirCache.add(parent.path)) parent.mkdirs()
+                                    }
+                                    // Hash the first reasonable file inline — zero second disk pass
+                                    val entryDigest = if (checksum.isEmpty() && entry.size in 0L until 64L * 1024L * 1024L) {
+                                        MessageDigest.getInstance("SHA-256")
+                                    } else null
+                                    var entryBytes = 0L
                                     FileOutputStream(target).use { fos ->
                                         while (true) {
                                             val len = zis.read(buf)
                                             if (len <= 0) break
                                             fos.write(buf, 0, len)
                                             bytesCopied += len
+                                            entryBytes += len
+                                            if (entryDigest != null && entryBytes <= 64L * 1024L * 1024L) {
+                                                entryDigest.update(buf, 0, len)
+                                            }
                                             val now = System.currentTimeMillis()
-                                            if (now - lastEmitMs >= 120L) {
+                                            if (now - lastEmitMs >= 160L) {
                                                 lastEmitMs = now
                                                 val frac = if (archiveSize > 0L) {
-                                                    (counting.bytesRead.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.96f)
+                                                    (counting.bytesRead.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.99f)
                                                 } else null
+                                                val speed = formatThroughput(bytesCopied, startMs, now)
                                                 onProgress(
                                                     TransferProgress(
-                                                        stage = "Extracting data to ${destination.folderName}/",
+                                                        stage = "Extracting to ${destination.folderName}/ · $speed",
                                                         fraction = frac,
                                                         bytesProcessed = if (archiveSize > 0L) counting.bytesRead.coerceAtMost(archiveSize) else bytesCopied,
                                                         totalBytes = archiveSize,
@@ -232,8 +262,8 @@ class GameDataManager(
                                         }
                                     }
                                     copied++
-                                    if (checksum.isEmpty() && target.length() < 64L * 1024L * 1024L) {
-                                        checksum = MachOParser.computeSha256(target)
+                                    if (entryDigest != null && entryBytes <= 64L * 1024L * 1024L) {
+                                        checksum = toHex(entryDigest.digest())
                                     }
                                 }
                             }
@@ -254,22 +284,25 @@ class GameDataManager(
                                 currentFile = fileName
                             )
                         )
+                        val digest = MessageDigest.getInstance("SHA-256")
                         FileOutputStream(target).use { fos ->
-                            val buf = ByteArray(64 * 1024)
+                            val buf = ByteArray(1024 * 1024)
                             while (true) {
                                 val len = bis.read(buf)
                                 if (len <= 0) break
                                 fos.write(buf, 0, len)
+                                digest.update(buf, 0, len)
                                 bytesCopied += len
                                 val now = System.currentTimeMillis()
-                                if (now - lastEmitMs >= 120L) {
+                                if (now - lastEmitMs >= 160L) {
                                     lastEmitMs = now
                                     val frac = if (archiveSize > 0L) {
-                                        (bytesCopied.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.95f)
+                                        (bytesCopied.toFloat() / archiveSize.toFloat()).coerceIn(0f, 0.99f)
                                     } else null
+                                    val speed = formatThroughput(bytesCopied, startMs, now)
                                     onProgress(
                                         TransferProgress(
-                                            stage = "Copying file to ${destination.folderName}/",
+                                            stage = "Copying to ${destination.folderName}/ · $speed",
                                             fraction = frac,
                                             bytesProcessed = bytesCopied,
                                             totalBytes = archiveSize,
@@ -281,17 +314,7 @@ class GameDataManager(
                             }
                         }
                         copied = 1
-                        onProgress(
-                            TransferProgress(
-                                stage = "Computing SHA-256 checksum",
-                                fraction = 0.97f,
-                                bytesProcessed = bytesCopied,
-                                totalBytes = archiveSize,
-                                itemsProcessed = 1,
-                                currentFile = fileName
-                            )
-                        )
-                        checksum = MachOParser.computeSha256(target)
+                        checksum = toHex(digest.digest())
                     }
                 }
             }

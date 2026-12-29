@@ -5,11 +5,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -42,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -107,9 +111,20 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
             bottomBar = {
                 if (!useRail && currentOverlay == null) {
                     androidx.compose.foundation.layout.Column {
-                        androidx.compose.material3.HorizontalDivider(
-                            thickness = 1.dp,
-                            color = com.example.ui.theme.OutlineSubtle
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            ElectricBlue.copy(alpha = 0.0f),
+                                            ElectricBlue.copy(alpha = 0.85f),
+                                            com.example.ui.theme.CyanTelemetry.copy(alpha = 0.85f),
+                                            com.example.ui.theme.CyanTelemetry.copy(alpha = 0.0f)
+                                        )
+                                    )
+                                )
                         )
                         NavigationBar(
                             containerColor = SurfaceLevel1,
@@ -131,8 +146,8 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                     modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = ElectricBlueBright,
-                                        selectedTextColor = TextPrimary,
-                                        indicatorColor = ElectricBlue.copy(alpha = 0.16f),
+                                        selectedTextColor = ElectricBlueBright,
+                                        indicatorColor = ElectricBlue.copy(alpha = 0.18f),
                                         unselectedIconColor = TextMuted,
                                         unselectedTextColor = TextMuted
                                     )
@@ -162,13 +177,13 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                     )
                                 },
                                 label = { Text(tab.label, maxLines = 1) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = ElectricBlueBright,
-                                    selectedTextColor = TextPrimary,
-                                    indicatorColor = ElectricBlue.copy(alpha = 0.16f),
-                                    unselectedIconColor = TextMuted,
-                                    unselectedTextColor = TextMuted
-                                )
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = ElectricBlueBright,
+                                        selectedTextColor = ElectricBlueBright,
+                                        indicatorColor = ElectricBlue.copy(alpha = 0.18f),
+                                        unselectedIconColor = TextMuted,
+                                        unselectedTextColor = TextMuted
+                                    )
                             )
                         }
                     }
