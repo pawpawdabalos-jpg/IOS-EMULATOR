@@ -7,13 +7,14 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 private val Loko2kDarkColorScheme = darkColorScheme(
     primary = ElectricBlue,
-    onPrimary = ObsidianBg,
+    onPrimary = Color.White,
     primaryContainer = ElectricBlueContainer,
     onPrimaryContainer = ElectricBlueBright,
     secondary = RoyalViolet,
@@ -36,17 +37,18 @@ private val Loko2kDarkColorScheme = darkColorScheme(
     outline = OutlineSubtle,
     outlineVariant = OutlineStrong,
     error = StatusFail,
-    onError = TextPrimary,
+    onError = Color.White,
     errorContainer = StatusFailContainer,
     onErrorContainer = StatusFail
 )
 
+// Smooth iOS squircle-inspired corner radii
 val Loko2kShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(6.dp),
-    medium = RoundedCornerShape(8.dp),
-    large = RoundedCornerShape(10.dp),
-    extraLarge = RoundedCornerShape(14.dp)
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
 @Composable

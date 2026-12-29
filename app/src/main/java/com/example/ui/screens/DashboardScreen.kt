@@ -20,12 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SportsBasketball
+import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.HorizontalDivider
@@ -33,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -59,7 +62,9 @@ import com.example.core.model.OverlayScreen
 import com.example.core.model.PreflightCheckItem
 import com.example.core.storage.StorageLayout
 import com.example.data.local.InstalledGameEntity
+import com.example.ui.components.DynamicStatusPill
 import com.example.ui.components.GradientPrimaryButton
+import com.example.ui.components.MetricTile
 import com.example.ui.components.SegmentedReadinessBar
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TelemetryCard
@@ -95,7 +100,8 @@ fun DashboardScreen(
 ) {
     val nbaInstalled = games.firstOrNull {
         it.title.contains("2K", ignoreCase = true) || it.bundleId.contains("2k", ignoreCase = true)
-    }
+    } ?: games.firstOrNull()
+
     val targetIcon = remember(nbaInstalled?.iconPath) {
         nbaInstalled?.iconPath?.let { path ->
             try {
@@ -108,29 +114,29 @@ fun DashboardScreen(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Badass Console Rig Header Bar
+        // iPhone-style Top Bar with Dynamic-Island Status Pill
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = SurfaceLevel2,
-                    border = BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.65f))
+                    border = BorderStroke(0.8.dp, OutlineStrong)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_loko2k_fg),
                         contentDescription = "LOKO2K",
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(9.dp)),
+                            .clip(RoundedCornerShape(12.dp)),
                         contentScale = ContentScale.Crop
                     )
                 }
@@ -141,10 +147,10 @@ fun DashboardScreen(
                     ) {
                         Text(
                             text = "LOKO2K",
-                            style = MaterialTheme.typography.headlineLarge,
+                            style = MaterialTheme.typography.headlineMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp
+                            letterSpacing = (-0.4).sp
                         )
                         TextPill(
                             text = "v${BuildConfig.VERSION_NAME}",
@@ -152,103 +158,103 @@ fun DashboardScreen(
                         )
                     }
                     Text(
-                        text = "ARM64 · METAL → VULKAN RIG",
+                        text = "iOS ARM64 Emulator",
                         style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        letterSpacing = 0.8.sp
+                        color = TextMuted
                     )
                 }
-                StatusBadge(
-                    status = if (telemetry?.nativeLibraryLoaded == true) CheckStatus.PASS else CheckStatus.FAIL,
-                    label = if (telemetry?.nativeLibraryLoaded == true) "NDK LIVE" else "NO NDK"
+                DynamicStatusPill(
+                    isLive = telemetry?.nativeLibraryLoaded == true,
+                    label = if (telemetry?.nativeLibraryLoaded == true) "NDK Live" else "No NDK"
                 )
             }
         }
 
-        // Hero Silicon Target Card
+        // SpringBoard-Inspired Glass Hero Card
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = SurfaceLevel1,
-                border = BorderStroke(1.dp, OutlineStrong)
+                border = BorderStroke(0.9.dp, OutlineStrong.copy(alpha = 0.85f))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Glowing amber-to-cyan top edge accent strip
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(ElectricBlue, ElectricBlueBright, CyanTelemetry)
-                                )
-                            )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(148.dp)
+                            .height(152.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_hero_banner_1798514325214),
-                            contentDescription = "LOKO2K silicon hardware engine visual",
+                            contentDescription = "LOKO2K iOS emulation hardware backdrop",
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(148.dp),
+                                .height(152.dp),
                             contentScale = ContentScale.Crop
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(148.dp)
+                                .height(152.dp)
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            ObsidianBg.copy(alpha = 0.18f),
-                                            ObsidianBg.copy(alpha = 0.65f),
-                                            SurfaceLevel1.copy(alpha = 0.98f)
+                                            ObsidianBg.copy(alpha = 0.25f),
+                                            Color(0xFF0A1424).copy(alpha = 0.72f),
+                                            SurfaceLevel1.copy(alpha = 0.99f)
                                         )
                                     )
                                 )
                         )
-                        // Top-right honest status badge overlay
                         StatusBadge(
                             status = if (nbaInstalled != null) CheckStatus.WARN else CheckStatus.PENDING,
-                            label = if (nbaInstalled != null) "BOOT LAB" else "STANDBY",
+                            label = if (nbaInstalled != null) "Boot Lab" else "Standby",
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(12.dp)
+                                .padding(14.dp)
                         )
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            if (targetIcon != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.5.dp, ElectricBlueBright.copy(alpha = 0.7f)),
-                                    color = ObsidianBg
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF141418),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                                shadowElevation = 6.dp
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(60.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Image(
-                                        bitmap = targetIcon,
-                                        contentDescription = "${nbaInstalled?.title ?: "Game"} icon",
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(RoundedCornerShape(12.dp)),
-                                        contentScale = ContentScale.Crop
-                                    )
+                                    if (targetIcon != null) {
+                                        Image(
+                                            bitmap = targetIcon,
+                                            contentDescription = "${nbaInstalled?.title ?: "Game"} icon",
+                                            modifier = Modifier
+                                                .size(60.dp)
+                                                .clip(RoundedCornerShape(18.dp)),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.VideogameAsset,
+                                            contentDescription = null,
+                                            tint = ElectricBlueBright,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
                                 }
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = if (nbaInstalled != null) "ACTIVE TARGET // ARM64" else "PRIMARY TARGET",
+                                    text = if (nbaInstalled != null) "AUTO-SAVED IN LIBRARY" else "READY TO IMPORT",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ElectricBlueBright,
-                                    letterSpacing = 1.0.sp
+                                    color = CyanTelemetry,
+                                    letterSpacing = 0.6.sp
                                 )
                                 Text(
                                     text = nbaInstalled?.title ?: "NBA 2K26 Arcade Edition",
@@ -257,6 +263,14 @@ fun DashboardScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (nbaInstalled != null) {
+                                    Text(
+                                        text = "v${nbaInstalled.version} · ${StorageLayout.formatBytes(nbaInstalled.totalSizeBytes)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -264,8 +278,8 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier
                             .background(Brush.verticalGradient(listOf(SurfaceLevel1, SurfaceLevel2)))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(11.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         val passed = nbaSteps.count { it.status == CheckStatus.PASS }
                         val blocked = nbaSteps.count { it.status == CheckStatus.BLOCKED || it.status == CheckStatus.FAIL }
@@ -280,20 +294,20 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$passed PASS · $blocked BLOCKED · $pending PENDING",
+                                text = "$passed pass · $blocked blocked · $pending pending",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )
                             Text(
-                                text = (nbaInstalled?.installStatus ?: "Not imported").uppercase(),
+                                text = nbaInstalled?.installStatus ?: "Not imported",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CyanTelemetry,
+                                color = ElectricBlueBright,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             GradientPrimaryButton(
                                 text = if (games.isNotEmpty()) "Launch" else "Install IPA",
                                 icon = if (games.isNotEmpty()) Icons.Filled.PlayArrow else Icons.Filled.InstallMobile,
@@ -309,15 +323,15 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .weight(0.9f)
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         if (nbaInstalled != null) onOpenOverlay(OverlayScreen.GameDetail(nbaInstalled.id))
                                         else onOpenOverlay(OverlayScreen.InstallIpa)
                                     }
                                     .testTag(if (games.isNotEmpty()) "dashboard_install_ipa_button" else "dashboard_launch_button"),
                                 color = SurfaceLevel3,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, CyanTelemetry.copy(alpha = 0.45f))
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(0.8.dp, OutlineStrong)
                             ) {
                                 Row(
                                     horizontalArrangement = Arrangement.Center,
@@ -326,15 +340,15 @@ fun DashboardScreen(
                                     Icon(
                                         imageVector = if (nbaInstalled != null) Icons.Filled.Build else Icons.Filled.Info,
                                         contentDescription = null,
-                                        tint = CyanTelemetry,
+                                        tint = ElectricBlueBright,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = if (nbaInstalled != null) "INSPECT" else "IMPORT",
+                                        text = if (nbaInstalled != null) "Inspect" else "Import",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary,
-                                        letterSpacing = 0.6.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
                                 }
@@ -345,174 +359,156 @@ fun DashboardScreen(
             }
         }
 
-        // Unified Hardware Telemetry Spec Matrix
+        // Control-Center 2x2 Frosted Telemetry Grid
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = Color.Transparent,
-                border = BorderStroke(1.dp, OutlineStrong)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Brush.linearGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        SpecCell(
-                            label = "CPU / ABI",
-                            value = if (telemetry?.isArm64Device == true) "ARM64" else (telemetry?.supportedAbis?.firstOrNull() ?: "—"),
-                            detail = telemetry?.let { "${it.cpuCoreCount} cores · Android ${it.androidVersion}" } ?: "—",
-                            labelColor = ElectricBlueBright,
-                            valueColor = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        VerticalDivider(modifier = Modifier.height(72.dp), thickness = 1.dp, color = OutlineSubtle)
-                        SpecCell(
-                            label = "GRAPHICS",
-                            value = if (telemetry?.vulkanSupported == true) "VULKAN" else "MISSING",
-                            detail = telemetry?.vulkanVersionString ?: "Probing…",
-                            labelColor = CyanTelemetry,
-                            valueColor = if (telemetry?.vulkanSupported == true) StatusPass else StatusFail,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle)
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        SpecCell(
-                            label = "STORAGE FREE",
-                            value = telemetry?.let { StorageLayout.formatBytes(it.availableStorageBytes) } ?: "—",
-                            detail = "${games.size} installed game(s)",
-                            labelColor = CyanTelemetry,
-                            valueColor = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        VerticalDivider(modifier = Modifier.height(72.dp), thickness = 1.dp, color = OutlineSubtle)
-                        SpecCell(
-                            label = "MEMORY FREE",
-                            value = telemetry?.let { StorageLayout.formatBytes(it.availableRamBytes) } ?: "—",
-                            detail = telemetry?.let { "of ${StorageLayout.formatBytes(it.totalRamBytes)}" } ?: "—",
-                            labelColor = ElectricBlueBright,
-                            valueColor = TextPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    MetricTile(
+                        label = "CPU / ABI",
+                        value = if (telemetry?.isArm64Device == true) "ARM64" else (telemetry?.supportedAbis?.firstOrNull() ?: "—"),
+                        subtext = telemetry?.let { "${it.cpuCoreCount} cores · Android ${it.androidVersion}" } ?: "—",
+                        icon = Icons.Filled.Memory,
+                        accent = ElectricBlueBright,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Graphics",
+                        value = if (telemetry?.vulkanSupported == true) "Vulkan" else "Missing",
+                        subtext = telemetry?.vulkanVersionString ?: "Probing…",
+                        icon = Icons.Filled.Speed,
+                        accent = if (telemetry?.vulkanSupported == true) StatusPass else StatusFail,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricTile(
+                        label = "Storage Free",
+                        value = telemetry?.let { StorageLayout.formatBytes(it.availableStorageBytes) } ?: "—",
+                        subtext = "${games.size} saved app(s)",
+                        icon = Icons.Filled.SdStorage,
+                        accent = CyanTelemetry,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Memory Free",
+                        value = telemetry?.let { StorageLayout.formatBytes(it.availableRamBytes) } ?: "—",
+                        subtext = telemetry?.let { "of ${StorageLayout.formatBytes(it.totalRamBytes)}" } ?: "—",
+                        icon = Icons.Filled.Memory,
+                        accent = StatusWarn,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
 
-        // Command Rack Header
+        // Authentic iPhone Settings-Style Grouped Inset Section
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(start = 2.dp, top = 2.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 14.dp, height = 2.dp)
-                        .background(ElectricBlueBright)
-                )
-                Text(
-                    text = "SYSTEM & COMMAND RACK",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    letterSpacing = 1.1.sp
-                )
-            }
+            Text(
+                text = "EMULATOR & TOOLS",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                letterSpacing = 0.8.sp,
+                modifier = Modifier.padding(start = 12.dp, top = 2.dp)
+            )
         }
 
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = Color.Transparent,
-                border = BorderStroke(1.dp, OutlineSubtle)
+                border = BorderStroke(0.8.dp, OutlineSubtle)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
+                        .background(SurfaceLevel2)
                 ) {
                     ToolRowItem(
                         title = "Install IPA Archive",
-                        subtitle = "Fast direct staging · O(1) commit & Mach-O audit",
+                        subtitle = "Direct staging · auto-saved in library",
                         icon = Icons.Filled.InstallMobile,
-                        iconTint = ElectricBlueBright,
+                        iconTint = Color(0xFF0A84FF),
                         testTag = "tile_install_ipa",
                         onClick = { onOpenOverlay(OverlayScreen.InstallIpa) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
-                        title = "Installed Games",
-                        subtitle = "Manage bundles, audits, and launch tests",
-                        icon = Icons.Filled.SportsBasketball,
-                        iconTint = ElectricBlue,
+                        title = "App Library",
+                        subtitle = "Auto-restored bundles & launch audits",
+                        icon = Icons.Filled.GridView,
+                        iconTint = Color(0xFF5856D6),
                         trailingText = "${games.size}",
                         testTag = "tile_installed_games",
                         onClick = { onNavigateTab(NavigationTab.LIBRARY) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
                         title = "Data Manager",
-                        subtitle = "High-speed ZIP import & inline SHA-256 verify",
+                        subtitle = "Fast ZIP import & inline SHA-256 check",
                         icon = Icons.Filled.FolderZip,
-                        iconTint = CyanTelemetry,
+                        iconTint = Color(0xFF32ADE6),
                         testTag = "tile_data_manager",
                         onClick = { onNavigateTab(NavigationTab.DATA) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
-                        title = "Emulator Logs",
-                        subtitle = "Runtime traces, traps, and diagnostics",
+                        title = "Diagnostic Logs",
+                        subtitle = "Runtime traces, traps, and alerts",
                         icon = Icons.Filled.Terminal,
-                        iconTint = StatusPass,
+                        iconTint = Color(0xFF30D158),
                         trailingText = "$logCount",
                         testTag = "tile_emulator_logs",
                         onClick = { onNavigateTab(NavigationTab.LOGS) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     val liveNet = telemetry?.networkStatus
                     val netSubtitle = when {
-                        networkMode == NetworkMode.OFFLINE -> "Strict local mode · network disabled"
-                        networkMode == NetworkMode.WIFI_ONLY && liveNet?.isWifi == true -> "Wi-Fi connected (${liveNet.transportLabel})"
-                        networkMode == NetworkMode.WIFI_ONLY -> "Waiting for Android Wi-Fi"
-                        liveNet?.isConnected == true -> "Allowed · ${liveNet.transportLabel} active"
-                        else -> "Allowed · no active connection"
+                        networkMode == NetworkMode.OFFLINE -> "Local only · network disabled"
+                        networkMode == NetworkMode.WIFI_ONLY && liveNet?.isWifi == true -> "Wi-Fi connected"
+                        networkMode == NetworkMode.WIFI_ONLY -> "Waiting for Wi-Fi"
+                        liveNet?.isConnected == true -> "Allowed · ${liveNet.transportLabel}"
+                        else -> "Allowed · disconnected"
                     }
                     ToolRowItem(
-                        title = "Network / Wi-Fi Mode",
+                        title = "Network & Wi-Fi",
                         subtitle = netSubtitle,
                         icon = if (networkMode == NetworkMode.OFFLINE) Icons.Filled.WifiOff else Icons.Filled.Wifi,
-                        iconTint = if (networkMode == NetworkMode.OFFLINE) TextMuted else CyanTelemetry,
+                        iconTint = if (networkMode == NetworkMode.OFFLINE) Color(0xFF636366) else Color(0xFF0A84FF),
                         trailingText = networkMode.shortLabel,
                         testTag = "tile_network_mode",
                         onClick = { onNavigateTab(NavigationTab.SETTINGS) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
-                        title = "Graphics & CPU Settings",
-                        subtitle = "Threads, memory arena, renderer, cache",
+                        title = "Graphics & CPU",
+                        subtitle = "Threads, memory arena & cache",
                         icon = Icons.Filled.Tune,
-                        iconTint = ElectricBlueBright,
+                        iconTint = Color(0xFFFF9F0A),
                         testTag = "tile_graphics_cpu",
                         onClick = { onNavigateTab(NavigationTab.SETTINGS) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
                         title = "System Information",
-                        subtitle = "Live hardware, Vulkan, and JNI probe",
+                        subtitle = "Live hardware, Vulkan & JNI probe",
                         icon = Icons.Filled.Info,
-                        iconTint = CyanTelemetry,
+                        iconTint = Color(0xFF64D2FF),
                         testTag = "tile_system_info",
                         onClick = { onOpenOverlay(OverlayScreen.SystemInfo) }
                     )
-                    HorizontalDivider(thickness = 1.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 62.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = OutlineSubtle, modifier = Modifier.padding(start = 58.dp))
                     ToolRowItem(
-                        title = "Native Engine Architecture",
-                        subtitle = "C++17 NDK modules & compatibility status",
+                        title = "Native Engine Status",
+                        subtitle = "C++17 NDK modules & compatibility",
                         icon = Icons.Filled.Build,
-                        iconTint = StatusWarn,
+                        iconTint = Color(0xFFFF453A),
                         testTag = "tile_native_engine",
                         onClick = { onOpenOverlay(OverlayScreen.NativeArchitectureDocs) }
                     )
@@ -522,7 +518,7 @@ fun DashboardScreen(
 
         if (telemetry?.nativeLibraryLoaded == false) {
             item {
-                TelemetryCard(borderColor = StatusWarn.copy(alpha = 0.55f)) {
+                TelemetryCard(borderColor = StatusWarn.copy(alpha = 0.45f)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             "libloko2k_engine.so not bundled",
@@ -530,7 +526,7 @@ fun DashboardScreen(
                             color = StatusWarn
                         )
                         Text(
-                            "NDK/CMake compilation runs outside this container (GitHub Actions main). C++17 source lives in app/src/main/cpp/.",
+                            "Native NDK compilation runs on GitHub Actions (main). C++17 source is in app/src/main/cpp/.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -540,42 +536,5 @@ fun DashboardScreen(
         }
 
         item { Spacer(Modifier.height(10.dp)) }
-    }
-}
-
-@Composable
-private fun SpecCell(
-    label: String,
-    value: String,
-    detail: String,
-    labelColor: Color,
-    valueColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = labelColor,
-            letterSpacing = 0.7.sp,
-            maxLines = 1
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge,
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

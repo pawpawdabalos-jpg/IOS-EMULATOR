@@ -5,50 +5,63 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SportsBasketball
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SportsBasketball
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.NavigationTab
 import com.example.core.model.NetworkMode
@@ -67,9 +80,10 @@ import com.example.ui.screens.SystemInfoOverlayScreen
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OutlineStrong
+import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.SurfaceLevel1
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
 
 @Composable
 fun Loko2kRootApp(viewModel: EmulatorViewModel) {
@@ -110,51 +124,10 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail && currentOverlay == null) {
-                    androidx.compose.foundation.layout.Column {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            ElectricBlue.copy(alpha = 0.0f),
-                                            ElectricBlue.copy(alpha = 0.85f),
-                                            com.example.ui.theme.CyanTelemetry.copy(alpha = 0.85f),
-                                            com.example.ui.theme.CyanTelemetry.copy(alpha = 0.0f)
-                                        )
-                                    )
-                                )
-                        )
-                        NavigationBar(
-                            containerColor = SurfaceLevel1,
-                            tonalElevation = 0.dp,
-                            windowInsets = WindowInsets.navigationBars
-                        ) {
-                            NavigationTab.entries.forEach { tab ->
-                                val selected = tab == selectedTab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { viewModel.selectTab(tab) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = tabIcon(tab, selected),
-                                            contentDescription = tab.label
-                                        )
-                                    },
-                                    label = { Text(tab.label, maxLines = 1) },
-                                    modifier = Modifier.testTag("nav_${tab.name.lowercase()}"),
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = ElectricBlueBright,
-                                        selectedTextColor = ElectricBlueBright,
-                                        indicatorColor = ElectricBlue.copy(alpha = 0.18f),
-                                        unselectedIconColor = TextMuted,
-                                        unselectedTextColor = TextMuted
-                                    )
-                                )
-                            }
-                        }
-                    }
+                    IphoneFloatingDock(
+                        selectedTab = selectedTab,
+                        onSelectTab = viewModel::selectTab
+                    )
                 }
             }
         ) { innerPadding ->
@@ -177,19 +150,19 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                     )
                                 },
                                 label = { Text(tab.label, maxLines = 1) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = ElectricBlueBright,
-                                        selectedTextColor = ElectricBlueBright,
-                                        indicatorColor = ElectricBlue.copy(alpha = 0.18f),
-                                        unselectedIconColor = TextMuted,
-                                        unselectedTextColor = TextMuted
-                                    )
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = ElectricBlueBright,
+                                    selectedTextColor = ElectricBlueBright,
+                                    indicatorColor = ElectricBlue.copy(alpha = 0.20f),
+                                    unselectedIconColor = TextMuted,
+                                    unselectedTextColor = TextMuted
+                                )
                             )
                         }
                     }
-                    androidx.compose.material3.VerticalDivider(
-                        thickness = 1.dp,
-                        color = com.example.ui.theme.OutlineSubtle
+                    VerticalDivider(
+                        thickness = 0.8.dp,
+                        color = OutlineSubtle
                     )
                 }
 
@@ -223,6 +196,7 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
                                     NavigationTab.LIBRARY -> LibraryScreen(
                                         games = games,
                                         onInstallClick = { viewModel.pushOverlay(OverlayScreen.InstallIpa) },
+                                        onRescanClick = viewModel::rescanInstalledGames,
                                         onManageData = { game -> viewModel.openDataManagerForGame(game.id) },
                                         onOpenSettings = { game ->
                                             viewModel.loadGameStorageBreakdown(game)
@@ -338,9 +312,90 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
     }
 }
 
+/**
+ * Floating iPhone-style frosted capsule Dock respecting Android navigation bar insets.
+ */
+@Composable
+private fun IphoneFloatingDock(
+    selectedTab: NavigationTab,
+    onSelectTab: (NavigationTab) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.Transparent, ObsidianBg.copy(alpha = 0.92f))
+                )
+            )
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp),
+            shape = RoundedCornerShape(30.dp),
+            color = Color(0xEB18181F),
+            border = BorderStroke(0.9.dp, OutlineStrong.copy(alpha = 0.72f)),
+            shadowElevation = 12.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavigationTab.entries.forEach { tab ->
+                    val selected = tab == selectedTab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) ElectricBlue.copy(alpha = 0.22f) else Color.Transparent
+                            )
+                            .clickable { onSelectTab(tab) }
+                            .testTag("nav_${tab.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = tabIcon(tab, selected),
+                                contentDescription = tab.label,
+                                tint = if (selected) ElectricBlueBright else TextMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = if (selected) ElectricBlueBright else TextMuted,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun tabIcon(tab: NavigationTab, selected: Boolean): ImageVector = when (tab) {
-    NavigationTab.DASHBOARD -> if (selected) Icons.Filled.Dashboard else Icons.Outlined.Dashboard
-    NavigationTab.LIBRARY -> if (selected) Icons.Filled.SportsBasketball else Icons.Outlined.SportsBasketball
+    NavigationTab.DASHBOARD -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+    NavigationTab.LIBRARY -> if (selected) Icons.Filled.GridView else Icons.Outlined.GridView
     NavigationTab.DATA -> if (selected) Icons.Filled.FolderZip else Icons.Outlined.FolderZip
     NavigationTab.LOGS -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
     NavigationTab.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings

@@ -502,41 +502,53 @@ class IpaInstaller(
             // Extract & uncrush best iOS app icon from Info.plist / .app bundle
             val iconPath = com.example.core.parser.IosIconExtractor.extractBestIcon(targetAppDir, gameRoot)
 
-            // Write real install manifest & log file into managed game directory
-            val manifestFile = File(gameRoot, "config/install_manifest.txt")
-            val manifestText = buildString {
-                appendLine("LOKO2K Install Manifest")
-                appendLine("Title: $title")
-                appendLine("BundleID: $bundleId")
-                appendLine("Version: $version")
-                appendLine("Executable: $resolvedExecutableName")
-                appendLine("MachOFormat: ${machO.fileFormatLabel}")
-                appendLine("Architectures: ${machO.architectures.joinToString()}")
-                appendLine("CryptID: ${machO.cryptId}")
-                appendLine("SHA256: ${machO.sha256}")
-                appendLine("MinOS: ${machO.minOsVersion ?: plist.minimumOsVersion ?: "unknown"}")
-                appendLine("LinkedDylibs:")
-                machO.linkedDylibs.forEach { appendLine("  - $it") }
-            }
-            manifestFile.writeText(manifestText)
-            val installLogFile = File(gameRoot, "logs/install.log")
-            installLogFile.writeText(
-                steps.joinToString("\n") { "[${it.status}] Step ${it.index}: ${it.title} — ${it.detail}" }
-            )
-
             val installStatus = when {
                 !machO.isValidMachO -> "Extracted (Invalid Exec)"
                 !machO.hasArm64 -> "Extracted (Non-ARM64)"
                 machO.isFairPlayEncrypted -> "Installed (DRM Locked)"
                 else -> "Installed (Not Playable)"
             }
-
+            val generatedGameId = "game_${StorageLayout.sanitizeSlug(folderSlug)}_${UUID.randomUUID().toString().take(8)}"
+            val installedAtMs = System.currentTimeMillis()
             val iconSize = iconPath?.let { runCatching { File(it).length() }.getOrDefault(0L) } ?: 0L
-            val approxTotalSize = bundleCopiedBytes + manifestFile.length() + installLogFile.length() + iconSize
+            val installLogFile = File(gameRoot, "logs/install.log")
+            installLogFile.writeText(
+                steps.joinToString("\n") { "[${it.status}] Step ${it.index}: ${it.title} — ${it.detail}" }
+            )
+            val approxTotalSize = bundleCopiedBytes + installLogFile.length() + iconSize
+
+            // Write real install manifest with full auto-restore metadata into managed game directory
+            val manifestFile = File(gameRoot, "config/install_manifest.txt")
+            val manifestText = buildString {
+                appendLine("LOKO2K Install Manifest")
+                appendLine("GameID: $generatedGameId")
+                appendLine("Title: $title")
+                appendLine("BundleID: $bundleId")
+                appendLine("Version: $version")
+                appendLine("Executable: $resolvedExecutableName")
+                appendLine("AppBundle: ${targetAppDir.absolutePath}")
+                appendLine("IconPath: ${iconPath.orEmpty()}")
+                appendLine("TotalSize: $approxTotalSize")
+                appendLine("MachOFormat: ${machO.fileFormatLabel}")
+                appendLine("Architectures: ${machO.architectures.joinToString()}")
+                appendLine("Segments: ${machO.segmentNames.joinToString(", ")}")
+                appendLine("HasArm64: ${machO.hasArm64}")
+                appendLine("IsValidMachO: ${machO.isValidMachO}")
+                appendLine("CryptID: ${machO.cryptId}")
+                appendLine("SHA256: ${machO.sha256}")
+                appendLine("MinOS: ${machO.minOsVersion ?: plist.minimumOsVersion ?: "unknown"}")
+                appendLine("InstallStatus: $installStatus")
+                appendLine("RuntimeCompat: $runtimeStatus")
+                appendLine("GraphicsCompat: $gfxStatus")
+                appendLine("InstalledAt: $installedAtMs")
+                appendLine("LinkedDylibs:")
+                machO.linkedDylibs.forEach { appendLine("  - $it") }
+            }
+            manifestFile.writeText(manifestText)
 
             IpaInstallReport(
                 success = true,
-                gameId = UUID.randomUUID().toString(),
+                gameId = generatedGameId,
                 displayTitle = title,
                 bundleId = bundleId,
                 version = version,
@@ -544,7 +556,7 @@ class IpaInstaller(
                 rootPath = gameRoot.absolutePath,
                 appBundlePath = targetAppDir.absolutePath,
                 iconPath = iconPath,
-                installedSizeBytes = approxTotalSize,
+                installedSizeBytes = approxTotalSize + manifestFile.length(),
                 plistMetadata = plist,
                 machOInfo = machO,
                 installStatusLabel = installStatus,

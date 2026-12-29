@@ -113,20 +113,7 @@ fun OverlayTopBar(
                 trailing?.invoke()
             }
         }
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                        listOf(
-                            ElectricBlue.copy(alpha = 0.85f),
-                            CyanTelemetry.copy(alpha = 0.85f),
-                            CyanTelemetry.copy(alpha = 0.1f)
-                        )
-                    )
-                )
-        )
+        HorizontalDivider(thickness = 0.7.dp, color = OutlineSubtle)
     }
 }
 

@@ -74,6 +74,46 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
+/**
+ * Dynamic-Island-inspired glossy status pill for top bars.
+ */
+@Composable
+fun DynamicStatusPill(
+    isLive: Boolean,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val dotColor = if (isLive) StatusPass else StatusFail
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF0A0A0D),
+        shape = CircleShape,
+        border = BorderStroke(0.9.dp, OutlineStrong.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.3.sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @Composable
 fun StatusBadge(
     status: CheckStatus,
@@ -89,18 +129,18 @@ fun StatusBadge(
     }
     Surface(
         modifier = modifier,
-        color = bg,
-        shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.50f))
+        color = bg.copy(alpha = 0.92f),
+        shape = CircleShape,
+        border = BorderStroke(0.8.dp, fg.copy(alpha = 0.42f))
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(5.dp)
+                    .size(5.5.dp)
                     .clip(CircleShape)
                     .background(fg)
             )
@@ -108,8 +148,8 @@ fun StatusBadge(
                 text = label.uppercase(),
                 style = MaterialTheme.typography.labelSmall,
                 color = fg,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.35.sp,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
@@ -126,13 +166,13 @@ fun TextPill(
 ) {
     Surface(
         modifier = modifier,
-        color = accent.copy(alpha = 0.10f),
-        shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+        color = accent.copy(alpha = 0.14f),
+        shape = CircleShape,
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.28f))
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
             color = accent,
             fontWeight = FontWeight.SemiBold,
@@ -155,17 +195,17 @@ fun TelemetryCard(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         color = Color.Transparent,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, borderColor)
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.8.dp, borderColor)
     ) {
         Box(
             modifier = Modifier
                 .background(
-                    Brush.linearGradient(
-                        listOf(SurfaceLevel2, SurfaceLevel1)
+                    Brush.verticalGradient(
+                        listOf(SurfaceLevel2, SurfaceLevel1.copy(alpha = 0.98f))
                     )
                 )
-                .padding(14.dp)
+                .padding(16.dp)
         ) {
             content()
         }
@@ -181,27 +221,17 @@ fun SectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
+            .padding(top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(if (!subtitle.isNullOrBlank()) 32.dp else 20.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ElectricBlueBright, ElectricBlue, CyanTelemetry)
-                    )
-                )
-        )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title.uppercase(),
-                style = MaterialTheme.typography.titleLarge,
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
                 color = TextPrimary,
-                letterSpacing = 0.6.sp
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -232,18 +262,18 @@ fun TransferProgressPanel(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = Color.Transparent,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.9.dp, accent.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier
                 .background(
-                    Brush.linearGradient(
-                        listOf(accent.copy(alpha = 0.12f), SurfaceLevel1)
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.14f), SurfaceLevel2)
                     )
                 )
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -253,11 +283,11 @@ fun TransferProgressPanel(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(accent)
                     )
@@ -277,15 +307,15 @@ fun TransferProgressPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .height(8.dp)
+                        .clip(CircleShape)
                         .background(SurfaceHighest)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            .height(8.dp)
+                            .clip(CircleShape)
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(accent, CyanTelemetry)
@@ -297,11 +327,11 @@ fun TransferProgressPanel(
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(3.dp)),
+                        .height(8.dp)
+                        .clip(CircleShape),
                     color = accent,
                     trackColor = SurfaceHighest,
-                    strokeCap = StrokeCap.Butt
+                    strokeCap = StrokeCap.Round
                 )
             }
 
@@ -354,7 +384,7 @@ fun SegmentedReadinessBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(7.dp),
+            .height(6.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         steps.forEach { step ->
@@ -368,14 +398,17 @@ fun SegmentedReadinessBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(7.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(6.dp)
+                    .clip(CircleShape)
                     .background(segColor)
             )
         }
     }
 }
 
+/**
+ * Authentic iPhone Settings-style grouped row with glossy rounded-square icon tile.
+ */
 @Composable
 fun ToolRowItem(
     title: String,
@@ -385,7 +418,7 @@ fun ToolRowItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     trailingText: String? = null,
-    iconTint: Color = CyanTelemetry
+    iconTint: Color = ElectricBlue
 ) {
     Row(
         modifier = modifier
@@ -398,16 +431,25 @@ fun ToolRowItem(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(32.dp),
             shape = RoundedCornerShape(8.dp),
-            color = iconTint.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, iconTint.copy(alpha = 0.35f))
+            color = iconTint
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.22f),
+                            Color.Transparent
+                        )
+                    )
+                ),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = iconTint,
+                    tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -429,12 +471,17 @@ fun ToolRowItem(
             )
         }
         if (!trailingText.isNullOrBlank()) {
-            TextPill(text = trailingText, accent = iconTint)
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1
+            )
         }
         Icon(
             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = OutlineStrong,
+            tint = TextMuted.copy(alpha = 0.7f),
             modifier = Modifier.size(18.dp)
         )
     }
@@ -452,29 +499,37 @@ fun MetricTile(
     Surface(
         modifier = modifier,
         color = Color.Transparent,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f))
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.8.dp, OutlineSubtle)
     ) {
         Column(
             modifier = Modifier
                 .background(Brush.verticalGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
-                .padding(12.dp),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(14.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
                 Text(
-                    text = label.uppercase(),
+                    text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = accent,
+                    color = TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -489,7 +544,7 @@ fun MetricTile(
             Text(
                 text = subtext,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
+                color = TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -510,24 +565,32 @@ fun QuickActionTile(
     Surface(
         modifier = modifier
             .heightIn(min = 68.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
         color = SurfaceLevel2,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.8.dp, OutlineSubtle)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = accent,
-                modifier = Modifier.size(19.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -560,25 +623,25 @@ fun GradientPrimaryButton(
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier),
         color = Color.Transparent,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
-            1.dp,
-            if (enabled) ElectricBlueBright.copy(alpha = 0.85f) else OutlineSubtle
+            0.8.dp,
+            if (enabled) ElectricBlueBright.copy(alpha = 0.7f) else OutlineSubtle
         )
     ) {
         Row(
             modifier = Modifier
                 .background(
                     if (enabled) {
-                        Brush.horizontalGradient(
-                            listOf(ElectricBlue, ElectricBlueBright)
+                        Brush.verticalGradient(
+                            listOf(ElectricBlueBright, ElectricBlue)
                         )
                     } else {
-                        Brush.horizontalGradient(
+                        Brush.verticalGradient(
                             listOf(SurfaceLevel3, SurfaceLevel3)
                         )
                     }
@@ -590,16 +653,16 @@ fun GradientPrimaryButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) ObsidianBg else TextMuted,
+                tint = if (enabled) Color.White else TextMuted,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
-                text = text.uppercase(),
+                text = text,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (enabled) ObsidianBg else TextMuted,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
+                color = if (enabled) Color.White else TextMuted,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.1.sp,
                 maxLines = 1,
                 softWrap = false
             )
@@ -615,8 +678,8 @@ fun EmptyLibraryCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = Color.Transparent,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, OutlineStrong)
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(0.8.dp, OutlineStrong)
     ) {
         Column(
             modifier = Modifier
@@ -629,18 +692,17 @@ fun EmptyLibraryCard(
                 painter = painterResource(id = R.drawable.img_empty_library),
                 contentDescription = "No iOS games installed yet",
                 modifier = Modifier
-                    .size(104.dp)
-                    .clip(RoundedCornerShape(12.dp)),
+                    .size(96.dp)
+                    .clip(RoundedCornerShape(22.dp)),
                 contentScale = ContentScale.Crop
             )
             Text(
-                text = "NO GAMES LOADED",
+                text = "No Apps Installed",
                 style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary,
-                letterSpacing = 0.8.sp
+                color = TextPrimary
             )
             Text(
-                text = "Import a real .ipa archive to extract Payload/*.app, read Info.plist, and inspect the ARM64 Mach-O binary.",
+                text = "Import an .ipa archive once — LOKO2K auto-saves it in managed storage and restores it automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
             )
@@ -671,19 +733,20 @@ fun SecondaryActionButton(
         modifier = modifier
             .heightIn(min = 48.dp)
             .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = contentColor
         ),
-        border = BorderStroke(1.dp, OutlineStrong)
+        border = BorderStroke(0.8.dp, OutlineStrong)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = CyanTelemetry)
-        Spacer(Modifier.width(6.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = ElectricBlueBright)
+        Spacer(Modifier.width(7.dp))
         Text(
-            text.uppercase(),
+            text = text,
             style = MaterialTheme.typography.labelLarge,
-            letterSpacing = 0.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.1.sp,
             maxLines = 1,
             softWrap = false
         )

@@ -146,10 +146,10 @@ fun DataManagerScreen(
                             Surface(
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { onSelectGame(game.id) },
                                 color = if (selected) ElectricBlue.copy(alpha = 0.16f) else SurfaceLevel2,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, if (selected) ElectricBlueBright else OutlineSubtle)
                             ) {
                                 Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -181,10 +181,10 @@ fun DataManagerScreen(
                             Surface(
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { onSelectDestination(dest) },
                                 color = if (selected) RoyalViolet.copy(alpha = 0.2f) else SurfaceLevel2,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, if (selected) RoyalViolet else OutlineSubtle)
                             ) {
                                 Box(modifier = Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -267,7 +267,7 @@ fun DataManagerScreen(
                             }
                             Surface(
                                 color = SurfaceLevel3,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(

@@ -2396,9 +2396,9 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         return true;
     }
     if (symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6resizeEmc") {
-        // Darwin arm64 default libc++ std::string (24 bytes, little-endian):
-        //   short: byte[0] = (size << 1) (bit 0 == 0), data at bytes[1..22], NUL at [1+size]
-        //   long:  qword[0] = (allocCap | 1ULL) (bit 0 == 1), qword[1] = size, qword[2] = dataPtr
+        // Darwin arm64 _LIBCPP_ALTERNATE_STRING_LAYOUT std::string (24 bytes, little-endian):
+        //   short: data at bytes[0..22], NUL at [size], byte[23] = size (bit 7 == 0)
+        //   long:  qword[0] = dataPtr, qword[1] = size, qword[2] = (allocCap | (1ULL << 63)) (byte[23] bit 7 == 1)
         const uint64_t thisPtr = st.x[0];
         const uint64_t newSize = st.x[1];
         const uint8_t fillChar = static_cast<uint8_t>(st.x[2] & 0xFFu);
@@ -2408,19 +2408,19 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         uint8_t raw[24];
         std::memcpy(raw, mem + thisPtr, 24);
-        const bool isLong = (raw[0] & 1u) != 0u;
+        const bool isLong = (raw[23] & 0x80u) != 0u;
         uint64_t oldCap = 22ULL;
         uint64_t oldSize = 0;
         uint64_t oldDataPtr = 0;
         if (!isLong) {
-            oldSize = static_cast<uint64_t>(raw[0] >> 1);
+            oldSize = static_cast<uint64_t>(raw[23] & 0x7Fu);
             if (oldSize > 22ULL) oldSize = 22ULL;
         } else {
             uint64_t capWord = 0;
-            std::memcpy(&capWord, raw + 0, 8);
+            std::memcpy(&oldDataPtr, raw + 0, 8);
             std::memcpy(&oldSize, raw + 8, 8);
-            std::memcpy(&oldDataPtr, raw + 16, 8);
-            oldCap = capWord & ~1ULL;
+            std::memcpy(&capWord, raw + 16, 8);
+            oldCap = capWord & ~(1ULL << 63);
             if (oldCap > 0x08000000ULL || oldDataPtr == 0 || !inGuestRange(oldDataPtr, oldSize, memSize)) {
                 oldCap = 0;
                 oldSize = 0;
@@ -2429,10 +2429,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         if (!isLong && newSize <= 22ULL) {
             if (newSize > oldSize) {
-                std::memset(mem + thisPtr + 1ULL + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
+                std::memset(mem + thisPtr + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
             }
-            mem[thisPtr + 1ULL + newSize] = 0;
-            mem[thisPtr] = static_cast<uint8_t>(newSize << 1);
+            mem[thisPtr + newSize] = 0;
+            mem[thisPtr + 23ULL] = static_cast<uint8_t>(newSize);
         } else if (isLong && oldCap > newSize && oldDataPtr != 0 && inGuestRange(oldDataPtr, newSize + 1ULL, memSize)) {
             if (newSize > oldSize) {
                 std::memset(mem + oldDataPtr + oldSize, fillChar, static_cast<size_t>(newSize - oldSize));
@@ -2447,7 +2447,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 const uint64_t copyLen = std::min<uint64_t>(oldSize, newSize);
                 if (copyLen > 0) {
                     if (!isLong) {
-                        std::memcpy(mem + newPtr, raw + 1, static_cast<size_t>(copyLen));
+                        std::memcpy(mem + newPtr, raw, static_cast<size_t>(copyLen));
                     } else if (oldDataPtr != 0 && inGuestRange(oldDataPtr, copyLen, memSize)) {
                         std::memcpy(mem + newPtr, mem + oldDataPtr, static_cast<size_t>(copyLen));
                     }
@@ -2459,10 +2459,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 if (isLong && oldDataPtr >= kHeapArenaStart && oldDataPtr < ctx.heapArenaEnd) {
                     freeGuestHeap(ctx, oldDataPtr);
                 }
-                const uint64_t storedCap = allocCap | 1ULL;
-                std::memcpy(mem + thisPtr + 0ULL, &storedCap, 8);
+                const uint64_t storedCap = allocCap | (1ULL << 63);
+                std::memcpy(mem + thisPtr + 0ULL, &newPtr, 8);
                 std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
-                std::memcpy(mem + thisPtr + 16ULL, &newPtr, 8);
+                std::memcpy(mem + thisPtr + 16ULL, &storedCap, 8);
             }
         }
         ctx.cppStringResizeCount++;
@@ -2488,7 +2488,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKc" ||
         symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm") {
-        // Darwin arm64 default libc++ std::string::append (alias-safe copy before realloc)
+        // Darwin arm64 _LIBCPP_ALTERNATE_STRING_LAYOUT std::string::append (alias-safe copy before realloc)
         const uint64_t thisPtr = st.x[0];
         const uint64_t srcPtr = st.x[1];
         const bool hasLen = (symName == "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6appendEPKcm");
@@ -2507,19 +2507,19 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         uint8_t raw[24];
         std::memcpy(raw, mem + thisPtr, 24);
-        const bool isLong = (raw[0] & 1u) != 0u;
+        const bool isLong = (raw[23] & 0x80u) != 0u;
         uint64_t oldCap = 22ULL;
         uint64_t oldSize = 0;
         uint64_t oldDataPtr = 0;
         if (!isLong) {
-            oldSize = static_cast<uint64_t>(raw[0] >> 1);
+            oldSize = static_cast<uint64_t>(raw[23] & 0x7Fu);
             if (oldSize > 22ULL) oldSize = 22ULL;
         } else {
             uint64_t capWord = 0;
-            std::memcpy(&capWord, raw + 0, 8);
+            std::memcpy(&oldDataPtr, raw + 0, 8);
             std::memcpy(&oldSize, raw + 8, 8);
-            std::memcpy(&oldDataPtr, raw + 16, 8);
-            oldCap = capWord & ~1ULL;
+            std::memcpy(&capWord, raw + 16, 8);
+            oldCap = capWord & ~(1ULL << 63);
             if (oldCap > 0x08000000ULL || oldDataPtr == 0 || !inGuestRange(oldDataPtr, oldSize, memSize)) {
                 oldCap = 0;
                 oldSize = 0;
@@ -2537,10 +2537,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         }
         if (!isLong && newSize <= 22ULL) {
             if (addLen > 0) {
-                std::memcpy(mem + thisPtr + 1ULL + oldSize, tmp.data(), static_cast<size_t>(addLen));
+                std::memcpy(mem + thisPtr + oldSize, tmp.data(), static_cast<size_t>(addLen));
             }
-            mem[thisPtr + 1ULL + newSize] = 0;
-            mem[thisPtr] = static_cast<uint8_t>(newSize << 1);
+            mem[thisPtr + newSize] = 0;
+            mem[thisPtr + 23ULL] = static_cast<uint8_t>(newSize);
         } else if (isLong && oldCap > newSize && oldDataPtr != 0 && inGuestRange(oldDataPtr, newSize + 1ULL, memSize)) {
             if (addLen > 0) {
                 std::memcpy(mem + oldDataPtr + oldSize, tmp.data(), static_cast<size_t>(addLen));
@@ -2557,7 +2557,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             if (newPtr != 0 && inGuestRange(newPtr, allocCap, memSize)) {
                 if (oldSize > 0) {
                     if (!isLong) {
-                        std::memcpy(mem + newPtr, raw + 1, static_cast<size_t>(oldSize));
+                        std::memcpy(mem + newPtr, raw, static_cast<size_t>(oldSize));
                     } else if (oldDataPtr != 0 && inGuestRange(oldDataPtr, oldSize, memSize)) {
                         std::memcpy(mem + newPtr, mem + oldDataPtr, static_cast<size_t>(oldSize));
                     }
@@ -2569,10 +2569,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 if (isLong && oldDataPtr >= kHeapArenaStart && oldDataPtr < ctx.heapArenaEnd) {
                     freeGuestHeap(ctx, oldDataPtr);
                 }
-                const uint64_t storedCap = allocCap | 1ULL;
-                std::memcpy(mem + thisPtr + 0ULL, &storedCap, 8);
+                const uint64_t storedCap = allocCap | (1ULL << 63);
+                std::memcpy(mem + thisPtr + 0ULL, &newPtr, 8);
                 std::memcpy(mem + thisPtr + 8ULL, &newSize, 8);
-                std::memcpy(mem + thisPtr + 16ULL, &newPtr, 8);
+                std::memcpy(mem + thisPtr + 16ULL, &storedCap, 8);
             }
         }
         ctx.cppStringAppendCount++;

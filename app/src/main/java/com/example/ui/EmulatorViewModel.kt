@@ -122,6 +122,10 @@ class EmulatorViewModel(
     init {
         viewModelScope.launch {
             repository.ensureDefaultConfig()
+            val (restored, _) = repository.autoRestoreInstalledGamesFromDisk(forceRefresh = false)
+            if (restored > 0) {
+                _statusBanner.value = "Auto-restored $restored saved game(s) from storage"
+            }
             refreshTelemetry()
             refreshCacheSize()
         }
@@ -187,6 +191,18 @@ class EmulatorViewModel(
         viewModelScope.launch {
             repository.clearLogs()
             _statusBanner.value = "Diagnostic logs cleared"
+        }
+    }
+
+    fun rescanInstalledGames() {
+        viewModelScope.launch {
+            val (restored, verified) = repository.autoRestoreInstalledGamesFromDisk(forceRefresh = true)
+            _statusBanner.value = when {
+                restored > 0 -> "Restored $restored game(s) · $verified already saved"
+                verified > 0 -> "All $verified saved game(s) verified on disk"
+                else -> "No extracted .app bundles found in LOKO2K/games/"
+            }
+            refreshCacheSize()
         }
     }
 

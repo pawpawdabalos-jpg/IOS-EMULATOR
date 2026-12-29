@@ -76,6 +76,214 @@ class EmulatorRepository(
         }
     }
 
+    /**
+     * Auto-discovers already-extracted iOS .app bundles inside LOKO2K/games/<slug>/app/<name>.app
+     * and restores missing Room records from config/install_manifest.txt (or Info.plist + Mach-O)
+     * so APK updates or database resets never force re-installing a 1.8 GB IPA.
+     */
+    suspend fun autoRestoreInstalledGamesFromDisk(forceRefresh: Boolean = false): Pair<Int, Int> =
+        withContext(Dispatchers.IO) {
+            val existing = db.installedGameDao().getAllOnce()
+            val existingByRoot = existing.associateBy { runCatching { File(it.rootPath).canonicalPath }.getOrDefault(it.rootPath) }
+            val existingByBundle = existing.associateBy { runCatching { File(it.appBundlePath).canonicalPath }.getOrDefault(it.appBundlePath) }
+            var restored = 0
+            var verified = 0
+
+            val gameDirs = storageLayout.gamesDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?: emptyList()
+
+            for (gameDir in gameDirs) {
+                val appParent = File(gameDir, "app")
+                if (!appParent.exists() || !appParent.isDirectory) continue
+                val appBundle = appParent.listFiles()
+                    ?.firstOrNull { it.isDirectory && it.name.endsWith(".app") && !it.name.startsWith(".") }
+                    ?: continue
+                val infoPlist = File(appBundle, "Info.plist")
+                if (!infoPlist.exists()) continue
+
+                val canonRoot = runCatching { gameDir.canonicalPath }.getOrDefault(gameDir.absolutePath)
+                val canonBundle = runCatching { appBundle.canonicalPath }.getOrDefault(appBundle.absolutePath)
+                val alreadyInDb = existingByRoot[canonRoot] ?: existingByBundle[canonBundle]
+
+                if (alreadyInDb != null) {
+                    verified++
+                    if (forceRefresh) {
+                        val refreshedIcon = if (com.example.core.parser.IosIconExtractor.isReadableImage(alreadyInDb.iconPath)) {
+                            alreadyInDb.iconPath
+                        } else {
+                            com.example.core.parser.IosIconExtractor.extractBestIcon(appBundle, gameDir)
+                        }
+                        if (refreshedIcon != alreadyInDb.iconPath) {
+                            db.installedGameDao().update(alreadyInDb.copy(iconPath = refreshedIcon))
+                        }
+                        persistManifestIfMissing(alreadyInDb.copy(iconPath = refreshedIcon))
+                    } else {
+                        persistManifestIfMissing(alreadyInDb)
+                    }
+                    continue
+                }
+
+                // Restore game record from saved install_manifest.txt or live Info.plist + Mach-O audit
+                val manifestFile = File(gameDir, "config/install_manifest.txt")
+                val manifest = if (manifestFile.exists()) parseInstallManifest(manifestFile) else emptyMap()
+                val dylibsFromManifest = if (manifestFile.exists()) parseManifestDylibs(manifestFile) else emptyList()
+
+                val plist = runCatching { com.example.core.parser.PlistParser.parse(infoPlist.readBytes()) }.getOrNull()
+                val title = manifest["Title"]?.takeIf { it.isNotBlank() }
+                    ?: plist?.displayName?.takeIf { it.isNotBlank() }
+                    ?: plist?.bundleName?.takeIf { it.isNotBlank() }
+                    ?: appBundle.nameWithoutExtension
+                val bundleId = manifest["BundleID"]?.takeIf { it.isNotBlank() }
+                    ?: plist?.bundleId
+                    ?: "unknown.${StorageLayout.sanitizeSlug(appBundle.nameWithoutExtension)}"
+                val execName = manifest["Executable"]?.takeIf { it.isNotBlank() }
+                    ?: plist?.executableName
+                    ?: appBundle.nameWithoutExtension
+                val version = manifest["Version"]?.takeIf { it.isNotBlank() }
+                    ?: (plist?.shortVersion ?: "0.0")
+
+                val execFile = File(appBundle, execName)
+                val needsMachOAudit = manifest["CryptID"] == null || manifest["MachOFormat"] == null || manifest["IsValidMachO"] == null
+                val machO = if (needsMachOAudit && execFile.exists() && execFile.length() > 0L) {
+                    runCatching { com.example.core.parser.MachOParser.inspectExecutable(execFile) }.getOrNull()
+                } else null
+
+                val iconCandidate = manifest["IconPath"]?.takeIf {
+                    it.isNotBlank() && com.example.core.parser.IosIconExtractor.isReadableImage(it)
+                } ?: com.example.core.parser.IosIconExtractor.extractBestIcon(appBundle, gameDir)
+
+                val cryptId = manifest["CryptID"]?.toIntOrNull() ?: machO?.cryptId ?: 0
+                val isValidMachO = manifest["IsValidMachO"]?.toBooleanStrictOrNull()
+                    ?: machO?.isValidMachO
+                    ?: (execFile.exists() && execFile.length() > 0L)
+                val archs = manifest["Architectures"]?.takeIf { it.isNotBlank() }
+                    ?: machO?.architectures?.joinToString(", ").orEmpty().ifBlank { "arm64" }
+                val hasArm64 = manifest["HasArm64"]?.toBooleanStrictOrNull()
+                    ?: machO?.hasArm64
+                    ?: archs.contains("arm64", ignoreCase = true)
+                val isEncrypted = cryptId != 0 || (machO?.isFairPlayEncrypted == true)
+                val dylibs = if (dylibsFromManifest.isNotEmpty()) dylibsFromManifest else machO?.linkedDylibs.orEmpty()
+                val totalSize = manifest["TotalSize"]?.toLongOrNull()?.takeIf { it > 0L }
+                    ?: storageLayout.dirSize(gameDir)
+                val stableId = manifest["GameID"]?.takeIf { it.isNotBlank() }
+                    ?: "restored_${StorageLayout.sanitizeSlug(gameDir.name)}"
+
+                val entity = InstalledGameEntity(
+                    id = stableId,
+                    title = title,
+                    bundleId = bundleId,
+                    version = version,
+                    executableName = execName,
+                    rootPath = gameDir.absolutePath,
+                    appBundlePath = appBundle.absolutePath,
+                    iconPath = iconCandidate,
+                    architectures = archs,
+                    hasArm64 = hasArm64,
+                    isValidMachO = isValidMachO,
+                    isFairPlayEncrypted = isEncrypted,
+                    cryptId = cryptId,
+                    machOFormat = manifest["MachOFormat"]?.takeIf { it.isNotBlank() }
+                        ?: machO?.fileFormatLabel ?: "Mach-O 64-bit",
+                    minOsVersion = manifest["MinOS"]?.takeIf { it.isNotBlank() }
+                        ?: machO?.minOsVersion ?: plist?.minimumOsVersion ?: "Unknown",
+                    executableSha256 = manifest["SHA256"]?.takeIf { it.isNotBlank() }
+                        ?: machO?.sha256.orEmpty(),
+                    linkedDylibsJoined = dylibs.joinToString("\n"),
+                    segmentsJoined = manifest["Segments"]?.takeIf { it.isNotBlank() }
+                        ?: machO?.segmentNames?.joinToString(", ").orEmpty(),
+                    installStatus = manifest["InstallStatus"]?.takeIf { it.isNotBlank() }
+                        ?: if (isEncrypted) "Installed (DRM Locked)" else "Installed (Auto-Restored)",
+                    dataStatus = if ((File(gameDir, "data").listFiles()?.isNotEmpty()) == true) "Data Present (Auto-Saved)" else "No extra data imported",
+                    runtimeCompatibility = manifest["RuntimeCompat"]?.takeIf { it.isNotBlank() }
+                        ?: if (dylibs.isNotEmpty()) "Missing iOS Frameworks" else "Partial Audit",
+                    graphicsCompatibility = manifest["GraphicsCompat"]?.takeIf { it.isNotBlank() }
+                        ?: if (dylibs.any { it.contains("Metal", ignoreCase = true) }) "Metal -> Vulkan Required" else "Unknown",
+                    totalSizeBytes = totalSize,
+                    installedAtEpochMs = manifest["InstalledAt"]?.toLongOrNull() ?: gameDir.lastModified()
+                )
+                db.installedGameDao().upsert(entity)
+                persistManifestIfMissing(entity)
+                restored++
+                log(
+                    LogLevel.INFO,
+                    "Auto-Save",
+                    "Auto-restored installed game: ${entity.title}",
+                    "Recovered from ${gameDir.name} without reinstalling IPA (${StorageLayout.formatBytes(entity.totalSizeBytes)})",
+                    entity.id
+                )
+            }
+            restored to verified
+        }
+
+    private fun parseInstallManifest(file: File): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        runCatching {
+            file.forEachLine { line ->
+                if (line.startsWith("LinkedDylibs:")) return@forEachLine
+                if (line.startsWith("  - ")) return@forEachLine
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    val key = line.substring(0, idx).trim()
+                    val value = line.substring(idx + 1).trim()
+                    if (key.isNotEmpty()) map[key] = value
+                }
+            }
+        }
+        return map
+    }
+
+    private fun parseManifestDylibs(file: File): List<String> {
+        val out = mutableListOf<String>()
+        var inDylibs = false
+        runCatching {
+            file.forEachLine { line ->
+                if (line.startsWith("LinkedDylibs:")) {
+                    inDylibs = true
+                    return@forEachLine
+                }
+                if (inDylibs && line.trimStart().startsWith("- ")) {
+                    out.add(line.trimStart().removePrefix("- ").trim())
+                }
+            }
+        }
+        return out
+    }
+
+    private fun persistManifestIfMissing(game: InstalledGameEntity) {
+        runCatching {
+            val configDir = File(game.rootPath, "config").apply { mkdirs() }
+            val manifestFile = File(configDir, "install_manifest.txt")
+            if (manifestFile.exists() && manifestFile.readText().contains("GameID:")) return
+            val text = buildString {
+                appendLine("LOKO2K Install Manifest")
+                appendLine("GameID: ${game.id}")
+                appendLine("Title: ${game.title}")
+                appendLine("BundleID: ${game.bundleId}")
+                appendLine("Version: ${game.version}")
+                appendLine("Executable: ${game.executableName}")
+                appendLine("AppBundle: ${game.appBundlePath}")
+                appendLine("IconPath: ${game.iconPath.orEmpty()}")
+                appendLine("TotalSize: ${game.totalSizeBytes}")
+                appendLine("MachOFormat: ${game.machOFormat}")
+                appendLine("Architectures: ${game.architectures}")
+                appendLine("Segments: ${game.segmentsJoined}")
+                appendLine("HasArm64: ${game.hasArm64}")
+                appendLine("IsValidMachO: ${game.isValidMachO}")
+                appendLine("CryptID: ${game.cryptId}")
+                appendLine("SHA256: ${game.executableSha256}")
+                appendLine("MinOS: ${game.minOsVersion}")
+                appendLine("InstallStatus: ${game.installStatus}")
+                appendLine("RuntimeCompat: ${game.runtimeCompatibility}")
+                appendLine("GraphicsCompat: ${game.graphicsCompatibility}")
+                appendLine("InstalledAt: ${game.installedAtEpochMs}")
+                appendLine("LinkedDylibs:")
+                game.linkedDylibsJoined.lines().filter { it.isNotBlank() }.forEach { appendLine("  - $it") }
+            }
+            manifestFile.writeText(text)
+        }
+    }
+
     suspend fun updateConfig(newConfig: EmulatorConfigEntity) {
         db.emulatorConfigDao().upsert(newConfig)
         log(
@@ -167,7 +375,15 @@ class EmulatorRepository(
                 totalSizeBytes = report.installedSizeBytes,
                 installedAtEpochMs = System.currentTimeMillis()
             )
+            val canonRoot = runCatching { File(report.rootPath).canonicalPath }.getOrDefault(report.rootPath)
+            db.installedGameDao().getAllOnce()
+                .filter {
+                    val existingCanon = runCatching { File(it.rootPath).canonicalPath }.getOrDefault(it.rootPath)
+                    existingCanon == canonRoot && it.id != entity.id
+                }
+                .forEach { db.installedGameDao().deleteById(it.id) }
             db.installedGameDao().upsert(entity)
+            persistManifestIfMissing(entity)
             report.steps.forEach { step ->
                 val lvl = when (step.status) {
                     CheckStatus.FAIL -> LogLevel.ERROR

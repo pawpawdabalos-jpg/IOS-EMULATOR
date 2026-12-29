@@ -12,6 +12,9 @@ interface InstalledGameDao {
     @Query("SELECT * FROM installed_games ORDER BY installedAtEpochMs DESC")
     fun observeAll(): Flow<List<InstalledGameEntity>>
 
+    @Query("SELECT * FROM installed_games ORDER BY installedAtEpochMs DESC")
+    suspend fun getAllOnce(): List<InstalledGameEntity>
+
     @Query("SELECT * FROM installed_games WHERE id = :id LIMIT 1")
     fun observeById(id: String): Flow<InstalledGameEntity?>
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SportsBasketball
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -42,9 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.model.CheckStatus
@@ -56,12 +60,11 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TextPill
 import com.example.ui.theme.CyanTelemetry
-import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.ElectricBlueBright
+import com.example.ui.theme.OutlineStrong
 import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.RoyalViolet
-import com.example.ui.theme.RoyalVioletBright
 import com.example.ui.theme.StatusFail
+import com.example.ui.theme.SurfaceLevel1
 import com.example.ui.theme.SurfaceLevel2
 import com.example.ui.theme.SurfaceLevel3
 import com.example.ui.theme.TextMuted
@@ -72,6 +75,7 @@ import com.example.ui.theme.TextSecondary
 fun LibraryScreen(
     games: List<InstalledGameEntity>,
     onInstallClick: () -> Unit,
+    onRescanClick: () -> Unit,
     onManageData: (InstalledGameEntity) -> Unit,
     onOpenSettings: (InstalledGameEntity) -> Unit,
     onPlayGame: (InstalledGameEntity) -> Unit,
@@ -87,15 +91,30 @@ fun LibraryScreen(
     ) {
         item {
             SectionHeader(
-                title = "Game Library",
-                subtitle = "${games.size} imported iOS application(s)",
+                title = "App Library",
+                subtitle = "${games.size} auto-saved iOS app(s)",
                 trailing = {
-                    GradientPrimaryButton(
-                        text = "Install",
-                        icon = Icons.Filled.Add,
-                        onClick = onInstallClick,
-                        testTag = "library_install_button"
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = onRescanClick,
+                            modifier = Modifier.testTag("library_rescan_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Rescan saved games",
+                                tint = ElectricBlueBright
+                            )
+                        }
+                        GradientPrimaryButton(
+                            text = "Install",
+                            icon = Icons.Filled.Add,
+                            onClick = onInstallClick,
+                            testTag = "library_install_button"
+                        )
+                    }
                 }
             )
         }
@@ -123,6 +142,7 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = SurfaceLevel2,
+            shape = RoundedCornerShape(22.dp),
             title = { Text("Uninstall ${target.title}?", color = TextPrimary) },
             text = {
                 Text(
@@ -178,174 +198,157 @@ private fun GameLibraryCard(
             .fillMaxWidth()
             .clickable(onClick = onSettings)
             .testTag("game_card_${game.id}"),
-        color = androidx.compose.ui.graphics.Color.Transparent,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, com.example.ui.theme.OutlineStrong)
+        color = Color.Transparent,
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(0.9.dp, OutlineStrong.copy(alpha = 0.8f))
     ) {
         Column(
-            modifier = Modifier.background(
-                Brush.linearGradient(
-                    listOf(SurfaceLevel2, com.example.ui.theme.SurfaceLevel1)
-                )
-            )
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(SurfaceLevel2, SurfaceLevel1)))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(ElectricBlue, ElectricBlueBright, CyanTelemetry)
-                        )
-                    )
-            )
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier.size(58.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceLevel3,
-                        border = BorderStroke(1.dp, ElectricBlueBright.copy(alpha = 0.55f))
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = "${game.title} icon",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.SportsBasketball,
-                                    contentDescription = "${game.title} icon",
-                                    tint = ElectricBlueBright,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = game.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = game.bundleId,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CyanTelemetry,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "v${game.version} · ${StorageLayout.formatBytes(game.totalSizeBytes)} · iOS ${game.minOsVersion}+",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = onUninstall,
-                        modifier = Modifier.testTag("uninstall_btn_${game.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Uninstall ${game.title}",
-                            tint = TextMuted
-                        )
-                    }
-                }
-
-                // Status Chips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    StatusBadge(status = statusKind, label = game.installStatus)
-                    TextPill(text = game.architectures.ifBlank { "No Arch" }, accent = CyanTelemetry)
-                }
-
-                // Metadata Grid
                 Surface(
-                    color = SurfaceLevel3.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, OutlineSubtle),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.size(60.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceLevel3,
+                    border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.14f))
                 ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        StatusLine("Data", game.dataStatus)
-                        StatusLine("Runtime", game.runtimeCompatibility)
-                        StatusLine("Graphics", game.graphicsCompatibility)
-                        if (game.lastLaunchResult != null) {
-                            StatusLine("Last Run", game.lastLaunchResult)
+                    Box(contentAlignment = Alignment.Center) {
+                        if (iconBitmap != null) {
+                            Image(
+                                bitmap = iconBitmap,
+                                contentDescription = "${game.title} icon",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.SportsBasketball,
+                                contentDescription = "${game.title} icon",
+                                tint = ElectricBlueBright,
+                                modifier = Modifier.size(28.dp)
+                            )
                         }
                     }
                 }
-
-                // Actions Row: Data, Audit, PLAY
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onManageData)
-                            .testTag("manage_data_btn_${game.id}"),
-                        color = SurfaceLevel3,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, OutlineSubtle)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.FolderZip, contentDescription = null, tint = CyanTelemetry, modifier = Modifier.size(16.dp))
-                            Text(" DATA", style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1)
-                        }
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onSettings)
-                            .testTag("settings_btn_${game.id}"),
-                        color = SurfaceLevel3,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, OutlineSubtle)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.Tune, contentDescription = null, tint = CyanTelemetry, modifier = Modifier.size(16.dp))
-                            Text(" AUDIT", style = MaterialTheme.typography.labelLarge, color = TextPrimary, maxLines = 1)
-                        }
-                    }
-                    GradientPrimaryButton(
-                        text = "PLAY",
-                        icon = Icons.Filled.PlayArrow,
-                        onClick = onPlay,
-                        modifier = Modifier.weight(1.1f),
-                        testTag = "play_btn_${game.id}"
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = game.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = game.bundleId,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanTelemetry,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "v${game.version} · ${StorageLayout.formatBytes(game.totalSizeBytes)} · iOS ${game.minOsVersion}+",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(
+                    onClick = onUninstall,
+                    modifier = Modifier.testTag("uninstall_btn_${game.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = "Uninstall ${game.title}",
+                        tint = TextMuted
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusBadge(status = statusKind, label = game.installStatus)
+                TextPill(text = game.architectures.ifBlank { "No Arch" }, accent = CyanTelemetry)
+            }
+
+            Surface(
+                color = SurfaceLevel3.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(0.8.dp, OutlineSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    StatusLine("Data", game.dataStatus)
+                    StatusLine("Runtime", game.runtimeCompatibility)
+                    StatusLine("Graphics", game.graphicsCompatibility)
+                    if (game.lastLaunchResult != null) {
+                        StatusLine("Last Run", game.lastLaunchResult)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onManageData)
+                        .testTag("manage_data_btn_${game.id}"),
+                    color = SurfaceLevel3,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.8.dp, OutlineStrong)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.FolderZip, contentDescription = null, tint = ElectricBlueBright, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Data", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onSettings)
+                        .testTag("settings_btn_${game.id}"),
+                    color = SurfaceLevel3,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.8.dp, OutlineStrong)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Tune, contentDescription = null, tint = ElectricBlueBright, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Audit", style = MaterialTheme.typography.labelLarge, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                GradientPrimaryButton(
+                    text = "Launch",
+                    icon = Icons.Filled.PlayArrow,
+                    onClick = onPlay,
+                    modifier = Modifier.weight(1.1f),
+                    testTag = "play_btn_${game.id}"
+                )
             }
         }
     }
