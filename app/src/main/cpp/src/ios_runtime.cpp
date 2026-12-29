@@ -385,9 +385,25 @@ bool IosRuntime::handleMinimalMsgSend(
     uint64_t& outReturnX0,
     std::string& outNote
 ) {
-    // Real NSObject root semantics: [cls class] == cls, [obj self/retain/autorelease] == obj
-    if (selector == "class" || selector == "self" ||
-        selector == "retain" || selector == "autorelease") {
+    // Real NSObject root semantics: [cls class] == cls, [obj class] == object's Class, [obj self/retain/autorelease] == obj
+    if (selector == "class") {
+        uint64_t ret = receiverX0;
+        std::string instCls;
+        uint64_t guestClsPtr = 0;
+        if (lookupObjectInstance(receiverX0, instCls, guestClsPtr)) {
+            if (guestClsPtr != 0) {
+                ret = guestClsPtr;
+            } else if (!instCls.empty()) {
+                ret = getOrCreateHleClass(instCls);
+            }
+        }
+        outReturnX0 = ret;
+        std::ostringstream oss;
+        oss << "HLE objc_msgSend([" << receiverDesc << " class]) -> 0x" << std::hex << ret;
+        outNote = oss.str();
+        return true;
+    }
+    if (selector == "self" || selector == "retain" || selector == "autorelease") {
         outReturnX0 = receiverX0;
         std::ostringstream oss;
         oss << "HLE objc_msgSend([" << receiverDesc << " " << selector
