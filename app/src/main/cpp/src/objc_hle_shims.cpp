@@ -5675,7 +5675,8 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
             sel == "beginIgnoringInteractionEvents" || sel == "endIgnoringInteractionEvents" ||
             sel == "isIgnoringInteractionEvents";
     }
-    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
+    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView" ||
+        clsName == "VCBoot_MoviePlayerView") {
         return sel == "initWithFrame:" || sel == "initWithCoder:" ||
             sel == "frame" || sel == "bounds" ||
             sel == "layer" || sel == "window" || sel == "superview" || sel == "subviews" ||
@@ -8882,7 +8883,8 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
-    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") {
+    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView" ||
+        instCls == "VCBoot_MoviePlayerView") {
         if (selStr == "initWithFrame:") {
             const double x = ctx.cpu.getDoubleReg(0);
             const double y = ctx.cpu.getDoubleReg(1);

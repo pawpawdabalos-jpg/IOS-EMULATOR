@@ -4294,6 +4294,30 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             }
         }
 
+        // Integer pairwise add: ADDP Vd.T, Vn.T, Vm.T (U=0, opc=0x17; fixes 0x0e21bc21 = ADDP V1.8B, V1.8B, V1.8B)
+        if (!handled && !isU && opc == 0x17u && !(size == 3u && !isQ)) {
+            const size_t eb = 1u << size;
+            const size_t totalBytes = isQ ? 16u : 8u;
+            const size_t numLanes = totalBytes / eb;
+            const size_t half = numLanes / 2u;
+            const uint64_t mask = (eb == 8u) ? ~0ULL : ((1ULL << (eb * 8u)) - 1ULL);
+            uint8_t outBuf[16]{};
+            for (size_t i = 0; i < half; ++i) {
+                uint64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+                std::memcpy(&a0, a + (2u * i) * eb, eb);
+                std::memcpy(&a1, a + (2u * i + 1u) * eb, eb);
+                std::memcpy(&b0, b + (2u * i) * eb, eb);
+                std::memcpy(&b1, b + (2u * i + 1u) * eb, eb);
+                const uint64_t r0 = (a0 + a1) & mask;
+                const uint64_t r1 = (b0 + b1) & mask;
+                std::memcpy(outBuf + i * eb, &r0, eb);
+                std::memcpy(outBuf + (half + i) * eb, &r1, eb);
+            }
+            std::memcpy(d, outBuf, 16);
+            mnem = "ADDP";
+            handled = true;
+        }
+
         if (handled) {
             std::memcpy(&state_.v[rd].lo, d, 8);
             state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, d + 8, 8); return h; }() : 0ULL;

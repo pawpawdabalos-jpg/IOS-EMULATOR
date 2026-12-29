@@ -296,7 +296,8 @@ bool isHleInstanceSelectorImplemented(
             return true;
         }
     }
-    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView") {
+    if (clsName == "UIWindow" || clsName == "UIView" || clsName == "VCBoot_GlView" ||
+        clsName == "VCBoot_MoviePlayerView") {
         return sel == "init" || sel == "initWithFrame:" || sel == "bounds" || sel == "frame" ||
             sel == "setBackgroundColor:" || sel == "backgroundColor" ||
             sel == "setOpaque:" || sel == "isOpaque" ||
@@ -479,7 +480,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r46 (coop-rr-v46 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r47 (coop-rr-v47 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -667,7 +668,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v46 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON\n";
+    out += "EngineRev: coop-rr-v47 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1335,6 +1336,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t appDelegateClassPtr = 0;
     std::string appDelegateClassName;
     uint64_t glViewClsPtr = 0;
+    uint64_t movieViewClsPtr = 0;
     uint64_t uiAppHandle = 0;
     int lifecycleStage = 0; // 0=rootVC viewDidLoad, 1=spawned NSThreads, 2=viewWillAppear, 3=viewDidAppear, 4=didBecomeActive, 5=displayLinkTicks, 6=done
     int spawnedThreadCount = 0;
@@ -4286,9 +4288,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             continue;
                                         }
                                     }
-                                    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView") {
+                                    if (instCls == "UIWindow" || instCls == "UIView" || instCls == "VCBoot_GlView" ||
+                                        instCls == "VCBoot_MoviePlayerView") {
                                         if (instCls == "VCBoot_GlView" && glViewClsPtr == 0 && instClsPtr != 0) {
                                             glViewClsPtr = instClsPtr;
+                                        } else if (instCls == "VCBoot_MoviePlayerView" && movieViewClsPtr == 0 && instClsPtr != 0) {
+                                            movieViewClsPtr = instClsPtr;
                                         }
                                         const bool isGuest = (instClsPtr != 0) &&
                                             (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, selStr) != 0);
@@ -5146,53 +5151,56 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("MainBT 0x31cc550", 0x31cc550ULL, 0x31cc5c0ULL);
         dumpRange("MainBT 0x26de300", 0x26de300ULL, 0x26de370ULL);
         dumpRange("MainBT 0x18af10", 0x18af10ULL, 0x18afd4ULL);
+        dumpRange("PlayBundleMovie 0xd244", 0xd244ULL, 0xd2a8ULL);
+        dumpRange("PlayMovieHelper 0xcfb0", 0xcfb0ULL, 0xd060ULL);
+        dumpRange("VCGlobalAsync postADDP 0x315a560", 0x315a560ULL, 0x315a5c0ULL);
         dumpRange("0x2b73a0 caller", 0x2b73a0ULL, 0x2b7468ULL);
-        if (glViewClsPtr != 0 && (glViewClsPtr & (1ULL << 63)) == 0 && glViewClsPtr + 40ULL <= msz) {
+        auto dumpObjcClassMethods = [&](const char* label, uint64_t clsPtr) {
+            if (clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40ULL > msz) return;
             uint64_t gBits = 0, gBaseMethods = 0;
-            std::memcpy(&gBits, mem + glViewClsPtr + 32ULL, 8);
+            std::memcpy(&gBits, mem + clsPtr + 32ULL, 8);
             const uint64_t gRo = gBits & 0x00007FFFFFFFFFF8ULL;
-            if (gRo != 0 && gRo + 40ULL <= msz) {
-                std::memcpy(&gBaseMethods, mem + gRo + 32ULL, 8);
-                if (gBaseMethods != 0 && gBaseMethods + 8ULL <= msz) {
-                    uint32_t ef = 0, cnt = 0;
-                    std::memcpy(&ef, mem + gBaseMethods, 4);
-                    std::memcpy(&cnt, mem + gBaseMethods + 4ULL, 4);
-                    const bool isSmall = (ef & 0x80000000u) != 0;
-                    const uint32_t es = ef & 0xFFFCu;
-                    if (cnt > 0 && cnt <= 256u && es >= (isSmall ? 12u : 24u)) {
-                        std::ostringstream gms;
-                        gms << "--- VCBoot_GlView methods (" << cnt << ", cls=0x" << std::hex << glViewClsPtr << ") ---\n";
-                        for (uint32_t mi = 0; mi < cnt; ++mi) {
-                            const uint64_t ea = gBaseMethods + 8ULL + static_cast<uint64_t>(mi) * es;
-                            if (ea + es > msz) break;
-                            std::string mname;
-                            uint64_t mimp = 0;
-                            if (isSmall) {
-                                int32_t rn = 0, ri = 0;
-                                std::memcpy(&rn, mem + ea, 4);
-                                std::memcpy(&ri, mem + ea + 8ULL, 4);
-                                const uint64_t sra = static_cast<uint64_t>(static_cast<int64_t>(ea) + rn);
-                                mimp = static_cast<uint64_t>(static_cast<int64_t>(ea + 8ULL) + ri);
-                                if (sra + 8ULL <= msz) {
-                                    uint64_t np = 0;
-                                    std::memcpy(&np, mem + sra, 8);
-                                    mname = readGuestCString(mem, msz, np, 96);
-                                }
-                            } else {
-                                uint64_t np = 0;
-                                std::memcpy(&np, mem + ea, 8);
-                                std::memcpy(&mimp, mem + ea + 16ULL, 8);
-                                mname = readGuestCString(mem, msz, np, 96);
-                            }
-                            gms << "  " << mname << "=0x" << std::hex << mimp;
-                            if ((mi & 3u) == 3u || mi + 1u == cnt) gms << "\n";
-                        }
-                        gms << std::dec;
-                        out += gms.str();
+            if (gRo == 0 || gRo + 40ULL > msz) return;
+            std::memcpy(&gBaseMethods, mem + gRo + 32ULL, 8);
+            if (gBaseMethods == 0 || gBaseMethods + 8ULL > msz) return;
+            uint32_t ef = 0, cnt = 0;
+            std::memcpy(&ef, mem + gBaseMethods, 4);
+            std::memcpy(&cnt, mem + gBaseMethods + 4ULL, 4);
+            const bool isSmall = (ef & 0x80000000u) != 0;
+            const uint32_t es = ef & 0xFFFCu;
+            if (cnt == 0 || cnt > 256u || es < (isSmall ? 12u : 24u)) return;
+            std::ostringstream gms;
+            gms << "--- " << label << " methods (" << cnt << ", cls=0x" << std::hex << clsPtr << ") ---\n";
+            for (uint32_t mi = 0; mi < cnt; ++mi) {
+                const uint64_t ea = gBaseMethods + 8ULL + static_cast<uint64_t>(mi) * es;
+                if (ea + es > msz) break;
+                std::string mname;
+                uint64_t mimp = 0;
+                if (isSmall) {
+                    int32_t rn = 0, ri = 0;
+                    std::memcpy(&rn, mem + ea, 4);
+                    std::memcpy(&ri, mem + ea + 8ULL, 4);
+                    const uint64_t sra = static_cast<uint64_t>(static_cast<int64_t>(ea) + rn);
+                    mimp = static_cast<uint64_t>(static_cast<int64_t>(ea + 8ULL) + ri);
+                    if (sra + 8ULL <= msz) {
+                        uint64_t np = 0;
+                        std::memcpy(&np, mem + sra, 8);
+                        mname = readGuestCString(mem, msz, np, 96);
                     }
+                } else {
+                    uint64_t np = 0;
+                    std::memcpy(&np, mem + ea, 8);
+                    std::memcpy(&mimp, mem + ea + 16ULL, 8);
+                    mname = readGuestCString(mem, msz, np, 96);
                 }
+                gms << "  " << mname << "=0x" << std::hex << mimp;
+                if ((mi & 3u) == 3u || mi + 1u == cnt) gms << "\n";
             }
-        }
+            gms << std::dec;
+            out += gms.str();
+        };
+        dumpObjcClassMethods("VCBoot_GlView", glViewClsPtr);
+        dumpObjcClassMethods("VCBoot_MoviePlayerView", movieViewClsPtr);
         {
             uint64_t scanEnd = 0x04000000ULL;
             for (const auto& seg : img.segments) {
