@@ -603,6 +603,7 @@ uint64_t gVfsFstatCalls = 0;
 uint64_t gVfsOpenLogs = 0;
 uint64_t gVfsFopenLogs = 0;
 uint64_t gVfsIoLogs = 0;
+uint64_t gCacheWritePeekLogs = 0;
 uint64_t gCurrentThreadLogCount = 0;
 
 void setGuestErrno(HleDispatchContext& ctx, int errVal) {
@@ -771,6 +772,7 @@ void resetGuestVfs() {
     gVfsOpenLogs = 0;
     gVfsFopenLogs = 0;
     gVfsIoLogs = 0;
+    gCacheWritePeekLogs = 0;
     gCurrentThreadLogCount = 0;
 }
 
@@ -3809,6 +3811,23 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 }
                 logHle(ctx, "HLE _write(\"" + entry->label + "\", " + std::to_string(n) + "B) ascii=\"" + ascii + "\"");
             }
+        }
+        if (n > 0 && entry->label.find("GraphicsDiskCache") != std::string::npos && gCacheWritePeekLogs < 4u) {
+            gCacheWritePeekLogs++;
+            static const char kHex[] = "0123456789abcdef";
+            const size_t peekN = std::min<size_t>(32u, static_cast<size_t>(n));
+            std::string hex;
+            std::string ascii;
+            hex.reserve(peekN * 3u);
+            ascii.reserve(peekN);
+            for (size_t pi = 0; pi < peekN; ++pi) {
+                const uint8_t ch = mem[buf + pi];
+                if (pi > 0) hex.push_back(' ');
+                hex.push_back(kHex[(ch >> 4) & 0xFu]);
+                hex.push_back(kHex[ch & 0xFu]);
+                ascii.push_back((ch >= 32u && ch < 127u) ? static_cast<char>(ch) : '.');
+            }
+            logHle(ctx, "HLE cache peek \"" + entry->label + "\" (" + std::to_string(n) + "B): " + hex + " | \"" + ascii + "\"");
         }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
         return true;

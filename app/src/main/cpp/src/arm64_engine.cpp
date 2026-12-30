@@ -362,17 +362,19 @@ uint32_t Arm64Engine::runFastSlice(
             tailIdx++;
         }
 
-        // 0. Exact bit-for-bit native accelerator for guest 7-instruction table-driven CRC32 loop:
-        //    LDRB W11, [X0], #1; AND W12, W8, #0xff; EOR W11, W12, W11;
-        //    LDR W11, [X10, W11, UXTW #2]; EOR W8, W11, W8, LSR #8;
-        //    CMP X0, X9; B.LO -0x18
-        if (__builtin_expect(insn == 0x3840140bu && pc + 28ULL <= memSize, 0)) {
+        // 0. Exact bit-for-bit native accelerator for guest 7-instruction table-driven CRC32 loops:
+        //    X0 variant (0x31cec): LDRB W11, [X0], #1 ... CMP X0, X9; B.LO -0x18
+        //    X1 variant (0x31cb0/0x31d30): LDRB W11, [X1], #1 ... CMP X1, X9; B.LO -0x18
+        if (__builtin_expect((insn == 0x3840140bu || insn == 0x3840142bu) && pc + 28ULL <= memSize, 0)) {
             uint32_t op[6];
             std::memcpy(op, mem + pc + 4ULL, sizeof(op));
+            const bool isX1 = (insn == 0x3840142bu);
+            const uint32_t expectCmp = isX1 ? 0xeb09003fu : 0xeb09001fu;
             if (op[0] == 0x12001d0cu && op[1] == 0x4a0b018bu &&
                 op[2] == 0xb86b594bu && op[3] == 0x4a482168u &&
-                op[4] == 0xeb09001fu && op[5] == 0x54ffff43u) {
-                const uint64_t ptr = x[0];
+                op[4] == expectCmp && op[5] == 0x54ffff43u) {
+                const uint32_t ptrReg = isX1 ? 1u : 0u;
+                const uint64_t ptr = x[ptrReg];
                 const uint64_t end = x[9];
                 const uint64_t tblAddr = x[10];
                 if (ptr < end && end <= memSize &&
@@ -390,7 +392,7 @@ uint32_t Arm64Engine::runFastSlice(
                         lastW11 = tbl[idx];
                         w8 = lastW11 ^ (w8 >> 8);
                     }
-                    x[0] = end;
+                    x[ptrReg] = end;
                     x[8] = static_cast<uint64_t>(w8);
                     x[11] = static_cast<uint64_t>(lastW11);
                     x[12] = static_cast<uint64_t>(lastW12);
