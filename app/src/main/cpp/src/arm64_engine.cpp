@@ -690,6 +690,197 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 14. LDRH / STRH (unsigned immediate)
+        if ((insn & 0xFF800000u) == 0x79000000u) {
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const uint64_t off = static_cast<uint64_t>((insn >> 10) & 0xFFFu) << 1;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = base + off;
+            if (__builtin_expect(addr > memSize || memSize - addr < 2u, 0)) {
+                goto fallback_step;
+            }
+            if (isLoad) {
+                uint16_t hval = 0;
+                std::memcpy(&hval, mem + addr, 2);
+                if (rt < 31u) x[rt] = hval;
+            } else {
+                const uint16_t hval = static_cast<uint16_t>((rt < 31u) ? (x[rt] & 0xFFFFu) : 0u);
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(pc, addr, hval);
+                } else {
+                    std::memcpy(mem + addr, &hval, 2);
+                }
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 15. CSEL / CSINC / CSINV / CSNEG (including CSET / CSETM)
+        if ((insn & 0x1FE00800u) == 0x1A800000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool op = (insn & 0x40000000u) != 0;
+            const bool op2 = (insn & 0x00000400u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t cond = (insn >> 12) & 0xFu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+            uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
+            if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+            uint64_t res = 0ULL;
+            if (evalCond(pstate, cond)) {
+                res = lhs;
+            } else if (!op && !op2) {
+                res = rhs;
+            } else if (!op && op2) {
+                res = rhs + 1ULL;
+            } else if (op && !op2) {
+                res = ~rhs;
+            } else {
+                res = static_cast<uint64_t>(0ULL - rhs);
+            }
+            if (!sf) res &= 0xFFFFFFFFULL;
+            if (rd < 31u) x[rd] = res;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 16. MADD / MSUB (including MUL alias)
+        if ((insn & 0x7FE00000u) == 0x1B000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSub = (insn & 0x00008000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t ra = (insn >> 10) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t va = (ra < 31u) ? x[ra] : 0ULL;
+            const uint64_t vn = (rn < 31u) ? x[rn] : 0ULL;
+            const uint64_t vm = (rm < 31u) ? x[rm] : 0ULL;
+            uint64_t res = isSub ? (va - vn * vm) : (va + vn * vm);
+            if (!sf) res &= 0xFFFFFFFFULL;
+            if (rd < 31u) x[rd] = res;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 17. Logical (shifted register): AND / BIC / ORR / ORN / EOR / EON / ANDS / BICS
+        if ((insn & 0x1F000000u) == 0x0A000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t imm6 = (insn >> 10) & 0x3Fu;
+            const uint32_t maxBits = sf ? 64u : 32u;
+            if (imm6 < maxBits) {
+                const uint32_t opc = (insn >> 29) & 0x3u;
+                const uint32_t shift = (insn >> 22) & 0x3u;
+                const bool invert = (insn & 0x00200000u) != 0;
+                const uint32_t rm = (insn >> 16) & 0x1Fu;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+                uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
+                if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+                if (shift == 0u) rhs <<= imm6;
+                else if (shift == 1u) rhs >>= imm6;
+                else if (shift == 2u) {
+                    rhs = sf ? static_cast<uint64_t>(static_cast<int64_t>(rhs) >> imm6)
+                             : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<uint32_t>(rhs)) >> imm6));
+                } else if (imm6 != 0u) {
+                    rhs = sf ? ((rhs >> imm6) | (rhs << (64u - imm6)))
+                             : ((((rhs & 0xFFFFFFFFULL) >> imm6) | ((rhs & 0xFFFFFFFFULL) << (32u - imm6))) & 0xFFFFFFFFULL);
+                }
+                if (invert) rhs = sf ? ~rhs : (~rhs & 0xFFFFFFFFULL);
+                uint64_t res = 0ULL;
+                if (opc == 0u || opc == 3u) res = lhs & rhs;
+                else if (opc == 1u) res = lhs | rhs;
+                else res = lhs ^ rhs;
+                if (!sf) res &= 0xFFFFFFFFULL;
+                if (rd < 31u) x[rd] = res;
+                if (opc == 3u) {
+                    const uint64_t nBit = sf ? ((res >> 63) & 1ULL) : ((res >> 31) & 1ULL);
+                    const uint64_t zBit = (res == 0ULL) ? 1ULL : 0ULL;
+                    pstate = (pstate & ~0xF0000000ULL) | (nBit << 31) | (zBit << 30);
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 18. Logical (immediate): AND / ORR / EOR / ANDS (including MOV imm bitmask & TST imm)
+        if ((insn & 0x1F800000u) == 0x12000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t n = (insn >> 22) & 0x1u;
+            const uint32_t immr = (insn >> 16) & 0x3Fu;
+            const uint32_t imms = (insn >> 10) & 0x3Fu;
+            uint64_t mask = 0ULL;
+            if ((sf || n == 0u) && decodeLogicalImm(sf, n, immr, imms, mask)) {
+                const uint32_t opc = (insn >> 29) & 0x3u;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+                if (!sf) lhs &= 0xFFFFFFFFULL;
+                uint64_t res = 0ULL;
+                if (opc == 0u || opc == 3u) res = lhs & mask;
+                else if (opc == 1u) res = lhs | mask;
+                else res = lhs ^ mask;
+                if (!sf) res &= 0xFFFFFFFFULL;
+                if (opc == 3u) {
+                    if (rd < 31u) x[rd] = res;
+                    const uint64_t nBit = sf ? ((res >> 63) & 1ULL) : ((res >> 31) & 1ULL);
+                    const uint64_t zBit = (res == 0ULL) ? 1ULL : 0ULL;
+                    pstate = (pstate & ~0xF0000000ULL) | (nBit << 31) | (zBit << 30);
+                } else {
+                    if (rd == 31u) sp = res; else x[rd] = res;
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 19. SBFM / UBFM (LSL, LSR, ASR, UXTB, UXTH, SXTB, SXTH, SXTW)
+        if ((insn & 0x1F800000u) == 0x13000000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t opc = (insn >> 29) & 0x3u;
+            const uint32_t immr = (insn >> 16) & 0x3Fu;
+            const uint32_t imms = (insn >> 10) & 0x3Fu;
+            const uint32_t maxBits = sf ? 64u : 32u;
+            if ((opc == 0u || opc == 2u) && immr < maxBits && imms < maxBits) {
+                const bool isSigned = (opc == 0u);
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                uint64_t src = (rn < 31u) ? x[rn] : 0ULL;
+                if (!sf) src &= 0xFFFFFFFFULL;
+                uint64_t res = 0ULL;
+                if (imms >= immr) {
+                    const uint32_t width = imms - immr + 1u;
+                    const uint64_t wmask = (width == 64u) ? ~0ULL : ((1ULL << width) - 1ULL);
+                    res = (src >> immr) & wmask;
+                    if (isSigned && width < 64u && ((res >> (width - 1u)) & 1ULL)) {
+                        res |= ~wmask;
+                    }
+                } else {
+                    const uint32_t lshift = maxBits - immr;
+                    const uint32_t width = imms + 1u;
+                    const uint64_t wmask = (width == 64u) ? ~0ULL : ((1ULL << width) - 1ULL);
+                    uint64_t val = src & wmask;
+                    if (isSigned && width < 64u && ((val >> (width - 1u)) & 1ULL)) {
+                        val |= ~wmask;
+                    }
+                    res = (lshift < 64u) ? (val << lshift) : 0ULL;
+                }
+                if (!sf) res &= 0xFFFFFFFFULL;
+                if (rd < 31u) x[rd] = res;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
     fallback_step:
         state_.pc = pc;
         state_.sp = sp;

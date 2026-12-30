@@ -604,6 +604,9 @@ uint64_t gVfsOpenLogs = 0;
 uint64_t gVfsFopenLogs = 0;
 uint64_t gVfsIoLogs = 0;
 uint64_t gCacheWritePeekLogs = 0;
+uint64_t gCacheWriteLargePeekLogs = 0;
+uint64_t gCacheMtlbHits = 0;
+uint64_t gCacheMtlbLogs = 0;
 uint64_t gCurrentThreadLogCount = 0;
 
 void setGuestErrno(HleDispatchContext& ctx, int errVal) {
@@ -773,6 +776,9 @@ void resetGuestVfs() {
     gVfsFopenLogs = 0;
     gVfsIoLogs = 0;
     gCacheWritePeekLogs = 0;
+    gCacheWriteLargePeekLogs = 0;
+    gCacheMtlbHits = 0;
+    gCacheMtlbLogs = 0;
     gCurrentThreadLogCount = 0;
 }
 
@@ -786,7 +792,8 @@ std::string formatGuestVfsSummary() {
         << ") _fopen(ok=" << gVfsFopenOk << ",fail=" << gVfsFopenFail
         << ") read=" << gVfsReadCalls << "(" << gVfsBytesRead << "B)"
         << " write=" << gVfsWriteCalls << "(" << gVfsBytesWritten << "B)"
-        << " seek=" << gVfsSeekCalls << " fstat=" << gVfsFstatCalls;
+        << " seek=" << gVfsSeekCalls << " fstat=" << gVfsFstatCalls
+        << " cacheMtlb=" << gCacheMtlbHits;
     return oss.str();
 }
 
@@ -3812,22 +3819,54 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                 logHle(ctx, "HLE _write(\"" + entry->label + "\", " + std::to_string(n) + "B) ascii=\"" + ascii + "\"");
             }
         }
-        if (n > 0 && entry->label.find("GraphicsDiskCache") != std::string::npos && gCacheWritePeekLogs < 4u) {
-            gCacheWritePeekLogs++;
+        if (n > 0 && entry->label.find("GraphicsDiskCache") != std::string::npos) {
             static const char kHex[] = "0123456789abcdef";
-            const size_t peekN = std::min<size_t>(32u, static_cast<size_t>(n));
-            std::string hex;
-            std::string ascii;
-            hex.reserve(peekN * 3u);
-            ascii.reserve(peekN);
-            for (size_t pi = 0; pi < peekN; ++pi) {
-                const uint8_t ch = mem[buf + pi];
-                if (pi > 0) hex.push_back(' ');
-                hex.push_back(kHex[(ch >> 4) & 0xFu]);
-                hex.push_back(kHex[ch & 0xFu]);
-                ascii.push_back((ch >= 32u && ch < 127u) ? static_cast<char>(ch) : '.');
+            const size_t nBytes = static_cast<size_t>(n);
+            auto formatPeek = [&](size_t startOff, size_t maxLen) -> std::string {
+                const size_t peekN = std::min<size_t>(maxLen, (startOff < nBytes) ? (nBytes - startOff) : 0u);
+                std::string hex;
+                std::string ascii;
+                hex.reserve(peekN * 3u);
+                ascii.reserve(peekN);
+                for (size_t pi = 0; pi < peekN; ++pi) {
+                    const uint8_t ch = mem[buf + startOff + pi];
+                    if (pi > 0) hex.push_back(' ');
+                    hex.push_back(kHex[(ch >> 4) & 0xFu]);
+                    hex.push_back(kHex[ch & 0xFu]);
+                    ascii.push_back((ch >= 32u && ch < 127u) ? static_cast<char>(ch) : '.');
+                }
+                return hex + " | \"" + ascii + "\"";
+            };
+            if (gCacheWritePeekLogs < 4u) {
+                gCacheWritePeekLogs++;
+                logHle(ctx, "HLE cache peek \"" + entry->label + "\" (" + std::to_string(n) + "B): " + formatPeek(0u, 32u));
             }
-            logHle(ctx, "HLE cache peek \"" + entry->label + "\" (" + std::to_string(n) + "B): " + hex + " | \"" + ascii + "\"");
+            if (nBytes >= 16384u && gCacheWriteLargePeekLogs < 2u) {
+                gCacheWriteLargePeekLogs++;
+                logHle(ctx, "HLE cache large peek \"" + entry->label + "\" (" + std::to_string(n) + "B): " + formatPeek(0u, 64u));
+            }
+            // Scan written GraphicsDiskCache bytes for Metal library/AIR magic ("MTLB", "metallib", "air64").
+            const uint8_t* ptr = mem + buf;
+            for (size_t off = 0; off + 4u <= nBytes; ++off) {
+                const uint8_t c0 = ptr[off];
+                const char* matched = nullptr;
+                if (c0 == 'M' && std::memcmp(ptr + off, "MTLB", 4u) == 0) {
+                    matched = "MTLB";
+                } else if (c0 == 'a' && off + 5u <= nBytes && std::memcmp(ptr + off, "air64", 5u) == 0) {
+                    matched = "air64";
+                } else if (c0 == 'm' && off + 8u <= nBytes && std::memcmp(ptr + off, "metallib", 8u) == 0) {
+                    matched = "metallib";
+                }
+                if (matched != nullptr) {
+                    gCacheMtlbHits++;
+                    if (gCacheMtlbLogs < 4u) {
+                        gCacheMtlbLogs++;
+                        logHle(ctx, std::string("HLE cache MAGIC ") + matched + " in \"" + entry->label +
+                               "\" @" + std::to_string(off) + "/" + std::to_string(n) + "B: " + formatPeek(off, 32u));
+                    }
+                    break;
+                }
+            }
         }
         ctx.cpu.resumeFromShim(static_cast<uint64_t>(n));
         return true;
