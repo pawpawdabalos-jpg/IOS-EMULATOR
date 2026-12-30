@@ -481,7 +481,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r52 (coop-rr-v52 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r53 (coop-rr-v53 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -669,7 +669,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v52 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON\n";
+    out += "EngineRev: coop-rr-v53 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=60 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1338,6 +1338,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::string appDelegateClassName;
     uint64_t glViewClsPtr = 0;
     uint64_t movieViewClsPtr = 0;
+    uint64_t movieVcClsPtr = 0;
     uint64_t uiAppHandle = 0;
     int lifecycleStage = 0; // 0=rootVC viewDidLoad, 1=spawned NSThreads, 2=viewWillAppear, 3=viewDidAppear, 4=didBecomeActive, 5=displayLinkTicks, 6=done
     int spawnedThreadCount = 0;
@@ -1631,6 +1632,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t dlTargetCached = 0;
     bool gcdCoopSpawned = false;
     int gcdCoopWorkerIdx = -1;
+    std::vector<uint64_t> firedAvEndItems;
     uint64_t mainMachTidCalls = 0;
     uint64_t wkMachTidCalls = 0;
     uint64_t mainGetTimeCalls = 0;
@@ -1640,6 +1642,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t mainMsgSendCalls = 0;
     uint64_t wkMsgSendCalls = 0;
     auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
+        if (rec.threadName == "VCGlobalAsyncThread") {
+            return 32000000ULL;
+        }
         if (rec.threadName.find("Render") != std::string::npos ||
             rec.threadName == "GCDMainQ" || rec.threadName == "GCDQueue" ||
             rec.wakeCount >= 64ULL) {
@@ -2095,6 +2100,57 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         << " re-armed (mainSteps=" << mainStepsExecuted << ") ===\n";
                     out += dlr.str();
                 }
+            }
+        }
+        if (gcdCoopWorkerIdx >= 0 && hleCtx.gcdPendingBlocks.empty() &&
+            hleCtx.pendingNotifs.empty() && displayLinkTickCount >= 5 &&
+            static_cast<size_t>(gcdCoopWorkerIdx) < coopWorkers.size() &&
+            coopWorkers[static_cast<size_t>(gcdCoopWorkerIdx)].state == 2) {
+            uint64_t targetItem = 0;
+            for (const auto& rec : hleCtx.notifObservers) {
+                if (rec.name == "AVPlayerItemDidPlayToEndTimeNotification" &&
+                    rec.filterObject != 0 &&
+                    std::find(firedAvEndItems.begin(), firedAvEndItems.end(),
+                              rec.filterObject) == firedAvEndItems.end()) {
+                    targetItem = rec.filterObject;
+                    break;
+                }
+            }
+            if (targetItem != 0) {
+                const uint64_t notifObj = gRuntime.createObjectInstance("NSNotification", 0);
+                gRuntime.setObjStrProp(notifObj, "name", "AVPlayerItemDidPlayToEndTimeNotification");
+                gRuntime.setObjProp(notifObj, "object", targetItem);
+                size_t enqueued = 0;
+                for (const auto& rec : hleCtx.notifObservers) {
+                    if (rec.name == "AVPlayerItemDidPlayToEndTimeNotification" &&
+                        (rec.filterObject == 0 || rec.filterObject == targetItem)) {
+                        if (movieVcClsPtr == 0 && rec.observer != 0) {
+                            std::string tmpCls;
+                            uint64_t tmpPtr = 0;
+                            if (gRuntime.lookupObjectInstance(rec.observer, tmpCls, tmpPtr) && tmpPtr != 0) {
+                                movieVcClsPtr = tmpPtr;
+                            }
+                        }
+                        loko2k::PendingNotifDispatch pn;
+                        pn.observer = rec.observer;
+                        pn.selPtr = rec.selPtr;
+                        pn.selName = rec.selName;
+                        pn.name = rec.name;
+                        pn.notifHandle = notifObj;
+                        pn.blockPtr = rec.blockPtr;
+                        pn.invokePtr = rec.invokePtr;
+                        pn.isBlock = rec.isBlock;
+                        hleCtx.pendingNotifs.push_back(pn);
+                        enqueued++;
+                    }
+                }
+                firedAvEndItems.push_back(targetItem);
+                hleCtx.notifPostCount++;
+                std::ostringstream avs;
+                avs << "=== AVPlayer HLE: auto-posting AVPlayerItemDidPlayToEndTimeNotification"
+                    << " (video decode unimplemented) item=0x" << std::hex << targetItem
+                    << std::dec << " matches=" << enqueued << " ===\n";
+                out += avs.str();
             }
         }
         if (gcdCoopWorkerIdx >= 0 &&
@@ -5174,6 +5230,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("MovieHelper 0xeb50", 0xeb50ULL, 0xec60ULL);
         dumpRange("VCGlobalAsync 0x315eb00", 0x315eb00ULL, 0x315eb70ULL);
         dumpRange("VCGlobalAsync 0x315eb60", 0x315eb60ULL, 0x315ec10ULL);
+        dumpRange("VCGlobalAsync 0x315a5c0", 0x315a5c0ULL, 0x315a660ULL);
         dumpRange("MovieLoadBlock 0xf054", 0xf054ULL, 0xf150ULL);
         dumpRange("0x2b73a0 caller", 0x2b73a0ULL, 0x2b7468ULL);
         auto dumpObjcClassMethods = [&](const char* label, uint64_t clsPtr) {
@@ -5222,6 +5279,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         };
         dumpObjcClassMethods("VCBoot_GlView", glViewClsPtr);
         dumpObjcClassMethods("VCBoot_MoviePlayerView", movieViewClsPtr);
+        dumpObjcClassMethods("VCBoot_MoviePlayerViewController", movieVcClsPtr);
         {
             uint64_t scanEnd = 0x04000000ULL;
             for (const auto& seg : img.segments) {
