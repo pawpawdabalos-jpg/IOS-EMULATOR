@@ -85,7 +85,12 @@ void scanDirRecursive(
 
 void parseMetalFunctionList(const uint8_t* buf, size_t bufSize, MetalLibrarySummary& out) {
     if (!buf || bufSize < 4) return;
-    const uint32_t declaredCount = std::min<uint32_t>(readU32LE(buf), 200000U);
+    const uint32_t rawCount = readU32LE(buf);
+    out.declaredFunctionCount = rawCount;
+    if (bufSize >= 8) {
+        out.firstEntryLen = readU32LE(buf + 4);
+    }
+    const uint32_t declaredCount = std::min<uint32_t>(rawCount, 200000U);
     size_t pos = 4;
     for (uint32_t i = 0; i < declaredCount && pos + 4 <= bufSize; ++i) {
         const uint32_t entryLen = readU32LE(buf + pos);
@@ -158,14 +163,19 @@ MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, 
     }
 
     out.valid = true;
+    out.platform = readU16LE(data + 0x04);
     out.versionMajor = readU16LE(data + 0x06);
     out.versionMinor = readU16LE(data + 0x08);
     out.fileType = data[0x0A];
+    out.osType = data[0x0B];
 
     const uint64_t funcListOffset = readU64LE(data + 0x18);
     const uint64_t funcListSize = readU64LE(data + 0x20);
     const uint64_t bitcodeOffset = readU64LE(data + 0x48);
     const uint64_t bitcodeSize = readU64LE(data + 0x50);
+    out.funcListOffset = funcListOffset;
+    out.funcListSize = funcListSize;
+    out.bitcodeOffset = bitcodeOffset;
     out.bitcodeSizeBytes = bitcodeSize;
 
     if (bitcodeSize >= 4 && bitcodeOffset < out.fileSizeBytes &&
@@ -175,9 +185,13 @@ MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, 
 
     constexpr uint64_t kMaxFuncListBytes = 16ULL * 1024ULL * 1024ULL;
     if (funcListSize >= 4 && funcListSize <= kMaxFuncListBytes &&
-        funcListOffset < out.fileSizeBytes &&
-        out.fileSizeBytes - funcListOffset >= funcListSize) {
-        parseMetalFunctionList(data + funcListOffset, static_cast<size_t>(funcListSize), out);
+        funcListOffset < out.fileSizeBytes) {
+        // MTLB funcListSize covers the entry payload or count+payload; include +4 safely if in bounds.
+        const uint64_t avail = out.fileSizeBytes - funcListOffset;
+        if (avail >= funcListSize) {
+            const uint64_t readLen = std::min<uint64_t>(avail, funcListSize + 4ULL);
+            parseMetalFunctionList(data + funcListOffset, static_cast<size_t>(readLen), out);
+        }
     }
 
     return out;
@@ -218,14 +232,19 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
     }
 
     out.valid = true;
+    out.platform = readU16LE(hdr + 0x04);
     out.versionMajor = readU16LE(hdr + 0x06);
     out.versionMinor = readU16LE(hdr + 0x08);
     out.fileType = hdr[0x0A];
+    out.osType = hdr[0x0B];
 
     const uint64_t funcListOffset = readU64LE(hdr + 0x18);
     const uint64_t funcListSize = readU64LE(hdr + 0x20);
     const uint64_t bitcodeOffset = readU64LE(hdr + 0x48);
     const uint64_t bitcodeSize = readU64LE(hdr + 0x50);
+    out.funcListOffset = funcListOffset;
+    out.funcListSize = funcListSize;
+    out.bitcodeOffset = bitcodeOffset;
     out.bitcodeSizeBytes = bitcodeSize;
 
     // Inspect LLVM/AIR bitcode header magic without reading the whole shader payload.
@@ -244,11 +263,12 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
     if (funcListSize >= 4 && funcListSize <= kMaxFuncListBytes &&
         funcListOffset < out.fileSizeBytes &&
         out.fileSizeBytes - funcListOffset >= funcListSize) {
-        std::vector<uint8_t> buf(static_cast<size_t>(funcListSize));
+        const uint64_t readLen = std::min<uint64_t>(out.fileSizeBytes - funcListOffset, funcListSize + 4ULL);
+        std::vector<uint8_t> buf(static_cast<size_t>(readLen));
         ifs.seekg(static_cast<std::streamoff>(funcListOffset), std::ios::beg);
-        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(funcListSize));
-        if (static_cast<uint64_t>(ifs.gcount()) == funcListSize) {
-            parseMetalFunctionList(buf.data(), buf.size(), out);
+        ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(readLen));
+        if (ifs.gcount() >= 4) {
+            parseMetalFunctionList(buf.data(), static_cast<size_t>(ifs.gcount()), out);
         }
     }
 

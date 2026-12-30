@@ -17,6 +17,8 @@
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <unistd.h>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace loko2k {
 
@@ -609,6 +611,40 @@ uint64_t gCacheMtlbHits = 0;
 uint64_t gCacheMtlbLogs = 0;
 uint64_t gDispatchDataLogs = 0;
 uint64_t gCurrentThreadLogCount = 0;
+uint64_t gShaderDumpFilesSaved = 0;
+uint64_t gShaderHexDumpLogs = 0;
+std::unordered_set<uint64_t> gSeenDispatchDataHashes;
+std::unordered_set<uint64_t> gSeenMtlLibHashes;
+std::unordered_map<std::string, uint64_t> gNsLogRepeatCounts;
+
+uint64_t fnv1aHashBytes(const uint8_t* ptr, size_t size) {
+    uint64_t h = 14695981039346656037ULL;
+    if (ptr && size > 0) {
+        // Fold size in first to separate distinct lengths sharing prefixes.
+        h ^= static_cast<uint64_t>(size);
+        h *= 1099511628211ULL;
+        const size_t step = (size > 16384u) ? (size / 4096u) : 1u;
+        for (size_t i = 0; i < size; i += step) {
+            h ^= static_cast<uint64_t>(ptr[i]);
+            h *= 1099511628211ULL;
+        }
+        // Always mix the tail byte.
+        h ^= static_cast<uint64_t>(ptr[size - 1u]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string formatHexOnly(const uint8_t* ptr, size_t avail, size_t maxBytes) {
+    if (!ptr || avail == 0) return "";
+    const size_t cnt = std::min(avail, maxBytes);
+    std::ostringstream ps;
+    for (size_t i = 0; i < cnt; ++i) {
+        if (i > 0) ps << ' ';
+        ps << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(ptr[i]);
+    }
+    return ps.str();
+}
 
 std::string formatBytePeek(const uint8_t* ptr, size_t avail, size_t maxBytes) {
     if (!ptr || avail == 0) return "";
@@ -630,10 +666,17 @@ std::string formatBytePeek(const uint8_t* ptr, size_t avail, size_t maxBytes) {
 std::string formatMetalLibSummary(const MetalLibrarySummary& lib) {
     std::string s = " [MTLB v" + std::to_string(lib.versionMajor) + "." +
                     std::to_string(lib.versionMinor) +
+                    " plat=" + std::to_string(lib.platform) +
+                    " type=" + std::to_string(lib.fileType) +
+                    " os=" + std::to_string(lib.osType) +
                     ", funcs=" + std::to_string(lib.functionCount) +
-                    " (V=" + std::to_string(lib.vertexCount) +
+                    " (decl=" + std::to_string(lib.declaredFunctionCount) +
+                    " e0=" + std::to_string(lib.firstEntryLen) +
+                    " V=" + std::to_string(lib.vertexCount) +
                     " F=" + std::to_string(lib.fragmentCount) +
                     " K=" + std::to_string(lib.kernelCount) + ")" +
+                    ", fl=" + std::to_string(lib.funcListOffset) + "+" + std::to_string(lib.funcListSize) +
+                    ", bc=" + std::to_string(lib.bitcodeOffset) + "+" + std::to_string(lib.bitcodeSizeBytes) +
                     ", AIR=" + (lib.hasAirBitcodeMagic ? "YES" : "NO");
     if (!lib.sampleFunctions.empty()) {
         s += ", fn=";
@@ -819,6 +862,11 @@ void resetGuestVfs() {
     gCacheMtlbLogs = 0;
     gDispatchDataLogs = 0;
     gCurrentThreadLogCount = 0;
+    gShaderDumpFilesSaved = 0;
+    gShaderHexDumpLogs = 0;
+    gSeenDispatchDataHashes.clear();
+    gSeenMtlLibHashes.clear();
+    gNsLogRepeatCounts.clear();
 }
 
 std::string formatGuestVfsSummary() {
@@ -1750,7 +1798,16 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         std::string fmt;
         readObjcStrOrCFStr(ctx, st.x[0], fmt);
         const std::string msg = formatObjcStringWithStackArgs(ctx, fmt);
-        logHle(ctx, "HLE _NSLog: \"" + msg + "\"");
+        uint64_t& seen = gNsLogRepeatCounts[msg];
+        seen++;
+        if (seen <= 3u) {
+            logHle(ctx, "HLE _NSLog: \"" + msg + "\"");
+        } else if (seen == 4u) {
+            logHle(ctx, "HLE _NSLog: \"" + msg + "\" (further exact repeats suppressed)");
+            ctx.nsLogSuppressedCount++;
+        } else {
+            ctx.nsLogSuppressedCount++;
+        }
         ctx.cpu.resumeFromShim(0);
         return true;
     }
@@ -1839,9 +1896,12 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             "NSOperationQueue", "NSTimer", "NSValue", "UIImage", "UIFont",
             "NSObject", "NSError",
             "MTLDevice", "MTLTextureDescriptor", "MTLRenderPassDescriptor",
-            "MTLRenderPipelineDescriptor", "MTLSamplerDescriptor",
+            "MTLRenderPipelineDescriptor", "MTLRenderPipelineColorAttachmentDescriptorArray",
+            "MTLRenderPipelineColorAttachmentDescriptor", "MTLSamplerDescriptor",
             "MTLDepthStencilDescriptor", "MTLStencilDescriptor",
-            "MTLVertexDescriptor", "MTLCompileOptions", "MTLCaptureManager"
+            "MTLVertexDescriptor", "MTLVertexAttributeDescriptorArray",
+            "MTLVertexAttributeDescriptor", "MTLVertexBufferLayoutDescriptorArray",
+            "MTLVertexBufferLayoutDescriptor", "MTLCompileOptions", "MTLCaptureManager"
         };
         for (const char* cls : kSupportedClasses) {
             if (name == cls) {
@@ -1979,16 +2039,17 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     }
                 }
             }
-            if (gDispatchDataLogs < 12u || !mtlbTag.empty()) {
-                if (gDispatchDataLogs < 16u) {
-                    gDispatchDataLogs++;
-                    std::ostringstream ds;
-                    ds << "HLE _dispatch_data_create(src=0x" << std::hex << srcPtr
-                       << " size=" << std::dec << size << "B"
-                       << " dtor=0x" << std::hex << destructor << std::dec << ")"
-                       << mtlbTag << ": " << formatBytePeek(bytes, nBytes, 32u);
-                    logHle(ctx, ds.str());
-                }
+            const uint64_t dHash = fnv1aHashBytes(bytes, nBytes);
+            const bool isNewHash = gSeenDispatchDataHashes.insert(dHash).second;
+            if (isNewHash && (gDispatchDataLogs < 12u || !mtlbTag.empty()) && gDispatchDataLogs < 20u) {
+                gDispatchDataLogs++;
+                std::ostringstream ds;
+                ds << "HLE _dispatch_data_create(src=0x" << std::hex << srcPtr
+                   << " size=" << std::dec << size << "B"
+                   << " h=0x" << std::hex << dHash
+                   << " dtor=0x" << destructor << std::dec << ")"
+                   << mtlbTag << ": " << formatBytePeek(bytes, nBytes, 32u);
+                logHle(ctx, ds.str());
             }
         }
         ctx.cpu.resumeFromShim(obj);
@@ -6213,12 +6274,18 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
     }
     if (clsName == "MTLTexture" || clsName == "MTLTextureDescriptor" ||
         clsName == "MTLRenderPassDescriptor" || clsName == "MTLRenderPipelineDescriptor" ||
+        clsName == "MTLRenderPipelineColorAttachmentDescriptorArray" ||
+        clsName == "MTLRenderPipelineColorAttachmentDescriptor" ||
         clsName == "MTLRenderPassColorAttachmentDescriptorArray" ||
         clsName == "MTLRenderPassColorAttachmentDescriptor" ||
         clsName == "MTLRenderPassDepthAttachmentDescriptor" ||
         clsName == "MTLRenderPassStencilAttachmentDescriptor" ||
         clsName == "MTLSamplerDescriptor" || clsName == "MTLDepthStencilDescriptor" ||
         clsName == "MTLStencilDescriptor" || clsName == "MTLVertexDescriptor" ||
+        clsName == "MTLVertexAttributeDescriptorArray" ||
+        clsName == "MTLVertexAttributeDescriptor" ||
+        clsName == "MTLVertexBufferLayoutDescriptorArray" ||
+        clsName == "MTLVertexBufferLayoutDescriptor" ||
         clsName == "MTLCompileOptions" || clsName == "MTLCaptureManager" ||
         clsName == "MTLDepthStencilState" || clsName == "MTLSamplerState" ||
         clsName == "NSError") {
@@ -9971,17 +10038,72 @@ bool tryHandleExtendedObjcMsgSend(
                         }
                     }
                     detail = "data(" + std::to_string(len) + "B)";
+                    bool shouldLogLib = (ctx.mtlNewLibraryCount <= 6u);
                     if (dataPtr != 0ULL && len > 0ULL && inGuestRange(dataPtr, len, memSize)) {
                         const uint8_t* ptr = mem + dataPtr;
                         const size_t nBytes = static_cast<size_t>(len);
+                        const uint64_t lHash = fnv1aHashBytes(ptr, nBytes);
+                        const bool isUniq = gSeenMtlLibHashes.insert(lHash).second;
                         const MetalLibrarySummary lib = inspectMetalLibraryBuffer(ptr, nBytes, "newLibraryWithData");
+                        if (isUniq) {
+                            ctx.mtlUniqLibraryCount++;
+                            ctx.mtlUniqLibraryBytes += len;
+                            shouldLogLib = (ctx.mtlUniqLibraryCount <= 16u);
+                        } else {
+                            shouldLogLib = false;
+                        }
                         if (lib.valid) {
                             gCacheMtlbHits++;
                             libAudit = formatMetalLibSummary(lib);
+                            if (isUniq && gShaderHexDumpLogs < 6u) {
+                                gShaderHexDumpLogs++;
+                                std::ostringstream hd;
+                                hd << "HLE MTLB#" << gShaderHexDumpLogs
+                                   << " h=0x" << std::hex << lHash << std::dec
+                                   << " sz=" << nBytes << "B"
+                                   << " hdr=" << formatHexOnly(ptr, nBytes, 88u);
+                                logHle(ctx, hd.str());
+                                if (lib.funcListOffset < nBytes) {
+                                    std::ostringstream fl;
+                                    fl << "HLE MTLB#" << gShaderHexDumpLogs
+                                       << " fl@0x" << std::hex << lib.funcListOffset << std::dec
+                                       << ": " << formatBytePeek(ptr + lib.funcListOffset, nBytes - static_cast<size_t>(lib.funcListOffset), 64u);
+                                    logHle(ctx, fl.str());
+                                }
+                                if (lib.bitcodeOffset < nBytes) {
+                                    std::ostringstream bc;
+                                    bc << "HLE MTLB#" << gShaderHexDumpLogs
+                                       << " bc@0x" << std::hex << lib.bitcodeOffset << std::dec
+                                       << ": " << formatHexOnly(ptr + lib.bitcodeOffset, nBytes - static_cast<size_t>(lib.bitcodeOffset), 32u);
+                                    logHle(ctx, bc.str());
+                                }
+                                if (gShaderDumpFilesSaved < 4u && nBytes <= 1024u * 1024u) {
+                                    const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
+                                    if (!tmpDir.empty()) {
+                                        const std::string outPath = tmpDir + "shader_dump_" + std::to_string(gShaderDumpFilesSaved + 1u) + ".metallib";
+                                        FILE* fp = std::fopen(outPath.c_str(), "wb");
+                                        if (fp) {
+                                            const size_t written = std::fwrite(ptr, 1u, nBytes, fp);
+                                            std::fclose(fp);
+                                            if (written == nBytes) {
+                                                gShaderDumpFilesSaved++;
+                                                logHle(ctx, "HLE MTLB saved -> " + outPath + " (" + std::to_string(nBytes) + "B)");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             libAudit = " [non-MTLB: " + formatBytePeek(ptr, nBytes, 32u) + "]";
                         }
                     }
+                    if (shouldLogLib) {
+                        logHle(ctx, "HLE [MTLDevice " + selStr +
+                               (detail.empty() ? "" : " \"" + detail + "\"") +
+                               "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+                    }
+                    ctx.cpu.resumeFromShim(0);
+                    return true;
                 }
                 if (ctx.mtlNewLibraryCount <= 16u) {
                     logHle(ctx, "HLE [MTLDevice " + selStr +
@@ -10284,15 +10406,165 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
+    if (instCls == "MTLRenderPipelineColorAttachmentDescriptorArray") {
+        if (selStr == "objectAtIndexedSubscript:" || selStr == "objectAtIndex:") {
+            const std::string key = "c" + std::to_string(st.x[2] & 15ULL);
+            uint64_t att = 0;
+            if (!ctx.runtime.getObjProp(rx, key, att) || att == 0) {
+                att = ctx.runtime.createObjectInstance("MTLRenderPipelineColorAttachmentDescriptor", 0);
+                ctx.runtime.setObjProp(rx, key, att);
+            }
+            ctx.cpu.resumeFromShim(att);
+            return true;
+        }
+        if (selStr == "setObject:atIndexedSubscript:") {
+            const std::string key = "c" + std::to_string(st.x[3] & 15ULL);
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLVertexAttributeDescriptorArray") {
+        if (selStr == "objectAtIndexedSubscript:" || selStr == "objectAtIndex:") {
+            const std::string key = "a" + std::to_string(st.x[2] & 31ULL);
+            uint64_t att = 0;
+            if (!ctx.runtime.getObjProp(rx, key, att) || att == 0) {
+                att = ctx.runtime.createObjectInstance("MTLVertexAttributeDescriptor", 0);
+                ctx.runtime.setObjProp(rx, key, att);
+            }
+            ctx.cpu.resumeFromShim(att);
+            return true;
+        }
+        if (selStr == "setObject:atIndexedSubscript:") {
+            const std::string key = "a" + std::to_string(st.x[3] & 31ULL);
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLVertexBufferLayoutDescriptorArray") {
+        if (selStr == "objectAtIndexedSubscript:" || selStr == "objectAtIndex:") {
+            const std::string key = "l" + std::to_string(st.x[2] & 31ULL);
+            uint64_t lay = 0;
+            if (!ctx.runtime.getObjProp(rx, key, lay) || lay == 0) {
+                lay = ctx.runtime.createObjectInstance("MTLVertexBufferLayoutDescriptor", 0);
+                ctx.runtime.setObjProp(rx, key, lay);
+            }
+            ctx.cpu.resumeFromShim(lay);
+            return true;
+        }
+        if (selStr == "setObject:atIndexedSubscript:") {
+            const std::string key = "l" + std::to_string(st.x[3] & 31ULL);
+            ctx.runtime.setObjProp(rx, key, st.x[2]);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLRenderPipelineDescriptor") {
+        if (selStr == "colorAttachments") {
+            uint64_t arr = 0;
+            if (!ctx.runtime.getObjProp(rx, "colorAttachments", arr) || arr == 0) {
+                arr = ctx.runtime.createObjectInstance("MTLRenderPipelineColorAttachmentDescriptorArray", 0);
+                ctx.runtime.setObjProp(rx, "colorAttachments", arr);
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "reset") {
+            static const char* kResetKeys[] = {
+                "colorAttachments", "vertexFunction", "fragmentFunction",
+                "vertexDescriptor", "depthAttachmentPixelFormat",
+                "stencilAttachmentPixelFormat", "sampleCount", "rasterSampleCount",
+                "alphaToCoverageEnabled", "alphaToOneEnabled",
+                "rasterizationEnabled", "label", "inputPrimitiveTopology"
+            };
+            for (const char* k : kResetKeys) {
+                ctx.runtime.setObjProp(rx, k, 0ULL);
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
+    if (instCls == "MTLVertexDescriptor") {
+        if (selStr == "attributes") {
+            uint64_t arr = 0;
+            if (!ctx.runtime.getObjProp(rx, "attributes", arr) || arr == 0) {
+                arr = ctx.runtime.createObjectInstance("MTLVertexAttributeDescriptorArray", 0);
+                ctx.runtime.setObjProp(rx, "attributes", arr);
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "layouts") {
+            uint64_t arr = 0;
+            if (!ctx.runtime.getObjProp(rx, "layouts", arr) || arr == 0) {
+                arr = ctx.runtime.createObjectInstance("MTLVertexBufferLayoutDescriptorArray", 0);
+                ctx.runtime.setObjProp(rx, "layouts", arr);
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "reset") {
+            ctx.runtime.setObjProp(rx, "attributes", 0ULL);
+            ctx.runtime.setObjProp(rx, "layouts", 0ULL);
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+    }
+
     if (instCls == "MTLTexture" || instCls == "MTLTextureDescriptor" ||
         instCls == "MTLRenderPassDescriptor" || instCls == "MTLRenderPipelineDescriptor" ||
+        instCls == "MTLRenderPipelineColorAttachmentDescriptor" ||
         instCls == "MTLRenderPassColorAttachmentDescriptor" ||
         instCls == "MTLRenderPassDepthAttachmentDescriptor" ||
         instCls == "MTLRenderPassStencilAttachmentDescriptor" ||
         instCls == "MTLSamplerDescriptor" || instCls == "MTLDepthStencilDescriptor" ||
         instCls == "MTLStencilDescriptor" || instCls == "MTLVertexDescriptor" ||
+        instCls == "MTLVertexAttributeDescriptor" || instCls == "MTLVertexBufferLayoutDescriptor" ||
         instCls == "MTLCompileOptions" || instCls == "MTLCaptureManager" ||
         instCls == "MTLDepthStencilState" || instCls == "MTLSamplerState") {
+        if (instCls == "MTLTexture" &&
+            (selStr == "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:" ||
+             selStr == "replaceRegion:mipmapLevel:withBytes:bytesPerRow:")) {
+            ctx.mtlTextureUploadCount++;
+            if (ctx.mtlTextureUploadCount <= 6u) {
+                uint64_t fmt = 0, tw = 0, th = 0;
+                ctx.runtime.getObjProp(rx, "pixelFormat", fmt);
+                ctx.runtime.getObjProp(rx, "width", tw);
+                ctx.runtime.getObjProp(rx, "height", th);
+                uint64_t rw = 0, rh = 0, rd = 0;
+                if (inGuestRange(st.x[2], 48u, memSize)) {
+                    std::memcpy(&rw, mem + st.x[2] + 24u, 8);
+                    std::memcpy(&rh, mem + st.x[2] + 32u, 8);
+                    std::memcpy(&rd, mem + st.x[2] + 40u, 8);
+                }
+                const bool hasSlice = (selStr.find("slice:") != std::string::npos);
+                const uint64_t mip = st.x[3];
+                const uint64_t slice = hasSlice ? st.x[4] : 0ULL;
+                const uint64_t pxPtr = hasSlice ? st.x[5] : st.x[4];
+                const uint64_t bpr = hasSlice ? st.x[6] : st.x[5];
+                std::ostringstream ts;
+                ts << "HLE [MTLTexture replaceRegion tex=" << tw << "x" << th
+                   << " fmt=" << fmt << " reg=" << rw << "x" << rh << "x" << rd
+                   << " mip=" << mip << " sl=" << slice << " bpr=" << bpr << "]";
+                if (pxPtr != 0ULL && inGuestRange(pxPtr, 16u, memSize)) {
+                    ts << " px=" << formatHexOnly(mem + pxPtr, 16u, 16u);
+                }
+                logHle(ctx, ts.str());
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (instCls == "MTLTexture" &&
             (selStr == "newTextureViewWithPixelFormat:" ||
              selStr == "newTextureViewWithPixelFormat:textureType:levels:slices:")) {

@@ -2055,6 +2055,104 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 45. REV16 / REV32 / REV64 (32/64-bit, 0x5AC00400..0xDAC00C00)
+        if ((insn & 0x7FFFF000u) == 0x5AC00000u) {
+            const uint32_t opc = (insn >> 10) & 0x3u;
+            if (opc != 0u) {
+                const bool sf = (insn & 0x80000000u) != 0;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                uint64_t val = (rn < 31u) ? x[rn] : 0ULL;
+                uint64_t res = 0ULL;
+                if (opc == 1u) { // REV16
+                    if (sf) {
+                        res = ((val >> 8) & 0x00FF00FF00FF00FFULL) |
+                              ((val & 0x00FF00FF00FF00FFULL) << 8);
+                    } else {
+                        const uint32_t w = static_cast<uint32_t>(val);
+                        res = static_cast<uint64_t>(((w >> 8) & 0x00FF00FFu) | ((w & 0x00FF00FFu) << 8));
+                    }
+                } else if (opc == 2u) { // REV32
+                    if (sf) {
+                        const uint32_t lo = __builtin_bswap32(static_cast<uint32_t>(val));
+                        const uint32_t hi = __builtin_bswap32(static_cast<uint32_t>(val >> 32));
+                        res = static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+                    } else {
+                        res = static_cast<uint64_t>(__builtin_bswap32(static_cast<uint32_t>(val)));
+                    }
+                } else { // REV (64-bit) / REV (32-bit)
+                    res = sf ? __builtin_bswap64(val)
+                             : static_cast<uint64_t>(__builtin_bswap32(static_cast<uint32_t>(val)));
+                }
+                if (rd < 31u) x[rd] = res;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 46. LDARB / LDARH / LDAR / STLRB / STLRH / STLR (acquire/release scalar memory ops)
+        if ((insn & 0x3FFFFC00u) == 0x08DFFC00u || (insn & 0x3FFFFC00u) == 0x089FFC00u) {
+            const uint32_t sz = (insn >> 30) & 0x3u;
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const size_t width = size_t{1} << sz;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t addr = (rn == 31u) ? sp : x[rn];
+            if (addr <= memSize && memSize - addr >= width && (isLoad || addr >= 0x1000ULL)) {
+                if (isLoad) {
+                    uint64_t val = 0ULL;
+                    std::memcpy(&val, mem + addr, width);
+                    if (rt < 31u) x[rt] = val;
+                } else {
+                    const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                    std::memcpy(mem + addr, &val, width);
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 47. FMUL / FDIV / FADD / FSUB scalar (S/D, matching fallback IEEE-754 path verbatim)
+        if ((insn & 0xFFA00C00u) == 0x1E200800u && ((insn >> 12) & 0xFu) <= 3u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const uint32_t op = (insn >> 12) & 0x3u;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            if (isD) {
+                double a = 0.0, b = 0.0;
+                std::memcpy(&a, &v[rn].lo, 8);
+                std::memcpy(&b, &v[rm].lo, 8);
+                const double r = (op == 0u) ? (a * b)
+                               : (op == 1u) ? (a / b)
+                               : (op == 2u) ? (a + b)
+                                            : (a - b);
+                v[rd].hi = 0ULL;
+                std::memcpy(&v[rd].lo, &r, 8);
+            } else {
+                float a = 0.0f, b = 0.0f;
+                const uint32_t al = static_cast<uint32_t>(v[rn].lo);
+                const uint32_t bl = static_cast<uint32_t>(v[rm].lo);
+                std::memcpy(&a, &al, 4);
+                std::memcpy(&b, &bl, 4);
+                const double da = static_cast<double>(a);
+                const double db = static_cast<double>(b);
+                const float r = static_cast<float>((op == 0u) ? (da * db)
+                                                 : (op == 1u) ? (da / db)
+                                                 : (op == 2u) ? (da + db)
+                                                              : (da - db));
+                uint32_t rl = 0u;
+                std::memcpy(&rl, &r, 4);
+                v[rd].hi = 0ULL;
+                v[rd].lo = rl;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {
