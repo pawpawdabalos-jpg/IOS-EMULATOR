@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -481,7 +482,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r59 (coop-rr-v59 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r60 (coop-rr-v60 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -669,7 +670,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v59 | budget=640M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=250 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b640=ON | dl250=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON\n";
+    out += "EngineRev: coop-rr-v60 | budget=1000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1344,7 +1345,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int spawnedThreadCount = 0;
     constexpr int kMaxSpawnedThreads = 2;
     int displayLinkTickCount = 0;
-    constexpr int kMaxDisplayLinkTicks = 250;
+    constexpr int kMaxDisplayLinkTicks = 350;
     bool vcmainLoopActive = false;
     size_t mtxContendLogCount = 0;
     size_t mainMtxSwitchCount = 0;
@@ -1368,13 +1369,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t pthreadWaitCount = 0;
     size_t sleepYieldCount = 0;
     size_t timeQueryCount = 0;
-    std::unordered_map<uint32_t, uint64_t> mainSymCounts;
+    std::vector<uint64_t> mainSymCounts(img.chainedImports.size(), 0ULL);
     struct PageSample {
         uint64_t page = 0;
         uint32_t hits = 0;
     };
     std::array<PageSample, 128> pageSamples{};
     std::unordered_map<uint64_t, uint32_t> hot6cSamples;
+    uint32_t pageSampleTick = 0;
     size_t pageSampleTotal = 0;
     size_t pageSampleOverflow = 0;
     std::vector<uint64_t> callReturnStack;
@@ -1519,7 +1521,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    const int limit = maxSteps > 0 && maxSteps <= 640000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 1000000000 ? maxSteps : 4096;
 
     // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
     bool inInitPhase = !mapRep.initFuncOffsets.empty();
@@ -2801,6 +2803,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         kHotPthreadMutexUnlock = 4,
         kHotPthreadGetSpecific = 5,
         kHotMachThreadSelf = 6,
+        kHotGettimeofday = 7,
     };
     std::vector<uint8_t> hotSymTags(img.chainedImports.size(), kHotNone);
     for (size_t i = 0; i < img.chainedImports.size(); ++i) {
@@ -2815,6 +2818,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             else if (nm == "_pthread_getspecific") hotSymTags[i] = kHotPthreadGetSpecific;
         } else if (c1 == 'm' && nm == "_mach_thread_self") {
             hotSymTags[i] = kHotMachThreadSelf;
+        } else if (c1 == 'g' && nm == "_gettimeofday") {
+            hotSymTags[i] = kHotGettimeofday;
         }
     }
 
@@ -2990,26 +2995,28 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             }
             const int remMain = std::max(1, limit - (mainStepsExecuted + workerStepsTotal));
             const uint32_t sliceCap = static_cast<uint32_t>(std::min(4096, remMain));
-            const uint64_t samplePage = gCpu.state().pc & ~0xFFFULL;
-            pageSampleTotal++;
-            bool found = false;
-            for (auto& ps : pageSamples) {
-                if (ps.hits == 0) {
-                    ps.page = samplePage;
-                    ps.hits = 1;
-                    found = true;
-                    break;
+            if ((pageSampleTick++ & 15u) == 0u) {
+                const uint64_t curPcSample = gCpu.state().pc;
+                const uint64_t samplePage = curPcSample & ~0xFFFULL;
+                pageSampleTotal++;
+                bool found = false;
+                for (auto& ps : pageSamples) {
+                    if (ps.hits == 0) {
+                        ps.page = samplePage;
+                        ps.hits = 1;
+                        found = true;
+                        break;
+                    }
+                    if (ps.page == samplePage) {
+                        ps.hits++;
+                        found = true;
+                        break;
+                    }
                 }
-                if (ps.page == samplePage) {
-                    ps.hits++;
-                    found = true;
-                    break;
+                if (!found) pageSampleOverflow++;
+                if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
+                    hot6cSamples[curPcSample & ~0x3FULL]++;
                 }
-            }
-            if (!found) pageSampleOverflow++;
-            const uint64_t curPcSample = gCpu.state().pc;
-            if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
-                hot6cSamples[curPcSample & ~0x3FULL]++;
             }
             const uint32_t done = gCpu.runFastSlice(
                 sliceCap, tailPcRing.data(), tailInsnRing.data(),
@@ -3272,6 +3279,28 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 if (hotTag == kHotMachThreadSelf) {
                                     if (!inInitPhase) mainSymCounts[ordinal]++;
                                     gCpu.resumeFromShim(hleCtx.currentMachThreadId);
+                                    continue;
+                                }
+                                if (hotTag == kHotGettimeofday) {
+                                    if (!inInitPhase) {
+                                        mainSymCounts[ordinal]++;
+                                        timeQueryCount++;
+                                        if (activeCoopIdx < 0) mainGetTimeCalls++; else wkGetTimeCalls++;
+                                    }
+                                    struct timeval tv{};
+                                    ::gettimeofday(&tv, nullptr);
+                                    const uint64_t tvPtr = gCpu.state().x[0];
+                                    if (tvPtr != 0 && tvPtr <= gCpu.memorySize() &&
+                                        gCpu.memorySize() - tvPtr >= 16u) {
+                                        const int64_t sec = static_cast<int64_t>(tv.tv_sec);
+                                        const int32_t usec = static_cast<int32_t>(tv.tv_usec);
+                                        const int32_t pad = 0;
+                                        uint8_t* dst = gCpu.memoryBase() + tvPtr;
+                                        std::memcpy(dst, &sec, 8);
+                                        std::memcpy(dst + 8, &usec, 4);
+                                        std::memcpy(dst + 12, &pad, 4);
+                                    }
+                                    gCpu.resumeFromShim(0);
                                     continue;
                                 }
                                 if (hotTag == kHotPthreadGetSpecific) {
@@ -5288,8 +5317,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             out += h6s.str();
         }
     }
-    if (!mainSymCounts.empty()) {
-        std::vector<std::pair<uint32_t, uint64_t>> symVec(mainSymCounts.begin(), mainSymCounts.end());
+    std::vector<std::pair<uint32_t, uint64_t>> symVec;
+    for (size_t i = 0; i < mainSymCounts.size(); ++i) {
+        if (mainSymCounts[i] > 0) {
+            symVec.emplace_back(static_cast<uint32_t>(i), mainSymCounts[i]);
+        }
+    }
+    if (!symVec.empty()) {
         std::sort(symVec.begin(), symVec.end(), [](const auto& a, const auto& b) {
             return a.second > b.second;
         });
