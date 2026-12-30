@@ -162,6 +162,8 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    rans318fAccelCalls_ = 0;
+    rans318fAccelBytes_ = 0;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -183,6 +185,8 @@ void Arm64Engine::shutdown() {
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    rans318fAccelCalls_ = 0;
+    rans318fAccelBytes_ = 0;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -207,6 +211,8 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    rans318fAccelCalls_ = 0;
+    rans318fAccelBytes_ = 0;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -471,6 +477,213 @@ uint32_t Arm64Engine::runFastSlice(
                         lzCopyAccelBytes_ += totalBytes;
                         continue;
                     }
+                }
+            }
+        }
+
+        // 0c. Exact bit-for-bit native super-loop for guest 2-stream 15-bit rANS 4-bit nibble literal decoder (0x318f3e8..0x318f6a0)
+        if (__builtin_expect(pc == 0x318f3e8ULL && insn == 0x8b0d0189u && x[16] == 0x22ULL &&
+                             0x318f6a4ULL <= memSize, 0)) {
+            uint32_t s1 = 0u, s2 = 0u, s3 = 0u, s4 = 0u, s5 = 0u, s6 = 0u, s7 = 0u;
+            std::memcpy(&s1, mem + 0x318f430ULL, 4);
+            std::memcpy(&s2, mem + 0x318f4c8ULL, 4);
+            std::memcpy(&s3, mem + 0x318f524ULL, 4);
+            std::memcpy(&s4, mem + 0x318f644ULL, 4);
+            std::memcpy(&s5, mem + 0x318f650ULL, 4);
+            std::memcpy(&s6, mem + 0x318f664ULL, 4);
+            std::memcpy(&s7, mem + 0x318f6a0ULL, 4);
+            if (s1 == 0x3cc20da1u && s2 == 0xad0009a1u && s3 == 0xad400961u &&
+                s4 == 0x380016e8u && s5 == 0xb8b97919u && s6 == 0xeb0002dfu &&
+                s7 == 0x54ffea43u) {
+                uint16_t v5h[8], v6h[8], v7h[8];
+                std::memcpy(v5h, &v[5], 16);
+                std::memcpy(v6h, &v[6], 16);
+                std::memcpy(v7h, &v[7], 16);
+                constexpr uint64_t kNextStateTable = 0xa5c23a0ULL;
+                constexpr uint32_t kMaxBurst = 8192u;
+                uint64_t decoded = 0ULL;
+                uint64_t exitPc = 0x318f3e8ULL;
+                uint64_t rX22 = x[22], rX23 = x[23], rX24 = x[24], rX27 = x[27];
+                uint64_t rX21 = x[21], rX19 = x[19], rX25 = x[25], rX26 = x[26], rX28 = x[28];
+                uint64_t rX8 = x[8], rX9 = x[9], rX10 = x[10], rX11 = x[11], rX12 = x[12], rX13 = x[13];
+                const uint64_t rX0 = x[0], rX20 = x[20], rX29 = x[29];
+                uint64_t lastX14 = x[14], lastX15 = x[15], lastX16 = x[16];
+                uint64_t lastPstate = pstate;
+                bool touchedSimd = false;
+                uint16_t lastCdf1[8]{}, lastCdf2[8]{}, lastM0[8]{}, lastM1[8]{}, lastV4[8]{};
+
+                auto decodeNibble = [&](uint64_t cdfAddr, uint64_t state,
+                                        uint64_t& outNewState, uint64_t& outSym) -> bool {
+                    uint16_t cdf[17];
+                    std::memcpy(cdf, mem + cdfAddr, sizeof(cdf));
+                    const uint32_t freq = static_cast<uint32_t>(state & 0x7FFFULL);
+                    const uint64_t gt4 = (cdf[4] > freq) ? 0ULL : 1ULL;
+                    const uint64_t x16_1 = (cdf[4] <= freq) ? 2ULL : 1ULL;
+                    uint64_t q = (cdf[8] > freq) ? gt4 : x16_1;
+                    q = (cdf[12] > freq) ? q : (q + 1ULL);
+                    const uint64_t b = q << 2;
+                    const uint64_t bit0 = (cdf[b + 1u] > freq) ? 0ULL : 1ULL;
+                    uint64_t sym = (q << 2) | bit0;
+                    sym = (cdf[b + 2u] > freq) ? sym : (sym + 1ULL);
+                    sym = (cdf[b + 3u] > freq) ? sym : (sym + 1ULL);
+                    const uint32_t loCdf = cdf[sym];
+                    const uint32_t hiCdf = cdf[sym + 1u];
+                    const uint32_t symFreq = hiCdf - loCdf;
+                    uint16_t d0[8], d1[8];
+                    for (int k = 0; k < 8; ++k) {
+                        const uint16_t mk0 = (cdf[k] > freq) ? 0xFFFFu : 0x0000u;
+                        const uint16_t m0 = static_cast<uint16_t>(mk0 & v5h[k]);
+                        const uint16_t sub0 = static_cast<uint16_t>(v6h[k] - cdf[k]);
+                        const uint16_t add0 = static_cast<uint16_t>(sub0 + m0);
+                        d0[k] = static_cast<uint16_t>(cdf[k] + static_cast<uint16_t>(static_cast<int16_t>(add0) >> 7));
+
+                        const uint16_t mk1 = (cdf[8 + k] > freq) ? 0xFFFFu : 0x0000u;
+                        const uint16_t m1 = static_cast<uint16_t>(mk1 & v5h[k]);
+                        const uint16_t sub1 = static_cast<uint16_t>(v7h[k] - cdf[8 + k]);
+                        const uint16_t add1 = static_cast<uint16_t>(sub1 + m1);
+                        d1[k] = static_cast<uint16_t>(cdf[8 + k] + static_cast<uint16_t>(static_cast<int16_t>(add1) >> 7));
+
+                        lastM0[k] = add1;
+                        lastM1[k] = sub1;
+                        lastV4[k] = sub0;
+                        lastCdf1[k] = d0[k];
+                        lastCdf2[k] = d1[k];
+                    }
+                    touchedSimd = true;
+                    std::memcpy(mem + cdfAddr, d0, 16);
+                    std::memcpy(mem + cdfAddr + 16u, d1, 16);
+                    uint64_t ns = static_cast<uint64_t>(symFreq) * (state >> 15) +
+                                  (static_cast<uint64_t>(freq) - static_cast<uint64_t>(loCdf));
+                    if ((ns >> 31) == 0ULL) {
+                        uint32_t word = 0u;
+                        std::memcpy(&word, mem + rX22, 4);
+                        rX22 += 4ULL;
+                        ns = (ns << 32) | static_cast<uint64_t>(word);
+                    }
+                    outNewState = ns;
+                    outSym = sym;
+                    return true;
+                };
+
+                while (decoded < kMaxBurst) {
+                    const uint64_t hiPred = rX8 >> 4;
+                    const uint64_t loPred = rX8 & 0xFULL;
+                    const uint64_t ctxBase = rX20 + (rX21 & 3ULL) * 0x660ULL + 0x20ULL;
+                    const uint64_t cdf1Addr = ctxBase + hiPred * 0x22ULL;
+                    const uint64_t maxCdf2Addr = ctxBase + 15ULL * 0x22ULL + 0x440ULL;
+                    const uint64_t tableAddr = static_cast<uint64_t>(
+                        static_cast<int64_t>(kNextStateTable) + static_cast<int64_t>(rX25) * 4LL);
+                    // Pre-validate all reads/writes for atomic iteration execution.
+                    if (__builtin_expect(
+                            rX10 < 0x1000ULL || rX10 > memSize || memSize - rX10 < 2u ||
+                            rX22 > memSize || memSize - rX22 < 12u ||
+                            rX23 < 0x1000ULL || rX23 > memSize || memSize - rX23 < 1u ||
+                            cdf1Addr < 0x1000ULL || cdf1Addr > memSize || memSize - cdf1Addr < 34u ||
+                            ctxBase < 0x1000ULL || maxCdf2Addr > memSize || memSize - maxCdf2Addr < 34u ||
+                            tableAddr > memSize || memSize - tableAddr < 4u, 0)) {
+                        exitPc = 0x318f3e8ULL;
+                        break;
+                    }
+                    // 1. Is-literal probability update + renorm (0x318f3e8..0x318f410)
+                    uint64_t newRansA = rX12 + rX13;
+                    const uint32_t newProb = static_cast<uint32_t>(rX11) +
+                                             ((0x2000u - static_cast<uint32_t>(rX11)) >> 5);
+                    const uint16_t prob16 = static_cast<uint16_t>(newProb);
+                    std::memcpy(mem + rX10, &prob16, 2);
+                    if ((newRansA >> 31) == 0ULL) {
+                        uint32_t word = 0u;
+                        std::memcpy(&word, mem + rX22, 4);
+                        rX22 += 4ULL;
+                        newRansA = (newRansA << 32) | static_cast<uint64_t>(word);
+                    }
+                    // 2. High-nibble rANS decode (0x318f414..0x318f4ec)
+                    uint64_t newRansB = 0ULL;
+                    uint64_t hiSym = 0ULL;
+                    decodeNibble(cdf1Addr, rX27, newRansB, hiSym);
+                    // 3. Low-nibble rANS decode (0x318f4f0..0x318f5dc)
+                    const uint64_t cdf2Addr = (hiPred == hiSym)
+                        ? (ctxBase + loPred * 0x22ULL + 0x220ULL)
+                        : (ctxBase + hiSym * 0x22ULL + 0x440ULL);
+                    uint64_t newRansA2 = 0ULL;
+                    uint64_t loSym = 0ULL;
+                    decodeNibble(cdf2Addr, newRansA, newRansA2, loSym);
+                    // 4. Emit literal byte + update state/counters (0x318f640..0x318f660)
+                    mem[rX23] = static_cast<uint8_t>((loSym | (hiSym << 4)) & 0xFFu);
+                    rX23 += 1ULL;
+                    int32_t nextSt = 0;
+                    std::memcpy(&nextSt, mem + tableAddr, 4);
+                    rX25 = static_cast<uint64_t>(static_cast<int64_t>(nextSt));
+                    rX21 += 1ULL;
+                    rX19 += 1ULL;
+                    rX26 += 1ULL;
+                    rX28 += 1ULL;
+                    rX24 = newRansB;
+                    rX27 = newRansA2;
+                    rX8 = loSym;
+                    rX9 = newRansA;
+                    rX10 = hiSym;
+                    lastX14 = cdf2Addr;
+                    lastX15 = 0ULL;
+                    lastX16 = 0x22ULL;
+                    decoded++;
+                    // 5. Refill check (0x318f664..0x318f668)
+                    setAddSubFlags(lastPstate, true, true, rX22, rX0, rX22 - rX0);
+                    if (rX22 >= rX0) {
+                        exitPc = 0x318f5e4ULL;
+                        break;
+                    }
+                    // 6. Next-iteration match/literal flag check (0x318f66c..0x318f6a0)
+                    const uint64_t fpOff = rX29 - 192ULL;
+                    if (__builtin_expect(fpOff > memSize || memSize - fpOff < 4u, 0)) {
+                        exitPc = 0x318f66cULL;
+                        break;
+                    }
+                    uint32_t matchDist = 0u;
+                    std::memcpy(&matchDist, mem + fpOff, 4);
+                    const uint64_t predAddr = rX23 - static_cast<uint64_t>(matchDist);
+                    if (__builtin_expect(predAddr > memSize || memSize - predAddr < 1u, 0)) {
+                        exitPc = 0x318f66cULL;
+                        break;
+                    }
+                    rX8 = static_cast<uint64_t>(mem[predAddr]);
+                    rX9 = (rX21 & 7ULL) | (rX25 << 3);
+                    const uint64_t probAddr = rX20 + (rX9 << 1) + 0x19a0ULL;
+                    if (__builtin_expect(probAddr > memSize || memSize - probAddr < 2u, 0)) {
+                        exitPc = 0x318f66cULL;
+                        break;
+                    }
+                    uint16_t nextP = 0u;
+                    std::memcpy(&nextP, mem + probAddr, 2);
+                    rX10 = probAddr;
+                    rX11 = nextP;
+                    rX13 = rX24 & 0x1FFFULL;
+                    rX12 = rX11 * (rX24 >> 13);
+                    setAddSubFlags(lastPstate, true, true, rX13, rX11, rX13 - rX11);
+                    if (rX13 >= rX11) {
+                        exitPc = 0x318f6a4ULL;
+                        break;
+                    }
+                    exitPc = 0x318f3e8ULL;
+                }
+
+                if (decoded > 0ULL) {
+                    x[22] = rX22; x[23] = rX23; x[24] = rX24; x[27] = rX27;
+                    x[21] = rX21; x[19] = rX19; x[25] = rX25; x[26] = rX26; x[28] = rX28;
+                    x[8] = rX8; x[9] = rX9; x[10] = rX10; x[11] = rX11; x[12] = rX12; x[13] = rX13;
+                    x[14] = lastX14; x[15] = lastX15; x[16] = lastX16;
+                    pstate = lastPstate;
+                    if (touchedSimd) {
+                        std::memcpy(&v[0], lastM0, 16);
+                        std::memcpy(&v[1], lastCdf1, 16);
+                        std::memcpy(&v[2], lastCdf2, 16);
+                        std::memcpy(&v[3], lastM1, 16);
+                        std::memcpy(&v[4], lastV4, 16);
+                    }
+                    pc = exitPc;
+                    execCount++;
+                    rans318fAccelCalls_++;
+                    rans318fAccelBytes_ += decoded;
+                    continue;
                 }
             }
         }
@@ -1613,6 +1826,74 @@ uint32_t Arm64Engine::runFastSlice(
                 execCount++;
                 continue;
             }
+        }
+
+        // 34. LDRSW (unsigned immediate, sign-extending 32->64)
+        if ((insn & 0xFFC00000u) == 0xB9800000u) {
+            const uint64_t off = static_cast<uint64_t>((insn >> 10) & 0xFFFu) << 2;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = base + off;
+            if (__builtin_expect(addr > memSize || memSize - addr < 4u, 0)) {
+                goto fallback_step;
+            }
+            int32_t sval = 0;
+            std::memcpy(&sval, mem + addr, 4);
+            if (rt < 31u) x[rt] = static_cast<uint64_t>(static_cast<int64_t>(sval));
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 35. FMOV (GPR <-> FP: Wd/Sn, Sd/Wn, Xd/Dn, Dd/Xn)
+        if ((insn & 0x7FBEFC00u) == 0x1E260000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isD = (insn & 0x00400000u) != 0;
+            if (sf == isD) {
+                const bool toFp = (insn & 0x00010000u) != 0;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                if (toFp) {
+                    const uint64_t val = (rn < 31u) ? x[rn] : 0ULL;
+                    v[rd].lo = sf ? val : (val & 0xFFFFFFFFULL);
+                    v[rd].hi = 0ULL;
+                } else {
+                    const uint64_t val = sf ? v[rn].lo : (v[rn].lo & 0xFFFFFFFFULL);
+                    if (rd < 31u) x[rd] = val;
+                }
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 36. LSLV / LSRV / ASRV / RORV
+        if ((insn & 0x7FE0F000u) == 0x1AC02000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t op2 = (insn >> 10) & 0x3u;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint32_t maxBits = sf ? 64u : 32u;
+            const uint32_t sh = static_cast<uint32_t>(((rm < 31u) ? x[rm] : 0ULL) % maxBits);
+            uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+            if (!sf) lhs &= 0xFFFFFFFFULL;
+            uint64_t res = lhs;
+            if (op2 == 0u) res = lhs << sh;
+            else if (op2 == 1u) res = lhs >> sh;
+            else if (op2 == 2u) {
+                res = sf ? static_cast<uint64_t>(static_cast<int64_t>(lhs) >> sh)
+                         : static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(lhs) >> sh));
+            } else if (sh != 0u) {
+                res = (lhs >> sh) | (lhs << (maxBits - sh));
+            }
+            if (!sf) res &= 0xFFFFFFFFULL;
+            if (rd < 31u) x[rd] = res;
+            pc += 4u;
+            execCount++;
+            continue;
         }
 
     fallback_step:
