@@ -6602,9 +6602,42 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (rxBindCls == "NSTimer") {
             const uint64_t t = ctx.runtime.createObjectInstance("NSTimer", 0);
+            const double iv = ctx.cpu.getDoubleReg(0);
+            const uint64_t target = st.x[2];
+            const uint64_t selPtr = st.x[3];
+            const uint64_t userInfo = st.x[4];
+            const bool repeats = (st.x[5] & 1ULL) != 0ULL;
+            const bool scheduled = (selStr == "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:");
+            const std::string cbSel = readGuestCStr(mem, memSize, selPtr, 128);
             ctx.runtime.setObjProp(t, "valid", 1);
-            ctx.runtime.setObjDoubleProp(t, "interval", ctx.cpu.getDoubleReg(0));
-            logHle(ctx, "HLE [NSTimer " + selStr + "] -> instance");
+            ctx.runtime.setObjDoubleProp(t, "interval", iv);
+            ctx.runtime.setObjProp(t, "target", target);
+            ctx.runtime.setObjProp(t, "selector", selPtr);
+            ctx.runtime.setObjProp(t, "userInfo", userInfo);
+            ctx.runtime.setObjProp(t, "repeats", repeats ? 1ULL : 0ULL);
+            ctx.runtime.setObjProp(t, "scheduled", scheduled ? 1ULL : 0ULL);
+            if ((selStr == "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:" ||
+                 selStr == "timerWithTimeInterval:target:selector:userInfo:repeats:") &&
+                target != 0 && !cbSel.empty()) {
+                PendingTimerRecord tr;
+                tr.handle = t;
+                tr.target = target;
+                tr.selPtr = selPtr;
+                tr.selName = cbSel;
+                tr.userInfo = userInfo;
+                tr.intervalSec = iv;
+                tr.repeats = repeats;
+                tr.scheduled = scheduled;
+                tr.valid = true;
+                ctx.timers.push_back(tr);
+                if (scheduled) ctx.timerScheduleCount++;
+            }
+            std::ostringstream ts;
+            ts << "HLE [NSTimer " << selStr << "] iv=" << iv
+               << " tgt=0x" << std::hex << target << " sel=\"" << cbSel
+               << "\" rep=" << (repeats ? 1 : 0) << " sched=" << (scheduled ? 1 : 0)
+               << " ui=0x" << userInfo << std::dec << " -> 0x" << std::hex << t;
+            logHle(ctx, ts.str());
             ctx.cpu.resumeFromShim(t);
             return true;
         }
@@ -8629,7 +8662,17 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSTimer") {
-        if (selStr == "invalidate") { ctx.runtime.setObjProp(rx, "valid", 0); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "invalidate") {
+            ctx.runtime.setObjProp(rx, "valid", 0);
+            for (auto& tr : ctx.timers) {
+                if (tr.handle == rx && tr.valid) {
+                    tr.valid = false;
+                    ctx.timerInvalidateCount++;
+                }
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
         if (selStr == "isValid") {
             uint64_t v = 0; ctx.runtime.getObjProp(rx, "valid", v);
             ctx.cpu.resumeFromShim(v); return true;
@@ -8638,7 +8681,20 @@ bool tryHandleExtendedObjcMsgSend(
             double iv = 0.0; ctx.runtime.getObjDoubleProp(rx, "interval", iv);
             setDoubleRet(ctx, iv); return true;
         }
-        if (selStr == "fire" || selStr == "userInfo") { ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "userInfo") {
+            uint64_t ui = 0; ctx.runtime.getObjProp(rx, "userInfo", ui);
+            ctx.cpu.resumeFromShim(ui); return true;
+        }
+        if (selStr == "fire") {
+            for (auto& tr : ctx.timers) {
+                if (tr.handle == rx && tr.valid) {
+                    tr.scheduled = true;
+                    tr.fireNow = true;
+                }
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
     }
 
     if (instCls == "NSOperationQueue") {
@@ -9898,7 +9954,19 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "NSRunLoop") {
-        if (selStr == "addTimer:forMode:" || selStr == "addPort:forMode:" ||
+        if (selStr == "addTimer:forMode:") {
+            const uint64_t timerObj = st.x[2];
+            for (auto& tr : ctx.timers) {
+                if (tr.handle == timerObj && tr.valid && !tr.scheduled) {
+                    tr.scheduled = true;
+                    ctx.timerScheduleCount++;
+                }
+            }
+            logHle(ctx, "HLE [NSRunLoop addTimer:forMode:] (scheduled)");
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "addPort:forMode:" ||
             selStr == "removePort:forMode:" || selStr == "performSelector:target:argument:order:modes:") {
             logHle(ctx, "HLE [NSRunLoop " + selStr + "] (tracked)");
             ctx.cpu.resumeFromShim(0);

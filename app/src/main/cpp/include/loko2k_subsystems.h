@@ -328,6 +328,22 @@ struct PendingNotifDispatch {
     bool isBlock = false;
 };
 
+struct PendingTimerRecord {
+    uint64_t handle = 0;
+    uint64_t target = 0;
+    uint64_t selPtr = 0;
+    std::string selName;
+    uint64_t userInfo = 0;
+    double intervalSec = 0.0;
+    uint64_t nextFireMainSteps = 0;
+    uint32_t firedCount = 0;
+    bool repeats = false;
+    bool scheduled = false;
+    bool armed = false;
+    bool fireNow = false;
+    bool valid = true;
+};
+
 constexpr uint64_t kMtlHandlerChainSentinel = 0xFFFFFFFFFFFFFFF0ULL;
 
 struct HleDispatchContext {
@@ -374,6 +390,11 @@ struct HleDispatchContext {
     size_t notifDispatchCount = 0;
     size_t notifDropCount = 0;
     size_t notifLogCount = 0;
+    std::vector<PendingTimerRecord> timers;
+    size_t timerScheduleCount = 0;
+    size_t timerFireCount = 0;
+    size_t timerDropCount = 0;
+    size_t timerInvalidateCount = 0;
     std::unordered_map<std::string, size_t> mtlSelectorCounts;
     std::unordered_map<std::string, size_t> mtlCatchallCounts;
     std::unordered_map<std::string, size_t> objcSelCounts;

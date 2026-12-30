@@ -575,15 +575,17 @@ class EmulatorRepository(
                 statusLabel = "Blocked: FairPlay DRM",
                 report = "Mach-O load command LC_ENCRYPTION_INFO_64 reports cryptid=${effectiveGame.cryptId}. Encrypted App Store/Arcade binaries cannot be executed by an emulator without decryption."
             )
-            else -> EmulatorBridge.attemptNativeLaunch(
-                appBundlePath = effectiveGame.appBundlePath,
-                executableName = effectiveGame.executableName,
-                gameRootPath = effectiveGame.rootPath,
-                cpuThreads = cfg.cpuThreadCount,
-                memoryMb = cfg.memoryAllocationMb,
-                resolutionScale = cfg.resolutionScale,
-                audioEnabled = cfg.masterVolumePercent > 0
-            )
+            else -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                EmulatorBridge.attemptNativeLaunch(
+                    appBundlePath = effectiveGame.appBundlePath,
+                    executableName = effectiveGame.executableName,
+                    gameRootPath = effectiveGame.rootPath,
+                    cpuThreads = cfg.cpuThreadCount,
+                    memoryMb = cfg.memoryAllocationMb,
+                    resolutionScale = cfg.resolutionScale,
+                    audioEnabled = cfg.masterVolumePercent > 0
+                )
+            }
         }
 
         val updated = effectiveGame.copy(
