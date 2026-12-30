@@ -158,6 +158,8 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     memoryBase_ = static_cast<uint8_t*>(ptr);
     memorySize_ = guestMemoryBytes;
     threadCount_ = threadCount > 0 ? threadCount : 1;
+    crc32AccelCalls_ = 0;
+    crc32AccelBytes_ = 0;
     state_ = {};
     return EngineStatus::Ok;
 }
@@ -172,6 +174,8 @@ void Arm64Engine::shutdown() {
     lastTrapIsDataBind_ = false;
     lastTrapDestReg_ = 0;
     nullWriteCount_ = 0;
+    crc32AccelCalls_ = 0;
+    crc32AccelBytes_ = 0;
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -189,6 +193,8 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     lastTrapIsDataBind_ = false;
     lastTrapDestReg_ = 0;
     nullWriteCount_ = 0;
+    crc32AccelCalls_ = 0;
+    crc32AccelBytes_ = 0;
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -354,6 +360,48 @@ uint32_t Arm64Engine::runFastSlice(
             tailPc[slot] = pc;
             tailInsn[slot] = insn;
             tailIdx++;
+        }
+
+        // 0. Exact bit-for-bit native accelerator for guest 7-instruction table-driven CRC32 loop:
+        //    LDRB W11, [X0], #1; AND W12, W8, #0xff; EOR W11, W12, W11;
+        //    LDR W11, [X10, W11, UXTW #2]; EOR W8, W11, W8, LSR #8;
+        //    CMP X0, X9; B.LO -0x18
+        if (__builtin_expect(insn == 0x3840140bu && pc + 28ULL <= memSize, 0)) {
+            uint32_t op[6];
+            std::memcpy(op, mem + pc + 4ULL, sizeof(op));
+            if (op[0] == 0x12001d0cu && op[1] == 0x4a0b018bu &&
+                op[2] == 0xb86b594bu && op[3] == 0x4a482168u &&
+                op[4] == 0xeb09001fu && op[5] == 0x54ffff43u) {
+                const uint64_t ptr = x[0];
+                const uint64_t end = x[9];
+                const uint64_t tblAddr = x[10];
+                if (ptr < end && end <= memSize &&
+                    tblAddr <= memSize && memSize - tblAddr >= 1024ULL &&
+                    (end <= tblAddr || ptr >= tblAddr + 1024ULL)) {
+                    uint32_t tbl[256];
+                    std::memcpy(tbl, mem + tblAddr, sizeof(tbl));
+                    const uint64_t count = end - ptr;
+                    uint32_t w8 = static_cast<uint32_t>(x[8]);
+                    uint32_t lastW12 = 0u;
+                    uint32_t lastW11 = 0u;
+                    for (uint64_t i = 0; i < count; ++i) {
+                        lastW12 = w8 & 0xFFu;
+                        const uint32_t idx = lastW12 ^ static_cast<uint32_t>(mem[ptr + i]);
+                        lastW11 = tbl[idx];
+                        w8 = lastW11 ^ (w8 >> 8);
+                    }
+                    x[0] = end;
+                    x[8] = static_cast<uint64_t>(w8);
+                    x[11] = static_cast<uint64_t>(lastW11);
+                    x[12] = static_cast<uint64_t>(lastW12);
+                    pstate = (pstate & ~0xF0000000ULL) | 0x60000000ULL; // CMP(end, end): Z=1, C=1
+                    pc += 28ULL;
+                    execCount++;
+                    crc32AccelCalls_++;
+                    crc32AccelBytes_ += count;
+                    continue;
+                }
+            }
         }
 
         // 1. STR / LDR (unsigned immediate, 32-bit & 64-bit)

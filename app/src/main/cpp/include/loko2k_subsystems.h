@@ -66,6 +66,8 @@ public:
     bool lastTrapIsDataBind() const { return lastTrapIsDataBind_; }
     uint32_t lastTrapDestReg() const { return lastTrapDestReg_; }
     uint64_t nullWriteCount() const { return nullWriteCount_; }
+    uint64_t crc32AccelCalls() const { return crc32AccelCalls_; }
+    uint64_t crc32AccelBytes() const { return crc32AccelBytes_; }
     uint64_t firstNullWritePc() const { return firstNullWritePc_; }
     uint64_t firstNullWriteLr() const { return firstNullWriteLr_; }
     uint64_t firstNullWriteAddr() const { return firstNullWriteAddr_; }
@@ -88,6 +90,8 @@ private:
     bool lastTrapIsDataBind32_ = false;
     uint32_t lastTrapDestReg_ = 0;
     uint64_t nullWriteCount_ = 0;
+    uint64_t crc32AccelCalls_ = 0;
+    uint64_t crc32AccelBytes_ = 0;
     uint64_t firstNullWritePc_ = 0;
     uint64_t firstNullWriteLr_ = 0;
     uint64_t firstNullWriteAddr_ = 0;
