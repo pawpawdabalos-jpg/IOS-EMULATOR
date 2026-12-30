@@ -1424,6 +1424,197 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
+        // 30. GPR pre-index / post-index load/store (B/H/W/X and signed SB/SH/SW)
+        if ((insn & 0x3F200400u) == 0x38000400u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            if (!(size == 3u && opc >= 2u) && !(size == 2u && opc == 3u)) {
+                const bool isPre = (insn & 0x00000800u) != 0;
+                int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+                if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = isPre ? static_cast<uint64_t>(static_cast<int64_t>(base) + imm9) : base;
+                const size_t width = size_t{1} << size;
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                if (opc == 0u) {
+                    const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, val);
+                    } else {
+                        std::memcpy(mem + addr, &val, width);
+                    }
+                } else if (opc == 1u) {
+                    uint64_t val = 0ULL;
+                    std::memcpy(&val, mem + addr, width);
+                    if (rt < 31u) x[rt] = val;
+                } else {
+                    int64_t sval = 0;
+                    if (size == 0u) { int8_t b = 0; std::memcpy(&b, mem + addr, 1); sval = b; }
+                    else if (size == 1u) { int16_t h = 0; std::memcpy(&h, mem + addr, 2); sval = h; }
+                    else { int32_t w = 0; std::memcpy(&w, mem + addr, 4); sval = w; }
+                    if (rt < 31u) {
+                        x[rt] = (opc == 2u) ? static_cast<uint64_t>(sval)
+                                            : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+                    }
+                }
+                const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+                if (rn == 31u) sp = updated; else x[rn] = updated;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 31. GPR unscaled LDUR / STUR / LDURB / STURB / LDURH / STURH / LDURSB / LDURSH / LDURSW
+        if ((insn & 0x3FA00C00u) == 0x38000000u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+            if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+            const size_t width = size_t{1} << size;
+            if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                goto fallback_step;
+            }
+            if (isLoad) {
+                uint64_t val = 0ULL;
+                std::memcpy(&val, mem + addr, width);
+                if (rt < 31u) x[rt] = val;
+            } else {
+                const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(pc, addr, val);
+                } else {
+                    std::memcpy(mem + addr, &val, width);
+                }
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+        if ((insn & 0x3FA00C00u) == 0x38800000u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            if (size <= 2u && !(size == 2u && opc == 3u)) {
+                int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+                if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+                const size_t width = size_t{1} << size;
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                int64_t sval = 0;
+                if (size == 0u) { int8_t b = 0; std::memcpy(&b, mem + addr, 1); sval = b; }
+                else if (size == 1u) { int16_t h = 0; std::memcpy(&h, mem + addr, 2); sval = h; }
+                else { int32_t w = 0; std::memcpy(&w, mem + addr, 4); sval = w; }
+                if (rt < 31u) {
+                    x[rt] = (opc == 2u) ? static_cast<uint64_t>(sval)
+                                        : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 32. Unified GPR register-offset load/store (B/H/W/X and signed SB/SH/SW)
+        if ((insn & 0x3F200C00u) == 0x38200800u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t option = (insn >> 13) & 0x7u;
+            const bool scale = (insn & 0x00001000u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            if ((option == 2u || option == 3u || option == 6u || option == 7u) &&
+                !(size == 3u && opc >= 2u) && !(size == 2u && opc == 3u)) {
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                uint64_t idx = (rm < 31u) ? x[rm] : 0ULL;
+                if (option == 2u) idx &= 0xFFFFFFFFULL;
+                else if (option == 6u) idx = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(idx & 0xFFFFFFFFULL)));
+                const uint32_t shift = scale ? size : 0u;
+                const uint64_t addr = base + (idx << shift);
+                const size_t width = size_t{1} << size;
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                if (opc == 0u) {
+                    const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, val);
+                    } else {
+                        std::memcpy(mem + addr, &val, width);
+                    }
+                } else if (opc == 1u) {
+                    uint64_t val = 0ULL;
+                    std::memcpy(&val, mem + addr, width);
+                    if (rt < 31u) x[rt] = val;
+                } else {
+                    int64_t sval = 0;
+                    if (size == 0u) { int8_t b = 0; std::memcpy(&b, mem + addr, 1); sval = b; }
+                    else if (size == 1u) { int16_t h = 0; std::memcpy(&h, mem + addr, 2); sval = h; }
+                    else { int32_t w = 0; std::memcpy(&w, mem + addr, 4); sval = w; }
+                    if (rt < 31u) {
+                        x[rt] = (opc == 2u) ? static_cast<uint64_t>(sval)
+                                            : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+                    }
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 33. ADD / SUB / ADDS / SUBS (extended register, including SP)
+        if ((insn & 0x1FE00000u) == 0x0B200000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSub = (insn & 0x40000000u) != 0;
+            const bool setFlags = (insn & 0x20000000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t option = (insn >> 13) & 0x7u;
+            const uint32_t imm3 = (insn >> 10) & 0x7u;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            if (imm3 <= 4u) {
+                uint64_t lhs = (rn == 31u) ? sp : x[rn];
+                uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
+                switch (option) {
+                    case 0u: rhs = rhs & 0xFFULL; break;
+                    case 1u: rhs = rhs & 0xFFFFULL; break;
+                    case 2u: rhs = rhs & 0xFFFFFFFFULL; break;
+                    case 3u: break;
+                    case 4u: rhs = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(rhs))); break;
+                    case 5u: rhs = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(rhs))); break;
+                    case 6u: rhs = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(rhs))); break;
+                    case 7u: break;
+                    default: break;
+                }
+                rhs <<= imm3;
+                if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+                uint64_t res = isSub ? (lhs - rhs) : (lhs + rhs);
+                if (!sf) res &= 0xFFFFFFFFULL;
+                if (setFlags) {
+                    setAddSubFlags(pstate, sf, isSub, lhs, rhs, res);
+                    if (rd < 31u) x[rd] = res;
+                } else {
+                    if (rd == 31u) sp = res; else x[rd] = res;
+                }
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
     fallback_step:
         fallbackSteps_++;
         {
