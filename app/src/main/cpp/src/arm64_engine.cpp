@@ -1896,6 +1896,63 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 37. HINT / BTI / PAC / NOP (0xD5032000..0xD5032FFF)
+        if ((insn & 0xFFFFF000u) == 0xD5032000u) {
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 38. BLR Xn (mapped target only; unresolved targets fall through to trap cleanly)
+        if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint64_t target = (rn < 31u) ? x[rn] : 0ULL;
+            if (__builtin_expect(target != 0ULL && target <= memSize && memSize - target >= 4u, 1)) {
+                x[30] = pc + 4u;
+                pc = target;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 39. CCMP / CCMN (register & immediate)
+        if ((insn & 0x3FE00410u) == 0x3A400000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSub = (insn & 0x40000000u) != 0;
+            const bool isImm = (insn & 0x00000800u) != 0;
+            const uint32_t cond = (insn >> 12) & 0xFu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t nzcv = insn & 0xFu;
+            if (evalCond(pstate, cond)) {
+                uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+                const uint32_t rmOrImm = (insn >> 16) & 0x1Fu;
+                uint64_t rhs = isImm ? static_cast<uint64_t>(rmOrImm) : ((rmOrImm < 31u) ? x[rmOrImm] : 0ULL);
+                if (!sf) { lhs &= 0xFFFFFFFFULL; rhs &= 0xFFFFFFFFULL; }
+                uint64_t res = isSub ? (lhs - rhs) : (lhs + rhs);
+                if (!sf) res &= 0xFFFFFFFFULL;
+                setAddSubFlags(pstate, sf, isSub, lhs, rhs, res);
+            } else {
+                pstate = (pstate & ~0xF0000000ULL) | (static_cast<uint64_t>(nzcv) << 28);
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 40. MOVI Vd.{8B,16B}, #imm8 (cmode=0xE, op=0)
+        if ((insn & 0xBFF8FC00u) == 0x0F00E400u) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const uint32_t imm8 = (((insn >> 16) & 0x7u) << 5) | ((insn >> 5) & 0x1Fu);
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t byteSplat = static_cast<uint64_t>(imm8 & 0xFFu) * 0x0101010101010101ULL;
+            v[rd].lo = byteSplat;
+            v[rd].hi = isQ ? byteSplat : 0ULL;
+            pc += 4u;
+            execCount++;
+            neonFastOps_++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {

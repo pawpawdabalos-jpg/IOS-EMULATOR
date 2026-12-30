@@ -2800,6 +2800,145 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.cpu.resumeFromShim(1ULL);
         return true;
     }
+    // Apple <libkern/OSAtomic.h> family (cooperative single-threaded A64 engine)
+    if (symName == "_OSAtomicIncrement32" || symName == "_OSAtomicIncrement32Barrier" ||
+        symName == "_OSAtomicDecrement32" || symName == "_OSAtomicDecrement32Barrier") {
+        const uint64_t ptr = st.x[0];
+        const int32_t delta = (symName.find("Increment") != std::string::npos) ? 1 : -1;
+        int32_t oldVal = 0;
+        int32_t newVal = 0;
+        if (ptr != 0 && inGuestRange(ptr, 4u, memSize)) {
+            std::memcpy(&oldVal, mem + ptr, 4);
+            newVal = static_cast<int32_t>(static_cast<uint32_t>(oldVal) + static_cast<uint32_t>(delta));
+            std::memcpy(mem + ptr, &newVal, 4);
+        }
+        static uint32_t sOsAtomic32Log = 0;
+        if (sOsAtomic32Log < 4u) {
+            sOsAtomic32Log++;
+            std::ostringstream ss;
+            ss << "HLE " << symName << "(0x" << std::hex << ptr << ") " << std::dec << oldVal << " -> " << newVal;
+            logHle(ctx, ss.str());
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<uint32_t>(newVal)));
+        return true;
+    }
+    if (symName == "_OSAtomicIncrement64" || symName == "_OSAtomicIncrement64Barrier" ||
+        symName == "_OSAtomicDecrement64" || symName == "_OSAtomicDecrement64Barrier") {
+        const uint64_t ptr = st.x[0];
+        const int64_t delta = (symName.find("Increment") != std::string::npos) ? 1 : -1;
+        int64_t oldVal = 0;
+        int64_t newVal = 0;
+        if (ptr != 0 && inGuestRange(ptr, 8u, memSize)) {
+            std::memcpy(&oldVal, mem + ptr, 8);
+            newVal = static_cast<int64_t>(static_cast<uint64_t>(oldVal) + static_cast<uint64_t>(delta));
+            std::memcpy(mem + ptr, &newVal, 8);
+        }
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(newVal));
+        return true;
+    }
+    if (symName == "_OSAtomicAdd32" || symName == "_OSAtomicAdd32Barrier" ||
+        symName == "_OSAtomicAdd32Orig" || symName == "_OSAtomicAdd32OrigBarrier") {
+        const uint32_t amount = static_cast<uint32_t>(st.x[0]);
+        const uint64_t ptr = st.x[1];
+        uint32_t oldVal = 0;
+        uint32_t newVal = 0;
+        if (ptr != 0 && inGuestRange(ptr, 4u, memSize)) {
+            std::memcpy(&oldVal, mem + ptr, 4);
+            newVal = oldVal + amount;
+            std::memcpy(mem + ptr, &newVal, 4);
+        }
+        const bool orig = (symName.find("Orig") != std::string::npos);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(orig ? oldVal : newVal));
+        return true;
+    }
+    if (symName == "_OSAtomicAdd64" || symName == "_OSAtomicAdd64Barrier" ||
+        symName == "_OSAtomicAdd64Orig" || symName == "_OSAtomicAdd64OrigBarrier") {
+        const uint64_t amount = st.x[0];
+        const uint64_t ptr = st.x[1];
+        uint64_t oldVal = 0;
+        uint64_t newVal = 0;
+        if (ptr != 0 && inGuestRange(ptr, 8u, memSize)) {
+            std::memcpy(&oldVal, mem + ptr, 8);
+            newVal = oldVal + amount;
+            std::memcpy(mem + ptr, &newVal, 8);
+        }
+        const bool orig = (symName.find("Orig") != std::string::npos);
+        ctx.cpu.resumeFromShim(orig ? oldVal : newVal);
+        return true;
+    }
+    if (symName == "_OSAtomicCompareAndSwap32" || symName == "_OSAtomicCompareAndSwap32Barrier" ||
+        symName == "_OSAtomicCompareAndSwapInt" || symName == "_OSAtomicCompareAndSwapIntBarrier") {
+        const uint32_t oldExpected = static_cast<uint32_t>(st.x[0]);
+        const uint32_t newVal = static_cast<uint32_t>(st.x[1]);
+        const uint64_t ptr = st.x[2];
+        bool swapped = false;
+        if (ptr != 0 && inGuestRange(ptr, 4u, memSize)) {
+            uint32_t cur = 0;
+            std::memcpy(&cur, mem + ptr, 4);
+            if (cur == oldExpected) {
+                std::memcpy(mem + ptr, &newVal, 4);
+                swapped = true;
+            }
+        }
+        ctx.cpu.resumeFromShim(swapped ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_OSAtomicCompareAndSwap64" || symName == "_OSAtomicCompareAndSwap64Barrier" ||
+        symName == "_OSAtomicCompareAndSwapLong" || symName == "_OSAtomicCompareAndSwapLongBarrier" ||
+        symName == "_OSAtomicCompareAndSwapPtr" || symName == "_OSAtomicCompareAndSwapPtrBarrier") {
+        const uint64_t oldExpected = st.x[0];
+        const uint64_t newVal = st.x[1];
+        const uint64_t ptr = st.x[2];
+        bool swapped = false;
+        if (ptr != 0 && inGuestRange(ptr, 8u, memSize)) {
+            uint64_t cur = 0;
+            std::memcpy(&cur, mem + ptr, 8);
+            if (cur == oldExpected) {
+                std::memcpy(mem + ptr, &newVal, 8);
+                swapped = true;
+            }
+        }
+        ctx.cpu.resumeFromShim(swapped ? 1ULL : 0ULL);
+        return true;
+    }
+    if (symName == "_OSAtomicOr32" || symName == "_OSAtomicOr32Barrier" ||
+        symName == "_OSAtomicOr32Orig" || symName == "_OSAtomicOr32OrigBarrier" ||
+        symName == "_OSAtomicAnd32" || symName == "_OSAtomicAnd32Barrier" ||
+        symName == "_OSAtomicAnd32Orig" || symName == "_OSAtomicAnd32OrigBarrier" ||
+        symName == "_OSAtomicXor32" || symName == "_OSAtomicXor32Barrier" ||
+        symName == "_OSAtomicXor32Orig" || symName == "_OSAtomicXor32OrigBarrier") {
+        const uint32_t mask = static_cast<uint32_t>(st.x[0]);
+        const uint64_t ptr = st.x[1];
+        uint32_t oldVal = 0;
+        uint32_t newVal = 0;
+        if (ptr != 0 && inGuestRange(ptr, 4u, memSize)) {
+            std::memcpy(&oldVal, mem + ptr, 4);
+            if (symName.find("Or32") != std::string::npos) newVal = oldVal | mask;
+            else if (symName.find("And32") != std::string::npos) newVal = oldVal & mask;
+            else newVal = oldVal ^ mask;
+            std::memcpy(mem + ptr, &newVal, 4);
+        }
+        const bool orig = (symName.find("Orig") != std::string::npos);
+        ctx.cpu.resumeFromShim(static_cast<uint64_t>(orig ? oldVal : newVal));
+        return true;
+    }
+    if (symName == "_OSAtomicTestAndSet" || symName == "_OSAtomicTestAndSetBarrier" ||
+        symName == "_OSAtomicTestAndClear" || symName == "_OSAtomicTestAndClearBarrier") {
+        const uint32_t bitIdx = static_cast<uint32_t>(st.x[0]);
+        const uint64_t base = st.x[1];
+        const uint64_t byteAddr = base + static_cast<uint64_t>(bitIdx >> 3);
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (bitIdx & 7u));
+        bool wasSet = false;
+        if (base != 0 && inGuestRange(byteAddr, 1u, memSize)) {
+            uint8_t b = mem[byteAddr];
+            wasSet = (b & mask) != 0;
+            if (symName.find("Set") != std::string::npos) b = static_cast<uint8_t>(b | mask);
+            else b = static_cast<uint8_t>(b & static_cast<uint8_t>(~mask));
+            mem[byteAddr] = b;
+        }
+        ctx.cpu.resumeFromShim(wasSet ? 1ULL : 0ULL);
+        return true;
+    }
     if (symName == "_pthread_key_create") {
         static uint32_t nextKey = 1;
         const uint64_t keyOut = st.x[0];
