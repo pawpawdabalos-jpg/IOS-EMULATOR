@@ -160,6 +160,8 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     threadCount_ = threadCount > 0 ? threadCount : 1;
     crc32AccelCalls_ = 0;
     crc32AccelBytes_ = 0;
+    lzCopyAccelCalls_ = 0;
+    lzCopyAccelBytes_ = 0;
     state_ = {};
     return EngineStatus::Ok;
 }
@@ -176,6 +178,8 @@ void Arm64Engine::shutdown() {
     nullWriteCount_ = 0;
     crc32AccelCalls_ = 0;
     crc32AccelBytes_ = 0;
+    lzCopyAccelCalls_ = 0;
+    lzCopyAccelBytes_ = 0;
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -195,6 +199,8 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     nullWriteCount_ = 0;
     crc32AccelCalls_ = 0;
     crc32AccelBytes_ = 0;
+    lzCopyAccelCalls_ = 0;
+    lzCopyAccelBytes_ = 0;
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -402,6 +408,59 @@ uint32_t Arm64Engine::runFastSlice(
                     crc32AccelCalls_++;
                     crc32AccelBytes_ += count;
                     continue;
+                }
+            }
+        }
+
+        // 0b. Exact bit-for-bit native accelerator for guest 6-instruction LZ copy loop (0x3191154..0x3191168):
+        //     LDR  X11, [X9, X19]   (0xf873692b)
+        //     STUR X11, [X19, #1]   (0xf800126b)
+        //     ADD  X19, X19, #8     (0x91002273)
+        //     SUB  X10, X10, #8     (0xd100214a)
+        //     CMP  X10, #8          (0xf100215f)
+        //     B.GT -0x14            (0x54ffff6c)
+        if (__builtin_expect(insn == 0xf873692bu && pc + 24ULL <= memSize, 0)) {
+            uint32_t op[5];
+            std::memcpy(op, mem + pc + 4ULL, sizeof(op));
+            if (op[0] == 0xf800126bu && op[1] == 0x91002273u &&
+                op[2] == 0xd100214au && op[3] == 0xf100215fu &&
+                op[4] == 0x54ffff6cu) {
+                const uint64_t rem = x[10];
+                if (rem > 8ULL && rem <= 0x01000000ULL) {
+                    const uint64_t iters = (rem - 1ULL) >> 3;
+                    const uint64_t totalBytes = iters << 3;
+                    const uint64_t curX19 = x[19];
+                    const uint64_t startSrc = curX19 + x[9];
+                    const uint64_t startDst = curX19 + 1ULL;
+                    if (startDst >= 0x1000ULL &&
+                        startSrc <= memSize && memSize - startSrc >= totalBytes &&
+                        startDst <= memSize && memSize - startDst >= totalBytes) {
+                        uint64_t lastX11 = 0ULL;
+                        if (startSrc >= startDst || (startDst - startSrc) >= totalBytes) {
+                            std::memcpy(&lastX11, mem + startSrc + (iters - 1ULL) * 8ULL, 8);
+                            std::memmove(mem + startDst, mem + startSrc, static_cast<size_t>(totalBytes));
+                        } else {
+                            // Forward-overlapping LZ match: preserve exact 8-byte step propagation.
+                            uint64_t s = startSrc;
+                            uint64_t d = startDst;
+                            for (uint64_t i = 0; i < iters; ++i) {
+                                std::memcpy(&lastX11, mem + s, 8);
+                                std::memcpy(mem + d, &lastX11, 8);
+                                s += 8ULL;
+                                d += 8ULL;
+                            }
+                        }
+                        const uint64_t newX10 = rem - totalBytes;
+                        x[11] = lastX11;
+                        x[19] = curX19 + totalBytes;
+                        x[10] = newX10;
+                        setAddSubFlags(pstate, true, true, newX10, 8ULL, newX10 - 8ULL);
+                        pc += 24ULL;
+                        execCount++;
+                        lzCopyAccelCalls_++;
+                        lzCopyAccelBytes_ += totalBytes;
+                        continue;
+                    }
                 }
             }
         }

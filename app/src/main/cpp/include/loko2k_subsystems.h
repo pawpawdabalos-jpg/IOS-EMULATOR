@@ -68,6 +68,8 @@ public:
     uint64_t nullWriteCount() const { return nullWriteCount_; }
     uint64_t crc32AccelCalls() const { return crc32AccelCalls_; }
     uint64_t crc32AccelBytes() const { return crc32AccelBytes_; }
+    uint64_t lzCopyAccelCalls() const { return lzCopyAccelCalls_; }
+    uint64_t lzCopyAccelBytes() const { return lzCopyAccelBytes_; }
     uint64_t firstNullWritePc() const { return firstNullWritePc_; }
     uint64_t firstNullWriteLr() const { return firstNullWriteLr_; }
     uint64_t firstNullWriteAddr() const { return firstNullWriteAddr_; }
@@ -92,6 +94,8 @@ private:
     uint64_t nullWriteCount_ = 0;
     uint64_t crc32AccelCalls_ = 0;
     uint64_t crc32AccelBytes_ = 0;
+    uint64_t lzCopyAccelCalls_ = 0;
+    uint64_t lzCopyAccelBytes_ = 0;
     uint64_t firstNullWritePc_ = 0;
     uint64_t firstNullWriteLr_ = 0;
     uint64_t firstNullWriteAddr_ = 0;
