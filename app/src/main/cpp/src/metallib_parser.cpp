@@ -83,6 +83,106 @@ void scanDirRecursive(
 
 } // namespace
 
+void parseMetalFunctionList(const uint8_t* buf, size_t bufSize, MetalLibrarySummary& out) {
+    if (!buf || bufSize < 4) return;
+    const uint32_t declaredCount = std::min<uint32_t>(readU32LE(buf), 200000U);
+    size_t pos = 4;
+    for (uint32_t i = 0; i < declaredCount && pos + 4 <= bufSize; ++i) {
+        const uint32_t entryLen = readU32LE(buf + pos);
+        if (entryLen < 4 || pos + entryLen > bufSize) break;
+        const size_t entryEnd = pos + entryLen;
+        size_t cur = pos + 4;
+        std::string fnName;
+        bool hasType = false;
+        uint8_t fnType = 0xFF;
+
+        while (cur + 4 <= entryEnd) {
+            const char* tag = reinterpret_cast<const char*>(buf + cur);
+            cur += 4;
+            if (std::memcmp(tag, "ENDT", 4) == 0) break;
+            if (cur + 2 > entryEnd) break;
+            const uint16_t tagLen = readU16LE(buf + cur);
+            cur += 2;
+            if (cur + tagLen > entryEnd) break;
+            if (std::memcmp(tag, "NAME", 4) == 0 && tagLen > 0) {
+                const char* raw = reinterpret_cast<const char*>(buf + cur);
+                size_t sLen = tagLen;
+                if (raw[sLen - 1] == '\0') sLen -= 1;
+                fnName.assign(raw, sLen);
+            } else if (std::memcmp(tag, "TYPE", 4) == 0 && tagLen >= 1) {
+                hasType = true;
+                fnType = buf[cur];
+            }
+            cur += tagLen;
+        }
+
+        out.functionCount++;
+        if (hasType) {
+            switch (fnType) {
+                case 0: out.vertexCount++; break;
+                case 1: out.fragmentCount++; break;
+                case 2: out.kernelCount++; break;
+                default: out.otherCount++; break;
+            }
+        } else {
+            out.otherCount++;
+        }
+
+        if (!fnName.empty() && out.sampleFunctions.size() < 10) {
+            out.sampleFunctions.push_back(fnName);
+        }
+
+        pos = entryEnd;
+    }
+}
+
+bool hasAirBitcodeMagicBytes(const uint8_t* magic) {
+    const bool isRawBitcode = (magic[0] == 'B' && magic[1] == 'C' && magic[2] == 0xC0 && magic[3] == 0xDE);
+    const bool isBitcodeWrapper = (magic[0] == 0xDE && magic[1] == 0xC0 && magic[2] == 0x17 && magic[3] == 0x0B);
+    return isRawBitcode || isBitcodeWrapper;
+}
+
+MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, const std::string& label) {
+    MetalLibrarySummary out;
+    out.path = label;
+    out.fileName = label;
+    out.fileSizeBytes = static_cast<uint64_t>(size);
+
+    if (!data || size < 88) {
+        out.error = "Buffer too small for MTLB header (" + std::to_string(size) + " B)";
+        return out;
+    }
+    if (std::memcmp(data, "MTLB", 4) != 0) {
+        out.error = "Invalid magic (expected MTLB)";
+        return out;
+    }
+
+    out.valid = true;
+    out.versionMajor = readU16LE(data + 0x06);
+    out.versionMinor = readU16LE(data + 0x08);
+    out.fileType = data[0x0A];
+
+    const uint64_t funcListOffset = readU64LE(data + 0x18);
+    const uint64_t funcListSize = readU64LE(data + 0x20);
+    const uint64_t bitcodeOffset = readU64LE(data + 0x48);
+    const uint64_t bitcodeSize = readU64LE(data + 0x50);
+    out.bitcodeSizeBytes = bitcodeSize;
+
+    if (bitcodeSize >= 4 && bitcodeOffset < out.fileSizeBytes &&
+        out.fileSizeBytes - bitcodeOffset >= 4) {
+        out.hasAirBitcodeMagic = hasAirBitcodeMagicBytes(data + bitcodeOffset);
+    }
+
+    constexpr uint64_t kMaxFuncListBytes = 16ULL * 1024ULL * 1024ULL;
+    if (funcListSize >= 4 && funcListSize <= kMaxFuncListBytes &&
+        funcListOffset < out.fileSizeBytes &&
+        out.fileSizeBytes - funcListOffset >= funcListSize) {
+        parseMetalFunctionList(data + funcListOffset, static_cast<size_t>(funcListSize), out);
+    }
+
+    return out;
+}
+
 MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
     MetalLibrarySummary out;
     out.path = filePath;
@@ -135,9 +235,7 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
         ifs.seekg(static_cast<std::streamoff>(bitcodeOffset), std::ios::beg);
         ifs.read(reinterpret_cast<char*>(magic), sizeof(magic));
         if (ifs.gcount() == 4) {
-            const bool isRawBitcode = (magic[0] == 'B' && magic[1] == 'C' && magic[2] == 0xC0 && magic[3] == 0xDE);
-            const bool isBitcodeWrapper = (magic[0] == 0xDE && magic[1] == 0xC0 && magic[2] == 0x17 && magic[3] == 0x0B);
-            out.hasAirBitcodeMagic = isRawBitcode || isBitcodeWrapper;
+            out.hasAirBitcodeMagic = hasAirBitcodeMagicBytes(magic);
         }
     }
 
@@ -150,55 +248,7 @@ MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath) {
         ifs.seekg(static_cast<std::streamoff>(funcListOffset), std::ios::beg);
         ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(funcListSize));
         if (static_cast<uint64_t>(ifs.gcount()) == funcListSize) {
-            const uint32_t declaredCount = std::min<uint32_t>(readU32LE(buf.data()), 200000U);
-            size_t pos = 4;
-            for (uint32_t i = 0; i < declaredCount && pos + 4 <= buf.size(); ++i) {
-                const uint32_t entryLen = readU32LE(buf.data() + pos);
-                if (entryLen < 4 || pos + entryLen > buf.size()) break;
-                const size_t entryEnd = pos + entryLen;
-                size_t cur = pos + 4;
-                std::string fnName;
-                bool hasType = false;
-                uint8_t fnType = 0xFF;
-
-                while (cur + 4 <= entryEnd) {
-                    const char* tag = reinterpret_cast<const char*>(buf.data() + cur);
-                    cur += 4;
-                    if (std::memcmp(tag, "ENDT", 4) == 0) break;
-                    if (cur + 2 > entryEnd) break;
-                    const uint16_t tagLen = readU16LE(buf.data() + cur);
-                    cur += 2;
-                    if (cur + tagLen > entryEnd) break;
-                    if (std::memcmp(tag, "NAME", 4) == 0 && tagLen > 0) {
-                        const char* raw = reinterpret_cast<const char*>(buf.data() + cur);
-                        size_t sLen = tagLen;
-                        if (raw[sLen - 1] == '\0') sLen -= 1;
-                        fnName.assign(raw, sLen);
-                    } else if (std::memcmp(tag, "TYPE", 4) == 0 && tagLen >= 1) {
-                        hasType = true;
-                        fnType = buf[cur];
-                    }
-                    cur += tagLen;
-                }
-
-                out.functionCount++;
-                if (hasType) {
-                    switch (fnType) {
-                        case 0: out.vertexCount++; break;
-                        case 1: out.fragmentCount++; break;
-                        case 2: out.kernelCount++; break;
-                        default: out.otherCount++; break;
-                    }
-                } else {
-                    out.otherCount++;
-                }
-
-                if (!fnName.empty() && out.sampleFunctions.size() < 10) {
-                    out.sampleFunctions.push_back(fnName);
-                }
-
-                pos = entryEnd;
-            }
+            parseMetalFunctionList(buf.data(), buf.size(), out);
         }
     }
 

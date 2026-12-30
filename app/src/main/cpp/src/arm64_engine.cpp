@@ -1999,6 +1999,62 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 43. BFM (32/64-bit BFI / BFXIL: 0x33000000 / 0xB3400000)
+        if ((insn & 0xFFC00000u) == 0x33000000u || (insn & 0xFFC00000u) == 0xB3400000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t immr = (insn >> 16) & 0x3Fu;
+            const uint32_t imms = (insn >> 10) & 0x3Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint32_t maxBits = sf ? 64u : 32u;
+            if (immr < maxBits && imms < maxBits) {
+                uint64_t src = (rn < 31u) ? x[rn] : 0ULL;
+                uint64_t dst = (rd < 31u) ? x[rd] : 0ULL;
+                if (!sf) { src &= 0xFFFFFFFFULL; dst &= 0xFFFFFFFFULL; }
+                const uint64_t regMask = sf ? ~0ULL : 0xFFFFFFFFULL;
+                uint64_t res = dst;
+                if (imms >= immr) {
+                    const uint32_t width = imms - immr + 1u;
+                    const uint64_t wmask = (width == 64u) ? ~0ULL : ((1ULL << width) - 1ULL);
+                    res = (dst & ~wmask) | ((src >> immr) & wmask);
+                } else {
+                    const uint32_t lshift = maxBits - immr;
+                    const uint32_t width = imms + 1u;
+                    const uint64_t wmask = (width == 64u) ? ~0ULL : ((1ULL << width) - 1ULL);
+                    const uint64_t dmask = (lshift < 64u) ? (wmask << lshift) : 0ULL;
+                    res = (dst & ~dmask) | ((src & wmask) << lshift);
+                }
+                if (rd < 31u) x[rd] = res & regMask;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 44. RBIT (32/64-bit, 0x5AC00000 / 0xDAC00000)
+        if ((insn & 0x7FFFFC00u) == 0x5AC00000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            uint64_t v = (rn < 31u) ? x[rn] : 0ULL;
+            if (sf) {
+                v = ((v >> 1) & 0x5555555555555555ULL) | ((v & 0x5555555555555555ULL) << 1);
+                v = ((v >> 2) & 0x3333333333333333ULL) | ((v & 0x3333333333333333ULL) << 2);
+                v = ((v >> 4) & 0x0F0F0F0F0F0F0F0FULL) | ((v & 0x0F0F0F0F0F0F0F0FULL) << 4);
+                v = __builtin_bswap64(v);
+            } else {
+                uint32_t w = static_cast<uint32_t>(v);
+                w = ((w >> 1) & 0x55555555u) | ((w & 0x55555555u) << 1);
+                w = ((w >> 2) & 0x33333333u) | ((w & 0x33333333u) << 2);
+                w = ((w >> 4) & 0x0F0F0F0Fu) | ((w & 0x0F0F0F0Fu) << 4);
+                v = static_cast<uint64_t>(__builtin_bswap32(w));
+            }
+            if (rd < 31u) x[rd] = v;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {

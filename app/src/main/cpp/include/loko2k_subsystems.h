@@ -549,6 +549,7 @@ struct MetalLibrarySummary {
 };
 
 MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath);
+MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, const std::string& label);
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles = 8);
 std::vector<uint32_t> buildSpirvPassThroughVertexModule();
 std::vector<uint32_t> buildSpirvSolidColorFragmentModule();

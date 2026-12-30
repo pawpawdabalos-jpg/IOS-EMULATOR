@@ -607,7 +607,45 @@ uint64_t gCacheWritePeekLogs = 0;
 uint64_t gCacheWriteLargePeekLogs = 0;
 uint64_t gCacheMtlbHits = 0;
 uint64_t gCacheMtlbLogs = 0;
+uint64_t gDispatchDataLogs = 0;
 uint64_t gCurrentThreadLogCount = 0;
+
+std::string formatBytePeek(const uint8_t* ptr, size_t avail, size_t maxBytes) {
+    if (!ptr || avail == 0) return "";
+    const size_t cnt = std::min(avail, maxBytes);
+    std::ostringstream ps;
+    for (size_t i = 0; i < cnt; ++i) {
+        if (i > 0) ps << ' ';
+        ps << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(ptr[i]);
+    }
+    ps << " |";
+    for (size_t i = 0; i < cnt; ++i) {
+        const unsigned char c = ptr[i];
+        ps << ((c >= 0x20 && c <= 0x7E) ? static_cast<char>(c) : '.');
+    }
+    ps << "|";
+    return ps.str();
+}
+
+std::string formatMetalLibSummary(const MetalLibrarySummary& lib) {
+    std::string s = " [MTLB v" + std::to_string(lib.versionMajor) + "." +
+                    std::to_string(lib.versionMinor) +
+                    ", funcs=" + std::to_string(lib.functionCount) +
+                    " (V=" + std::to_string(lib.vertexCount) +
+                    " F=" + std::to_string(lib.fragmentCount) +
+                    " K=" + std::to_string(lib.kernelCount) + ")" +
+                    ", AIR=" + (lib.hasAirBitcodeMagic ? "YES" : "NO");
+    if (!lib.sampleFunctions.empty()) {
+        s += ", fn=";
+        const size_t limit = std::min<size_t>(lib.sampleFunctions.size(), 4u);
+        for (size_t i = 0; i < limit; ++i) {
+            if (i > 0) s += ",";
+            s += lib.sampleFunctions[i];
+        }
+    }
+    s += "]";
+    return s;
+}
 
 void setGuestErrno(HleDispatchContext& ctx, int errVal) {
     uint64_t slot = 0;
@@ -779,6 +817,7 @@ void resetGuestVfs() {
     gCacheWriteLargePeekLogs = 0;
     gCacheMtlbHits = 0;
     gCacheMtlbLogs = 0;
+    gDispatchDataLogs = 0;
     gCurrentThreadLogCount = 0;
 }
 
@@ -898,6 +937,25 @@ bool tryHandleExtendedDataBind(HleDispatchContext& ctx, const std::string& symNa
     }
     if (symName == "__dispatch_main_q") {
         const uint64_t h = ctx.runtime.getOrCreateSingleton("OS_dispatch_queue_main");
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "__dispatch_data_empty") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton("OS_dispatch_data");
+        ctx.runtime.setObjProp(h, "data_ptr", 0ULL);
+        ctx.runtime.setObjProp(h, "data_size", 0ULL);
+        ctx.runtime.setObjProp(h, "ptr", 0ULL);
+        ctx.runtime.setObjProp(h, "len", 0ULL);
+        ctx.cpu.completeDataBindLoad(destReg, h);
+        return true;
+    }
+    if (symName == "__dispatch_data_destructor_default") {
+        ctx.cpu.completeDataBindLoad(destReg, 0ULL);
+        return true;
+    }
+    if (symName == "__dispatch_data_destructor_free" ||
+        symName == "__dispatch_data_destructor_munmap") {
+        const uint64_t h = ctx.runtime.getOrCreateSingleton(symName);
         ctx.cpu.completeDataBindLoad(destReg, h);
         return true;
     }
@@ -1871,6 +1929,180 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     }
     if (symName == "_dispatch_queue_create" || symName == "_dispatch_group_create") {
         ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance(symName == "_dispatch_group_create" ? "OS_dispatch_group" : "OS_dispatch_queue", 0));
+        return true;
+    }
+    if (symName == "_dispatch_data_create") {
+        const uint64_t srcPtr = st.x[0];
+        const uint64_t size = st.x[1];
+        const uint64_t destructor = st.x[3];
+        const uint64_t obj = ctx.runtime.createObjectInstance("OS_dispatch_data", 0);
+        uint64_t storedPtr = srcPtr;
+        uint64_t storedSize = size;
+        constexpr uint64_t kMaxCopyBytes = 16ULL * 1024ULL * 1024ULL;
+        const bool validSrc = (srcPtr != 0ULL && size > 0ULL && inGuestRange(srcPtr, size, memSize));
+        if (!validSrc) {
+            if (size == 0ULL) {
+                storedPtr = 0ULL;
+                storedSize = 0ULL;
+            }
+        } else if (destructor == 0ULL && size <= kMaxCopyBytes) {
+            // DISPATCH_DATA_DESTRUCTOR_DEFAULT (NULL) copies the caller's buffer.
+            const uint64_t copied = allocGuestHeap(ctx, size, false);
+            if (copied != 0ULL && inGuestRange(copied, size, memSize)) {
+                std::memcpy(mem + copied, mem + srcPtr, static_cast<size_t>(size));
+                storedPtr = copied;
+            }
+        }
+        ctx.runtime.setObjProp(obj, "data_ptr", storedPtr);
+        ctx.runtime.setObjProp(obj, "data_size", storedSize);
+        ctx.runtime.setObjProp(obj, "ptr", storedPtr);
+        ctx.runtime.setObjProp(obj, "len", storedSize);
+        if (validSrc) {
+            const uint8_t* bytes = mem + srcPtr;
+            const size_t nBytes = static_cast<size_t>(size);
+            std::string mtlbTag;
+            if (nBytes >= 88u && std::memcmp(bytes, "MTLB", 4u) == 0) {
+                gCacheMtlbHits++;
+                const MetalLibrarySummary lib = inspectMetalLibraryBuffer(bytes, nBytes, "dispatch_data");
+                mtlbTag = lib.valid ? formatMetalLibSummary(lib) : " [MTLB header invalid]";
+            } else {
+                const size_t scanCap = std::min<size_t>(nBytes, 65536u);
+                for (size_t off = 0; off + 4u <= scanCap; ++off) {
+                    if (bytes[off] == 'M' && std::memcmp(bytes + off, "MTLB", 4u) == 0) {
+                        gCacheMtlbHits++;
+                        mtlbTag = " [MTLB@" + std::to_string(off) + "]";
+                        break;
+                    }
+                    if (bytes[off] == 'a' && off + 5u <= scanCap && std::memcmp(bytes + off, "air64", 5u) == 0) {
+                        mtlbTag = " [air64@" + std::to_string(off) + "]";
+                        break;
+                    }
+                }
+            }
+            if (gDispatchDataLogs < 12u || !mtlbTag.empty()) {
+                if (gDispatchDataLogs < 16u) {
+                    gDispatchDataLogs++;
+                    std::ostringstream ds;
+                    ds << "HLE _dispatch_data_create(src=0x" << std::hex << srcPtr
+                       << " size=" << std::dec << size << "B"
+                       << " dtor=0x" << std::hex << destructor << std::dec << ")"
+                       << mtlbTag << ": " << formatBytePeek(bytes, nBytes, 32u);
+                    logHle(ctx, ds.str());
+                }
+            }
+        }
+        ctx.cpu.resumeFromShim(obj);
+        return true;
+    }
+    if (symName == "_dispatch_data_get_size") {
+        uint64_t sz = 0;
+        if (st.x[0] != 0) {
+            if (!ctx.runtime.getObjProp(st.x[0], "data_size", sz)) {
+                ctx.runtime.getObjProp(st.x[0], "len", sz);
+            }
+        }
+        ctx.cpu.resumeFromShim(sz);
+        return true;
+    }
+    if (symName == "_dispatch_data_create_map") {
+        const uint64_t d = st.x[0];
+        const uint64_t bufOut = st.x[1];
+        const uint64_t szOut = st.x[2];
+        uint64_t p = 0, sz = 0;
+        if (d != 0) {
+            if (!ctx.runtime.getObjProp(d, "data_ptr", p)) ctx.runtime.getObjProp(d, "ptr", p);
+            if (!ctx.runtime.getObjProp(d, "data_size", sz)) ctx.runtime.getObjProp(d, "len", sz);
+        }
+        if (bufOut != 0 && inGuestRange(bufOut, 8ULL, memSize)) {
+            std::memcpy(mem + bufOut, &p, 8);
+        }
+        if (szOut != 0 && inGuestRange(szOut, 8ULL, memSize)) {
+            std::memcpy(mem + szOut, &sz, 8);
+        }
+        ctx.cpu.resumeFromShim(d != 0 ? d : ctx.runtime.getOrCreateSingleton("OS_dispatch_data"));
+        return true;
+    }
+    if (symName == "_dispatch_data_create_subrange") {
+        const uint64_t d = st.x[0];
+        const uint64_t offset = st.x[1];
+        const uint64_t reqLen = st.x[2];
+        uint64_t p = 0, sz = 0;
+        if (d != 0) {
+            if (!ctx.runtime.getObjProp(d, "data_ptr", p)) ctx.runtime.getObjProp(d, "ptr", p);
+            if (!ctx.runtime.getObjProp(d, "data_size", sz)) ctx.runtime.getObjProp(d, "len", sz);
+        }
+        const uint64_t obj = ctx.runtime.createObjectInstance("OS_dispatch_data", 0);
+        uint64_t subPtr = 0, subLen = 0;
+        if (p != 0 && offset < sz) {
+            subPtr = p + offset;
+            subLen = std::min(reqLen, sz - offset);
+        }
+        ctx.runtime.setObjProp(obj, "data_ptr", subPtr);
+        ctx.runtime.setObjProp(obj, "data_size", subLen);
+        ctx.runtime.setObjProp(obj, "ptr", subPtr);
+        ctx.runtime.setObjProp(obj, "len", subLen);
+        ctx.cpu.resumeFromShim(obj);
+        return true;
+    }
+    if (symName == "_dispatch_data_create_concat") {
+        const uint64_t d1 = st.x[0];
+        const uint64_t d2 = st.x[1];
+        uint64_t p1 = 0, s1 = 0, p2 = 0, s2 = 0;
+        if (d1 != 0) {
+            if (!ctx.runtime.getObjProp(d1, "data_ptr", p1)) ctx.runtime.getObjProp(d1, "ptr", p1);
+            if (!ctx.runtime.getObjProp(d1, "data_size", s1)) ctx.runtime.getObjProp(d1, "len", s1);
+        }
+        if (d2 != 0) {
+            if (!ctx.runtime.getObjProp(d2, "data_ptr", p2)) ctx.runtime.getObjProp(d2, "ptr", p2);
+            if (!ctx.runtime.getObjProp(d2, "data_size", s2)) ctx.runtime.getObjProp(d2, "len", s2);
+        }
+        if (s1 == 0ULL) { ctx.cpu.resumeFromShim(d2 != 0 ? d2 : ctx.runtime.getOrCreateSingleton("OS_dispatch_data")); return true; }
+        if (s2 == 0ULL) { ctx.cpu.resumeFromShim(d1 != 0 ? d1 : ctx.runtime.getOrCreateSingleton("OS_dispatch_data")); return true; }
+        constexpr uint64_t kMaxConcatBytes = 16ULL * 1024ULL * 1024ULL;
+        const uint64_t obj = ctx.runtime.createObjectInstance("OS_dispatch_data", 0);
+        uint64_t outPtr = 0, outSize = 0;
+        if (s1 <= kMaxConcatBytes && s2 <= kMaxConcatBytes - s1 &&
+            inGuestRange(p1, s1, memSize) && inGuestRange(p2, s2, memSize)) {
+            const uint64_t total = s1 + s2;
+            const uint64_t dst = allocGuestHeap(ctx, total, false);
+            if (dst != 0ULL && inGuestRange(dst, total, memSize)) {
+                std::memcpy(mem + dst, mem + p1, static_cast<size_t>(s1));
+                std::memcpy(mem + dst + s1, mem + p2, static_cast<size_t>(s2));
+                outPtr = dst;
+                outSize = total;
+            }
+        }
+        ctx.runtime.setObjProp(obj, "data_ptr", outPtr);
+        ctx.runtime.setObjProp(obj, "data_size", outSize);
+        ctx.runtime.setObjProp(obj, "ptr", outPtr);
+        ctx.runtime.setObjProp(obj, "len", outSize);
+        ctx.cpu.resumeFromShim(obj);
+        return true;
+    }
+    if (symName == "_dispatch_data_apply") {
+        const uint64_t d = st.x[0];
+        const uint64_t blk = st.x[1];
+        uint64_t p = 0, sz = 0;
+        if (d != 0) {
+            if (!ctx.runtime.getObjProp(d, "data_ptr", p)) ctx.runtime.getObjProp(d, "ptr", p);
+            if (!ctx.runtime.getObjProp(d, "data_size", sz)) ctx.runtime.getObjProp(d, "len", sz);
+        }
+        if (sz > 0ULL && p != 0ULL && blk >= 0x1000ULL && (blk & (1ULL << 63)) == 0ULL &&
+            inGuestRange(blk, 32ULL, memSize) && ctx.callReturnStack.size() < 24) {
+            uint64_t invokePtr = 0;
+            std::memcpy(&invokePtr, mem + blk + 16ULL, 8);
+            if (invokePtr >= 0x1000ULL && (invokePtr & 3ULL) == 0ULL &&
+                (invokePtr & (1ULL << 63)) == 0ULL && inGuestRange(invokePtr, 4ULL, memSize)) {
+                if (st.x[30] != 0) ctx.callReturnStack.push_back(st.x[30]);
+                // bool (^applier)(dispatch_data_t region, size_t offset, const void *buffer, size_t size)
+                Arm64CpuState next = ctx.cpu.state();
+                next.x[4] = sz;
+                ctx.cpu.restoreState(next);
+                ctx.cpu.enterMethod(invokePtr, blk, d, 0ULL, p);
+                return true;
+            }
+        }
+        ctx.cpu.resumeFromShim(1ULL);
         return true;
     }
     if (symName == "_dispatch_semaphore_create") {
@@ -8779,7 +9011,7 @@ bool tryHandleExtendedObjcMsgSend(
         }
     }
 
-    if (instCls == "NSData" || instCls == "NSMutableData") {
+    if (instCls == "NSData" || instCls == "NSMutableData" || instCls == "OS_dispatch_data") {
         uint64_t ptr = 0, len = 0;
         ctx.runtime.getObjProp(rx, "ptr", ptr);
         ctx.runtime.getObjProp(rx, "len", len);
@@ -9729,9 +9961,27 @@ bool tryHandleExtendedObjcMsgSend(
                         detail = "src(" + std::to_string(src.size()) + "B): " + src.substr(0, 64);
                     }
                 } else if (selStr == "newLibraryWithData:error:") {
-                    uint64_t len = 0;
-                    ctx.runtime.getObjProp(st.x[2], "length", len);
+                    uint64_t dataPtr = 0, len = 0;
+                    if (!ctx.runtime.getObjProp(st.x[2], "data_ptr", dataPtr)) {
+                        ctx.runtime.getObjProp(st.x[2], "ptr", dataPtr);
+                    }
+                    if (!ctx.runtime.getObjProp(st.x[2], "data_size", len)) {
+                        if (!ctx.runtime.getObjProp(st.x[2], "len", len)) {
+                            ctx.runtime.getObjProp(st.x[2], "length", len);
+                        }
+                    }
                     detail = "data(" + std::to_string(len) + "B)";
+                    if (dataPtr != 0ULL && len > 0ULL && inGuestRange(dataPtr, len, memSize)) {
+                        const uint8_t* ptr = mem + dataPtr;
+                        const size_t nBytes = static_cast<size_t>(len);
+                        const MetalLibrarySummary lib = inspectMetalLibraryBuffer(ptr, nBytes, "newLibraryWithData");
+                        if (lib.valid) {
+                            gCacheMtlbHits++;
+                            libAudit = formatMetalLibSummary(lib);
+                        } else {
+                            libAudit = " [non-MTLB: " + formatBytePeek(ptr, nBytes, 32u) + "]";
+                        }
+                    }
                 }
                 if (ctx.mtlNewLibraryCount <= 16u) {
                     logHle(ctx, "HLE [MTLDevice " + selStr +
