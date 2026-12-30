@@ -481,7 +481,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r54 (coop-rr-v54 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r55 (coop-rr-v55 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -669,7 +669,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v54 | budget=256M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=100 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON\n";
+    out += "EngineRev: coop-rr-v55 | budget=384M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=150 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-32m=ON | b384=ON | dl150=ON | r55-bt=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1344,7 +1344,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     int spawnedThreadCount = 0;
     constexpr int kMaxSpawnedThreads = 2;
     int displayLinkTickCount = 0;
-    constexpr int kMaxDisplayLinkTicks = 100;
+    constexpr int kMaxDisplayLinkTicks = 150;
     bool vcmainLoopActive = false;
     size_t mtxContendLogCount = 0;
     size_t mainMtxSwitchCount = 0;
@@ -1374,6 +1374,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         uint32_t hits = 0;
     };
     std::array<PageSample, 128> pageSamples{};
+    std::unordered_map<uint64_t, uint32_t> hot6cSamples;
     size_t pageSampleTotal = 0;
     size_t pageSampleOverflow = 0;
     std::vector<uint64_t> callReturnStack;
@@ -1518,7 +1519,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t tailWriteIdx = 0;
     size_t tailCount = 0;
     size_t suppressedPcLines = 0;
-    const int limit = maxSteps > 0 && maxSteps <= 256000000 ? maxSteps : 4096;
+    const int limit = maxSteps > 0 && maxSteps <= 384000000 ? maxSteps : 4096;
 
     // Run real C++ static constructors (__init_offsets / __mod_init_func) before LC_MAIN
     bool inInitPhase = !mapRep.initFuncOffsets.empty();
@@ -1642,7 +1643,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     uint64_t mainMsgSendCalls = 0;
     uint64_t wkMsgSendCalls = 0;
     auto workerSpinCapFor = [&](const loko2k::SpawnedThreadRecord& rec) -> uint64_t {
-        if (rec.threadName == "VCGlobalAsyncThread") {
+        if (rec.threadName == "VCGlobalAsyncThread" ||
+            rec.threadName == "BootHelperRender") {
             return 32000000ULL;
         }
         if (rec.threadName.find("Render") != std::string::npos ||
@@ -2177,7 +2179,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 if (displayLinkTickCount == 2 || displayLinkTickCount == 5 ||
                     displayLinkTickCount == 10 || displayLinkTickCount == 30 ||
                     displayLinkTickCount == 60 || displayLinkTickCount == 75 ||
-                    displayLinkTickCount == 90 || displayLinkTickCount == kMaxDisplayLinkTicks) {
+                    displayLinkTickCount == 90 || displayLinkTickCount == 120 ||
+                    displayLinkTickCount == kMaxDisplayLinkTicks) {
                     std::ostringstream dlr;
                     dlr << "=== CADisplayLink coop tick #" << displayLinkTickCount
                         << " re-armed (mainSteps=" << mainStepsExecuted << ") ===\n";
@@ -2978,6 +2981,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
             }
             if (!found) pageSampleOverflow++;
+            const uint64_t curPcSample = gCpu.state().pc;
+            if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
+                hot6cSamples[curPcSample & ~0x3FULL]++;
+            }
             const uint32_t done = gCpu.runFastSlice(
                 sliceCap, tailPcRing.data(), tailInsnRing.data(),
                 kTailRingCap - 1u, tailWriteIdx, tailCount, rc, stepErr
@@ -5159,6 +5166,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                << ": " << activePages[k].hits << " (" << std::fixed << std::setprecision(1) << pct << "%)\n";
         }
         out += hs.str();
+        if (!hot6cSamples.empty()) {
+            std::vector<std::pair<uint64_t, uint32_t>> h6c(hot6cSamples.begin(), hot6cSamples.end());
+            std::sort(h6c.begin(), h6c.end(), [](const auto& a, const auto& b) {
+                return a.second > b.second;
+            });
+            std::ostringstream h6s;
+            h6s << "  Hot 0x6c-0x6f (64B buckets):";
+            const size_t show6 = std::min<size_t>(8u, h6c.size());
+            for (size_t k = 0; k < show6; ++k) {
+                h6s << " 0x" << std::hex << h6c[k].first << "=" << std::dec << h6c[k].second;
+            }
+            h6s << "\n";
+            out += h6s.str();
+        }
     }
     if (!mainSymCounts.empty()) {
         std::vector<std::pair<uint32_t, uint64_t>> symVec(mainSymCounts.begin(), mainSymCounts.end());
@@ -5353,6 +5374,14 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("playerItemDidReachEnd 0xefc8", 0xefc8ULL, 0xf010ULL);
         dumpRange("MovieVC stopPlay 0xec10", 0xec10ULL, 0xec50ULL);
         dumpRange("MainSleep 0x24dce0", 0x24dce0ULL, 0x24dd40ULL);
+        dumpRange("updateMoviePlayer 0xd1b8", 0xd1b8ULL, 0xd244ULL);
+        dumpRange("MainBT 0x31cc5b8", 0x31cc5b8ULL, 0x31cc630ULL);
+        dumpRange("MainBT 0x31cb820", 0x31cb820ULL, 0x31cb8b0ULL);
+        dumpRange("MainBT 0x2ecb140", 0x2ecb140ULL, 0x2ecb1d0ULL);
+        dumpRange("BootHelperRender 0x264240", 0x264240ULL, 0x2642c0ULL);
+        dumpRange("Worker18 0x30c5330", 0x30c5330ULL, 0x30c5390ULL);
+        dumpRange("Worker19 0x304cd50", 0x304cd50ULL, 0x304cdb0ULL);
+        dumpRange("VCAUDIO3 0x182ee0", 0x182ee0ULL, 0x182f40ULL);
         auto dumpObjcClassMethods = [&](const char* label, uint64_t clsPtr) {
             if (clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40ULL > msz) return;
             uint64_t gBits = 0, gBaseMethods = 0;
@@ -5787,6 +5816,32 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 out += rbt.str();
                 break;
             }
+        }
+        for (size_t wi = 0; wi < coopWorkers.size(); ++wi) {
+            const auto& wr = hleCtx.spawnedThreads[coopWorkers[wi].spawnIdx];
+            if (wr.stepsExecuted < workerSpinCapFor(wr) &&
+                wr.threadName != "BootHelperRender") continue;
+            if (wr.threadName == "VCDEBUGMESSAGE_GLOBAL::VCDEBUGMESSAGE_GLOBAL") continue;
+            std::ostringstream cbt;
+            cbt << "  -> Worker #" << coopWorkers[wi].spawnIdx << " \"" << wr.threadName
+                << "\" pc=0x" << std::hex << wr.lastPc
+                << " LR=0x" << coopWorkers[wi].cpu.x[30];
+            uint64_t wfp = coopWorkers[wi].cpu.x[29];
+            for (int wf = 0; wf < 6; ++wf) {
+                if (wfp < 0x1000ULL || wfp + 16ULL > msz || (wfp & 7ULL) != 0ULL) break;
+                uint64_t nfp = 0, wlr = 0;
+                std::memcpy(&nfp, mem + wfp, 8);
+                std::memcpy(&wlr, mem + wfp + 8ULL, 8);
+                if (wlr == 0ULL) break;
+                cbt << " <- 0x" << wlr;
+                if (nfp <= wfp) break;
+                wfp = nfp;
+            }
+            cbt << " | X0=0x" << coopWorkers[wi].cpu.x[0]
+                << " X19=0x" << coopWorkers[wi].cpu.x[19]
+                << " X20=0x" << coopWorkers[wi].cpu.x[20]
+                << std::dec << "\n";
+            out += cbt.str();
         }
     }
     if (nilMsgSendCount > 25) {
