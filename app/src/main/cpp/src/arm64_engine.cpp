@@ -1953,6 +1953,52 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 41. CLZ (32/64-bit, 0x5AC01000 / 0xDAC01000)
+        if ((insn & 0x7FFFFC00u) == 0x5AC01000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t val = (rn < 31u) ? x[rn] : 0ULL;
+            const uint64_t res = sf
+                ? (val == 0ULL ? 64ULL : static_cast<uint64_t>(__builtin_clzll(val)))
+                : ((val & 0xFFFFFFFFULL) == 0ULL ? 32ULL : static_cast<uint64_t>(__builtin_clz(static_cast<uint32_t>(val))));
+            if (rd < 31u) x[rd] = res;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 42. LDRSB / LDRSH (unsigned immediate, sign-extending to 32/64-bit)
+        if ((insn & 0xFF800000u) == 0x39800000u || (insn & 0xFF800000u) == 0x79800000u) {
+            const bool isHalf = (insn & 0x40000000u) != 0;
+            const bool to64 = (insn & 0x00400000u) == 0;
+            const uint64_t off = static_cast<uint64_t>((insn >> 10) & 0xFFFu) << (isHalf ? 1 : 0);
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t base = (rn == 31u) ? sp : x[rn];
+            const uint64_t addr = base + off;
+            const size_t width = isHalf ? 2u : 1u;
+            if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                goto fallback_step;
+            }
+            int64_t sval = 0;
+            if (isHalf) {
+                int16_t hv = 0;
+                std::memcpy(&hv, mem + addr, 2);
+                sval = hv;
+            } else {
+                int8_t bv = 0;
+                std::memcpy(&bv, mem + addr, 1);
+                sval = bv;
+            }
+            if (rt < 31u) {
+                x[rt] = to64 ? static_cast<uint64_t>(sval) : static_cast<uint64_t>(static_cast<uint32_t>(sval));
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {
