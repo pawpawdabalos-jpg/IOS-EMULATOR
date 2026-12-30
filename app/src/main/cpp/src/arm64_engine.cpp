@@ -162,6 +162,9 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    neonFastOps_ = 0;
+    fallbackSteps_ = 0;
+    fallbackSamples_.fill({});
     state_ = {};
     return EngineStatus::Ok;
 }
@@ -180,6 +183,9 @@ void Arm64Engine::shutdown() {
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    neonFastOps_ = 0;
+    fallbackSteps_ = 0;
+    fallbackSamples_.fill({});
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -201,6 +207,9 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     crc32AccelBytes_ = 0;
     lzCopyAccelCalls_ = 0;
     lzCopyAccelBytes_ = 0;
+    neonFastOps_ = 0;
+    fallbackSteps_ = 0;
+    fallbackSamples_.fill({});
     firstNullWritePc_ = 0;
     firstNullWriteLr_ = 0;
     firstNullWriteAddr_ = 0;
@@ -333,6 +342,7 @@ uint32_t Arm64Engine::runFastSlice(
     uint64_t sp = state_.sp;
     uint64_t pstate = state_.pstate;
     uint64_t* const x = state_.x.data();
+    NeonReg* const v = state_.v.data();
     uint64_t execCount = state_.instructionsExecuted;
     std::string unusedTrace;
 
@@ -940,7 +950,505 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
+        // 20. SIMD/FP STP / LDP (S=32b, D=64b, Q=128b; post-index, signed offset, pre-index)
+        if ((insn & 0x3E000000u) == 0x2C000000u) {
+            const uint32_t opc = (insn >> 30) & 0x3u;
+            const uint32_t mode = (insn >> 23) & 0x3u;
+            if (opc <= 2u && (mode == 1u || mode == 2u || mode == 3u)) {
+                const bool isLoad = (insn & 0x00400000u) != 0;
+                const size_t width = (opc == 0u) ? 4u : (opc == 1u ? 8u : 16u);
+                int64_t imm7 = static_cast<int64_t>((insn >> 15) & 0x7Fu);
+                if (imm7 & (1LL << 6)) imm7 |= ~((1LL << 7) - 1);
+                const int64_t off = imm7 * static_cast<int64_t>(width);
+                const uint32_t rt2 = (insn >> 10) & 0x1Fu;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = (mode == 1u) ? base : static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+                if (__builtin_expect(addr > memSize || memSize - addr < width * 2u, 0)) {
+                    goto fallback_step;
+                }
+                if (isLoad) {
+                    v[rt] = {};
+                    v[rt2] = {};
+                    std::memcpy(&v[rt], mem + addr, width);
+                    std::memcpy(&v[rt2], mem + addr + width, width);
+                } else {
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, v[rt].lo);
+                    } else {
+                        std::memcpy(mem + addr, &v[rt], width);
+                        std::memcpy(mem + addr + width, &v[rt2], width);
+                    }
+                }
+                if (mode == 1u || mode == 3u) {
+                    const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + off);
+                    if (rn == 31u) sp = updated; else x[rn] = updated;
+                }
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 21. SIMD/FP STR / LDR (unsigned immediate: B/H/S/D/Q)
+        if ((insn & 0x3F000000u) == 0x3D000000u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            if (size == 0u || (opc & 2u) == 0u) {
+                const bool isQ = (size == 0u) && ((opc & 2u) != 0u);
+                const bool isLoad = (opc & 1u) != 0u;
+                const size_t width = isQ ? 16u : (size_t{1} << size);
+                const uint64_t off = static_cast<uint64_t>((insn >> 10) & 0xFFFu) * width;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = base + off;
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                if (isLoad) {
+                    v[rt] = {};
+                    std::memcpy(&v[rt], mem + addr, width);
+                } else {
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, v[rt].lo);
+                    } else {
+                        std::memcpy(mem + addr, &v[rt], width);
+                    }
+                }
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 22. SIMD/FP pre-index / post-index STR / LDR (B/H/S/D/Q)
+        if ((insn & 0x3F200400u) == 0x3C000400u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            if (size == 0u || (opc & 2u) == 0u) {
+                const bool isQ = (size == 0u) && ((opc & 2u) != 0u);
+                const bool isLoad = (opc & 1u) != 0u;
+                const bool isPre = (insn & 0x00000800u) != 0;
+                const size_t width = isQ ? 16u : (size_t{1} << size);
+                int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+                if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = isPre ? static_cast<uint64_t>(static_cast<int64_t>(base) + imm9) : base;
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                if (isLoad) {
+                    v[rt] = {};
+                    std::memcpy(&v[rt], mem + addr, width);
+                } else {
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, v[rt].lo);
+                    } else {
+                        std::memcpy(mem + addr, &v[rt], width);
+                    }
+                }
+                const uint64_t updated = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+                if (rn == 31u) sp = updated; else x[rn] = updated;
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 23. SIMD/FP STUR / LDUR (unscaled signed 9-bit offset: B/H/S/D/Q)
+        if ((insn & 0x3F200C00u) == 0x3C000000u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const uint32_t opc = (insn >> 22) & 0x3u;
+            if (size == 0u || (opc & 2u) == 0u) {
+                const bool isQ = (size == 0u) && ((opc & 2u) != 0u);
+                const bool isLoad = (opc & 1u) != 0u;
+                const size_t width = isQ ? 16u : (size_t{1} << size);
+                int64_t imm9 = static_cast<int64_t>((insn >> 12) & 0x1FFu);
+                if (imm9 & (1LL << 8)) imm9 |= ~((1LL << 9) - 1);
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rt = insn & 0x1Fu;
+                const uint64_t base = (rn == 31u) ? sp : x[rn];
+                const uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base) + imm9);
+                if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {
+                    goto fallback_step;
+                }
+                if (isLoad) {
+                    v[rt] = {};
+                    std::memcpy(&v[rt], mem + addr, width);
+                } else {
+                    if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                        recordNullWrite(pc, addr, v[rt].lo);
+                    } else {
+                        std::memcpy(mem + addr, &v[rt], width);
+                    }
+                }
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 24. NEON DUP Vd.T, Rn
+        if ((insn & 0xBFF8FC00u) == 0x0E000C00u) {
+            const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+            if (imm5 != 0u) {
+                const uint32_t tz = static_cast<uint32_t>(__builtin_ctz(imm5));
+                if (tz <= 3u) {
+                    const bool isQ = (insn & 0x40000000u) != 0;
+                    const uint32_t rn = (insn >> 5) & 0x1Fu;
+                    const uint32_t rd = insn & 0x1Fu;
+                    const uint64_t src = (rn < 31u) ? x[rn] : 0ULL;
+                    uint64_t dup64 = 0ULL;
+                    if (tz == 0u) {
+                        dup64 = (src & 0xFFULL) * 0x0101010101010101ULL;
+                    } else if (tz == 1u) {
+                        dup64 = (src & 0xFFFFULL) * 0x0001000100010001ULL;
+                    } else if (tz == 2u) {
+                        const uint64_t w = src & 0xFFFFFFFFULL;
+                        dup64 = w | (w << 32);
+                    } else {
+                        dup64 = src;
+                    }
+                    v[rd].lo = dup64;
+                    v[rd].hi = isQ ? dup64 : 0ULL;
+                    pc += 4u;
+                    execCount++;
+                    neonFastOps_++;
+                    continue;
+                }
+            }
+        }
+
+        // 25. NEON bitwise AND / BIC / ORR / ORN / EOR (8B / 16B)
+        if ((insn & 0xBF20FC00u) == 0x0E201C00u || (insn & 0xBFE0FC00u) == 0x2E201C00u) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const bool isEor = (insn & 0x20000000u) != 0;
+            const uint32_t size = (insn >> 22) & 0x3u;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t al = v[rn].lo, ah = v[rn].hi;
+            const uint64_t bl = v[rm].lo, bh = v[rm].hi;
+            if (isEor) {
+                v[rd].lo = al ^ bl;
+                v[rd].hi = isQ ? (ah ^ bh) : 0ULL;
+            } else if (size == 0u) {
+                v[rd].lo = al & bl;
+                v[rd].hi = isQ ? (ah & bh) : 0ULL;
+            } else if (size == 1u) {
+                v[rd].lo = al & ~bl;
+                v[rd].hi = isQ ? (ah & ~bh) : 0ULL;
+            } else if (size == 2u) {
+                v[rd].lo = al | bl;
+                v[rd].hi = isQ ? (ah | bh) : 0ULL;
+            } else {
+                v[rd].lo = al | ~bl;
+                v[rd].hi = isQ ? (ah | ~bh) : 0ULL;
+            }
+            pc += 4u;
+            execCount++;
+            neonFastOps_++;
+            continue;
+        }
+
+        // 26. NEON integer ADD / SUB (vector 8B/16B/4H/8H/2S/4S/2D)
+        if ((insn & 0x9F20FC00u) == 0x0E208400u) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const bool isSub = (insn & 0x20000000u) != 0;
+            const uint32_t size = (insn >> 22) & 0x3u;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            auto laneAddSub = [isSub, size](uint64_t a, uint64_t b) -> uint64_t {
+                if (size == 1u) {
+                    uint16_t la[4], lb[4], ld[4];
+                    std::memcpy(la, &a, 8);
+                    std::memcpy(lb, &b, 8);
+                    for (int i = 0; i < 4; ++i) {
+                        ld[i] = static_cast<uint16_t>(isSub ? (la[i] - lb[i]) : (la[i] + lb[i]));
+                    }
+                    uint64_t r = 0ULL;
+                    std::memcpy(&r, ld, 8);
+                    return r;
+                }
+                if (size == 2u) {
+                    uint32_t la[2], lb[2], ld[2];
+                    std::memcpy(la, &a, 8);
+                    std::memcpy(lb, &b, 8);
+                    ld[0] = isSub ? (la[0] - lb[0]) : (la[0] + lb[0]);
+                    ld[1] = isSub ? (la[1] - lb[1]) : (la[1] + lb[1]);
+                    uint64_t r = 0ULL;
+                    std::memcpy(&r, ld, 8);
+                    return r;
+                }
+                if (size == 3u) {
+                    return isSub ? (a - b) : (a + b);
+                }
+                uint8_t la[8], lb[8], ld[8];
+                std::memcpy(la, &a, 8);
+                std::memcpy(lb, &b, 8);
+                for (int i = 0; i < 8; ++i) {
+                    ld[i] = static_cast<uint8_t>(isSub ? (la[i] - lb[i]) : (la[i] + lb[i]));
+                }
+                uint64_t r = 0ULL;
+                std::memcpy(&r, ld, 8);
+                return r;
+            };
+            const uint64_t lo = laneAddSub(v[rn].lo, v[rm].lo);
+            const uint64_t hi = isQ ? laneAddSub(v[rn].hi, v[rm].hi) : 0ULL;
+            v[rd].lo = lo;
+            v[rd].hi = hi;
+            pc += 4u;
+            execCount++;
+            neonFastOps_++;
+            continue;
+        }
+
+        // 27. NEON UMOV Rd, Vn.T[idx]
+        if ((insn & 0xBFE0FC00u) == 0x0E003C00u) {
+            const uint32_t imm5 = (insn >> 16) & 0x1Fu;
+            if (imm5 != 0u) {
+                const uint32_t tz = static_cast<uint32_t>(__builtin_ctz(imm5));
+                if (tz <= 3u) {
+                    const size_t elemBytes = size_t{1} << tz;
+                    const size_t idx = static_cast<size_t>(imm5 >> (tz + 1u));
+                    const size_t byteOff = idx * elemBytes;
+                    if (byteOff + elemBytes <= 16u) {
+                        const uint32_t rn = (insn >> 5) & 0x1Fu;
+                        const uint32_t rd = insn & 0x1Fu;
+                        uint8_t laneBuf[16];
+                        std::memcpy(laneBuf, &v[rn].lo, 8);
+                        std::memcpy(laneBuf + 8, &v[rn].hi, 8);
+                        uint64_t out = 0ULL;
+                        std::memcpy(&out, laneBuf + byteOff, elemBytes);
+                        if (rd < 31u) x[rd] = out;
+                        pc += 4u;
+                        execCount++;
+                        neonFastOps_++;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // 28. NEON integer three-same compares: CMEQ / CMGT / CMHI / CMGE / CMHS
+        if ((insn & 0x9F200400u) == 0x0E200400u) {
+            const uint32_t opc = (insn >> 11) & 0x1Fu;
+            const bool isU = (insn & 0x20000000u) != 0;
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const uint32_t size = (insn >> 22) & 0x3u;
+            if (!(size == 3u && !isQ) &&
+                ((opc == 0x11u && isU) || opc == 0x06u || opc == 0x07u)) {
+                const uint32_t rm = (insn >> 16) & 0x1Fu;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                auto cmp64 = [opc, isU, size](uint64_t a, uint64_t b) -> uint64_t {
+                    if (size == 1u) {
+                        uint16_t la[4], lb[4], ld[4];
+                        std::memcpy(la, &a, 8);
+                        std::memcpy(lb, &b, 8);
+                        for (int i = 0; i < 4; ++i) {
+                            bool hit = false;
+                            if (opc == 0x11u) hit = (la[i] == lb[i]);
+                            else if (opc == 0x06u) hit = isU ? (la[i] > lb[i])
+                                : (static_cast<int16_t>(la[i]) > static_cast<int16_t>(lb[i]));
+                            else hit = isU ? (la[i] >= lb[i])
+                                : (static_cast<int16_t>(la[i]) >= static_cast<int16_t>(lb[i]));
+                            ld[i] = hit ? 0xFFFFu : 0u;
+                        }
+                        uint64_t r = 0ULL;
+                        std::memcpy(&r, ld, 8);
+                        return r;
+                    }
+                    if (size == 0u) {
+                        uint8_t la[8], lb[8], ld[8];
+                        std::memcpy(la, &a, 8);
+                        std::memcpy(lb, &b, 8);
+                        for (int i = 0; i < 8; ++i) {
+                            bool hit = false;
+                            if (opc == 0x11u) hit = (la[i] == lb[i]);
+                            else if (opc == 0x06u) hit = isU ? (la[i] > lb[i])
+                                : (static_cast<int8_t>(la[i]) > static_cast<int8_t>(lb[i]));
+                            else hit = isU ? (la[i] >= lb[i])
+                                : (static_cast<int8_t>(la[i]) >= static_cast<int8_t>(lb[i]));
+                            ld[i] = hit ? 0xFFu : 0u;
+                        }
+                        uint64_t r = 0ULL;
+                        std::memcpy(&r, ld, 8);
+                        return r;
+                    }
+                    if (size == 2u) {
+                        uint32_t la[2], lb[2], ld[2];
+                        std::memcpy(la, &a, 8);
+                        std::memcpy(lb, &b, 8);
+                        for (int i = 0; i < 2; ++i) {
+                            bool hit = false;
+                            if (opc == 0x11u) hit = (la[i] == lb[i]);
+                            else if (opc == 0x06u) hit = isU ? (la[i] > lb[i])
+                                : (static_cast<int32_t>(la[i]) > static_cast<int32_t>(lb[i]));
+                            else hit = isU ? (la[i] >= lb[i])
+                                : (static_cast<int32_t>(la[i]) >= static_cast<int32_t>(lb[i]));
+                            ld[i] = hit ? 0xFFFFFFFFu : 0u;
+                        }
+                        uint64_t r = 0ULL;
+                        std::memcpy(&r, ld, 8);
+                        return r;
+                    }
+                    bool hit = false;
+                    if (opc == 0x11u) hit = (a == b);
+                    else if (opc == 0x06u) hit = isU ? (a > b)
+                        : (static_cast<int64_t>(a) > static_cast<int64_t>(b));
+                    else hit = isU ? (a >= b)
+                        : (static_cast<int64_t>(a) >= static_cast<int64_t>(b));
+                    return hit ? ~0ULL : 0ULL;
+                };
+                const uint64_t lo = cmp64(v[rn].lo, v[rm].lo);
+                const uint64_t hi = isQ ? cmp64(v[rn].hi, v[rm].hi) : 0ULL;
+                v[rd].lo = lo;
+                v[rd].hi = hi;
+                pc += 4u;
+                execCount++;
+                neonFastOps_++;
+                continue;
+            }
+        }
+
+        // 29. NEON vector shift by immediate: SSHR / USHR / SSRA / USRA / SHL
+        if ((insn & 0x9F800400u) == 0x0F000400u && ((insn >> 19) & 0xFu) != 0u) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const bool isU = (insn & 0x20000000u) != 0;
+            const uint32_t opc = (insn >> 11) & 0x1Fu;
+            if (opc == 0x00u || opc == 0x02u || (opc == 0x0Au && !isU)) {
+                const uint32_t immh = (insn >> 19) & 0xFu;
+                const uint32_t immb = (insn >> 16) & 0x7u;
+                uint32_t esize = 8u;
+                if (immh & 0x8u) esize = 64u;
+                else if (immh & 0x4u) esize = 32u;
+                else if (immh & 0x2u) esize = 16u;
+                if (!(esize == 64u && !isQ)) {
+                    const uint32_t rn = (insn >> 5) & 0x1Fu;
+                    const uint32_t rd = insn & 0x1Fu;
+                    const uint32_t immhb = (immh << 3) | immb;
+                    const bool isLeft = (opc == 0x0Au);
+                    const bool isAccum = (opc == 0x02u);
+                    const uint32_t shift = isLeft ? (immhb - esize) : (esize * 2u - immhb);
+                    auto shift64 = [esize, isU, isLeft, isAccum, shift](uint64_t src, uint64_t od) -> uint64_t {
+                        if (esize == 16u) {
+                            uint16_t s[4], d[4], out[4];
+                            std::memcpy(s, &src, 8);
+                            std::memcpy(d, &od, 8);
+                            const uint32_t rsh = (shift >= 16u) ? 15u : shift;
+                            for (int i = 0; i < 4; ++i) {
+                                uint16_t sv = 0u;
+                                if (isLeft) {
+                                    sv = (shift < 16u) ? static_cast<uint16_t>(s[i] << shift) : 0u;
+                                } else if (isU) {
+                                    sv = (shift < 16u) ? static_cast<uint16_t>(s[i] >> shift) : 0u;
+                                } else {
+                                    sv = static_cast<uint16_t>(static_cast<int16_t>(s[i]) >> rsh);
+                                }
+                                out[i] = isAccum ? static_cast<uint16_t>(d[i] + sv) : sv;
+                            }
+                            uint64_t r = 0ULL;
+                            std::memcpy(&r, out, 8);
+                            return r;
+                        }
+                        if (esize == 8u) {
+                            uint8_t s[8], d[8], out[8];
+                            std::memcpy(s, &src, 8);
+                            std::memcpy(d, &od, 8);
+                            const uint32_t rsh = (shift >= 8u) ? 7u : shift;
+                            for (int i = 0; i < 8; ++i) {
+                                uint8_t sv = 0u;
+                                if (isLeft) {
+                                    sv = (shift < 8u) ? static_cast<uint8_t>(s[i] << shift) : 0u;
+                                } else if (isU) {
+                                    sv = (shift < 8u) ? static_cast<uint8_t>(s[i] >> shift) : 0u;
+                                } else {
+                                    sv = static_cast<uint8_t>(static_cast<int8_t>(s[i]) >> rsh);
+                                }
+                                out[i] = isAccum ? static_cast<uint8_t>(d[i] + sv) : sv;
+                            }
+                            uint64_t r = 0ULL;
+                            std::memcpy(&r, out, 8);
+                            return r;
+                        }
+                        if (esize == 32u) {
+                            uint32_t s[2], d[2], out[2];
+                            std::memcpy(s, &src, 8);
+                            std::memcpy(d, &od, 8);
+                            const uint32_t rsh = (shift >= 32u) ? 31u : shift;
+                            for (int i = 0; i < 2; ++i) {
+                                uint32_t sv = 0u;
+                                if (isLeft) {
+                                    sv = (shift < 32u) ? (s[i] << shift) : 0u;
+                                } else if (isU) {
+                                    sv = (shift < 32u) ? (s[i] >> shift) : 0u;
+                                } else {
+                                    sv = static_cast<uint32_t>(static_cast<int32_t>(s[i]) >> rsh);
+                                }
+                                out[i] = isAccum ? (d[i] + sv) : sv;
+                            }
+                            uint64_t r = 0ULL;
+                            std::memcpy(&r, out, 8);
+                            return r;
+                        }
+                        const uint32_t rsh = (shift >= 64u) ? 63u : shift;
+                        uint64_t sv = 0ULL;
+                        if (isLeft) {
+                            sv = (shift < 64u) ? (src << shift) : 0ULL;
+                        } else if (isU) {
+                            sv = (shift < 64u) ? (src >> shift) : 0ULL;
+                        } else {
+                            sv = static_cast<uint64_t>(static_cast<int64_t>(src) >> rsh);
+                        }
+                        return isAccum ? (od + sv) : sv;
+                    };
+                    const uint64_t lo = shift64(v[rn].lo, v[rd].lo);
+                    const uint64_t hi = isQ ? shift64(v[rn].hi, v[rd].hi) : 0ULL;
+                    v[rd].lo = lo;
+                    v[rd].hi = hi;
+                    pc += 4u;
+                    execCount++;
+                    neonFastOps_++;
+                    continue;
+                }
+            }
+        }
+
     fallback_step:
+        fallbackSteps_++;
+        {
+            const uint32_t key = (insn & 0xFFFFFC00u);
+            size_t emptyIdx = fallbackSamples_.size();
+            size_t minIdx = 0u;
+            bool hit = false;
+            for (size_t i = 0; i < fallbackSamples_.size(); ++i) {
+                if (fallbackSamples_[i].count > 0 && (fallbackSamples_[i].insn & 0xFFFFFC00u) == key) {
+                    fallbackSamples_[i].count++;
+                    hit = true;
+                    break;
+                }
+                if (fallbackSamples_[i].count == 0 && emptyIdx == fallbackSamples_.size()) {
+                    emptyIdx = i;
+                }
+                if (fallbackSamples_[i].count < fallbackSamples_[minIdx].count) {
+                    minIdx = i;
+                }
+            }
+            if (!hit) {
+                const size_t dst = (emptyIdx < fallbackSamples_.size()) ? emptyIdx : minIdx;
+                fallbackSamples_[dst] = {pc, insn, 1ULL};
+            }
+        }
         state_.pc = pc;
         state_.sp = sp;
         state_.pstate = pstate;
@@ -956,6 +1464,23 @@ uint32_t Arm64Engine::runFastSlice(
     }
 
     return finish(maxSteps, EngineStatus::Ok);
+}
+
+std::string Arm64Engine::formatFallbackSummary() const {
+    std::array<FallbackSample, 16> sorted = fallbackSamples_;
+    std::sort(sorted.begin(), sorted.end(), [](const FallbackSample& a, const FallbackSample& b) {
+        return a.count > b.count;
+    });
+    std::ostringstream oss;
+    bool any = false;
+    for (size_t i = 0; i < 6u && i < sorted.size(); ++i) {
+        if (sorted[i].count == 0) break;
+        if (any) oss << " ";
+        oss << "0x" << std::hex << sorted[i].pc << "[0x" << std::setw(8) << std::setfill('0')
+            << sorted[i].insn << "]=" << std::dec << sorted[i].count;
+        any = true;
+    }
+    return oss.str();
 }
 
 EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& outError, bool wantTrace) {

@@ -70,6 +70,9 @@ public:
     uint64_t crc32AccelBytes() const { return crc32AccelBytes_; }
     uint64_t lzCopyAccelCalls() const { return lzCopyAccelCalls_; }
     uint64_t lzCopyAccelBytes() const { return lzCopyAccelBytes_; }
+    uint64_t neonFastOps() const { return neonFastOps_; }
+    uint64_t fallbackSteps() const { return fallbackSteps_; }
+    std::string formatFallbackSummary() const;
     uint64_t firstNullWritePc() const { return firstNullWritePc_; }
     uint64_t firstNullWriteLr() const { return firstNullWriteLr_; }
     uint64_t firstNullWriteAddr() const { return firstNullWriteAddr_; }
@@ -84,6 +87,11 @@ public:
     void restoreState(const Arm64CpuState& s);
 
 private:
+    struct FallbackSample {
+        uint64_t pc = 0;
+        uint32_t insn = 0;
+        uint64_t count = 0;
+    };
     void recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val);
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
@@ -96,6 +104,9 @@ private:
     uint64_t crc32AccelBytes_ = 0;
     uint64_t lzCopyAccelCalls_ = 0;
     uint64_t lzCopyAccelBytes_ = 0;
+    uint64_t neonFastOps_ = 0;
+    uint64_t fallbackSteps_ = 0;
+    std::array<FallbackSample, 16> fallbackSamples_{};
     uint64_t firstNullWritePc_ = 0;
     uint64_t firstNullWriteLr_ = 0;
     uint64_t firstNullWriteAddr_ = 0;
