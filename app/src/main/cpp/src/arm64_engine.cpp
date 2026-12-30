@@ -4423,6 +4423,44 @@ EngineStatus Arm64Engine::stepInstruction(std::string& outTrace, std::string& ou
             }
         }
 
+        // Integer variable shift three-same: SSHL (U=0, opc=0x08) / USHL (U=1, opc=0x08)
+        // Encoding: 0 Q U 01110 size 1 Rm 01000 1 Rn Rd (Vn shifted by SInt(Vm<7:0>))
+        // Fixes 0x6e754673/6e724692/6e7444d4/6e7144d1 = USHL Vd.8H, Vn.8H, Vm.8H at 0x315eb24..0x315eb38.
+        if (!handled && opc == 0x08u && !(size == 3u && !isQ)) {
+            const size_t eb = 1u << size;
+            const size_t ebits = eb * 8u;
+            const size_t totalBytes = isQ ? 16u : 8u;
+            const uint64_t mask = (eb == 8u) ? ~0ULL : ((1ULL << ebits) - 1ULL);
+            const uint64_t signBit = 1ULL << (ebits - 1u);
+            for (size_t off = 0; off < totalBytes; off += eb) {
+                uint64_t ua = 0, ub = 0;
+                std::memcpy(&ua, a + off, eb);
+                std::memcpy(&ub, b + off, eb);
+                const int shift = static_cast<int>(static_cast<int8_t>(ub & 0xFFu));
+                uint64_t res = 0;
+                if (shift >= 0) {
+                    const size_t ls = static_cast<size_t>(shift);
+                    res = (ls >= ebits) ? 0ULL : ((ua << ls) & mask);
+                } else {
+                    const size_t rs = static_cast<size_t>(-shift);
+                    if (isU) {
+                        res = (rs >= ebits) ? 0ULL : (ua >> rs);
+                    } else {
+                        const bool neg = (ua & signBit) != 0;
+                        if (rs >= ebits) {
+                            res = neg ? mask : 0ULL;
+                        } else {
+                            const uint64_t fill = neg ? ((~0ULL << (ebits - rs)) & mask) : 0ULL;
+                            res = ((ua >> rs) | fill) & mask;
+                        }
+                    }
+                }
+                std::memcpy(d + off, &res, eb);
+            }
+            mnem = isU ? "USHL" : "SSHL";
+            handled = true;
+        }
+
         if (handled) {
             std::memcpy(&state_.v[rd].lo, d, 8);
             state_.v[rd].hi = isQ ? [&]() { uint64_t h = 0; std::memcpy(&h, d + 8, 8); return h; }() : 0ULL;
