@@ -649,6 +649,46 @@ std::string formatHexAsciiPeek(const uint8_t* ptr, size_t len, size_t maxBytes) 
     return asc + "|hx=" + hex.substr(0u, std::min<size_t>(hex.size(), 96u));
 }
 
+std::string formatVbr6MetaStrings(const std::vector<uint8_t>& blob,
+                                  const std::vector<uint64_t>& ops,
+                                  std::vector<std::string>& outDecoded) {
+    outDecoded.clear();
+    if (ops.size() < 2u || blob.empty()) return "";
+    const uint64_t numStrings = ops[0];
+    const uint64_t strDataOff = ops[1];
+    if (numStrings == 0ULL || numStrings > 1024ULL || strDataOff > static_cast<uint64_t>(blob.size())) {
+        return "";
+    }
+    const size_t dataStart = static_cast<size_t>(strDataOff);
+    const size_t dataAvail = blob.size() - dataStart;
+    BitstreamReader hr(blob.data(), dataStart);
+    std::vector<uint64_t> lens;
+    lens.reserve(static_cast<size_t>(numStrings));
+    uint64_t totalLen = 0ULL;
+    for (uint64_t i = 0ULL; i < numStrings; ++i) {
+        uint64_t len = 0ULL;
+        if (!hr.readVbr64(6u, len)) return "";
+        if (len > static_cast<uint64_t>(dataAvail) || totalLen > static_cast<uint64_t>(dataAvail) - len) {
+            return "";
+        }
+        lens.push_back(len);
+        totalLen += len;
+    }
+    std::ostringstream ss;
+    ss << "S(" << lens.size() << "):";
+    size_t pos = dataStart;
+    outDecoded.reserve(lens.size());
+    for (size_t i = 0u; i < lens.size(); ++i) {
+        const size_t n = static_cast<size_t>(lens[i]);
+        std::string item(reinterpret_cast<const char*>(blob.data() + pos), n);
+        pos += n;
+        if (i > 0u) ss << "|";
+        ss << i << "=" << sanitizeAsciiShort(item, 80u);
+        outDecoded.push_back(std::move(item));
+    }
+    return ss.str();
+}
+
 std::string formatRawTypeName(const RawTypeRec& r, const std::vector<std::string>& baseNames) {
     auto tyAt = [&](uint64_t id) -> std::string {
         if (id < baseNames.size() && !baseNames[id].empty()) return baseNames[static_cast<size_t>(id)];
@@ -887,7 +927,16 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                 mr.hasBlob = hasBlob;
                 mr.blobSize = static_cast<uint32_t>(blob.size());
                 if (hasBlob && !blob.empty()) {
-                    mr.blobPeek = formatHexAsciiPeek(blob.data(), blob.size(), 220u);
+                    if ((code == 35u || code == 22u) && ops.size() >= 2u) {
+                        std::vector<std::string> decoded;
+                        mr.blobPeek = formatVbr6MetaStrings(blob, ops, decoded);
+                        for (const auto& ds : decoded) {
+                            collectAirTokens(ds, airTokList, airTokSeen, 48u);
+                        }
+                    }
+                    if (mr.blobPeek.empty()) {
+                        mr.blobPeek = formatHexAsciiPeek(blob.data(), blob.size(), 220u);
+                    }
                 }
                 const bool allocatesSlot = (code == 1u || code == 2u || code == 3u ||
                                             code == 5u || code == 7u || code == 12u);
@@ -1313,7 +1362,7 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                 }
             }
             const std::string entry = es.str();
-            if (ms.tellp() > 0 && static_cast<size_t>(ms.tellp()) + entry.size() > 3000u) {
+            if (ms.tellp() > 0 && static_cast<size_t>(ms.tellp()) + entry.size() > 4500u) {
                 ms << ";..";
                 break;
             }

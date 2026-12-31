@@ -2565,6 +2565,113 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 57. FMOV scalar register move (S/D; hot 0x1e204008 FMOV S8,S0)
+        if ((insn & 0xFFBFFC00u) == 0x1E204000u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            v[rd].lo = isD ? v[rn].lo : (v[rn].lo & 0xFFFFFFFFULL);
+            v[rd].hi = 0ULL;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 58. FMOV scalar immediate (S/D; hot 0x1e2e1000 FMOV S0,#imm8)
+        if ((insn & 0xFFA01FE0u) == 0x1E201000u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const uint32_t imm8 = (insn >> 13) & 0xFFu;
+            const uint32_t rd = insn & 0x1Fu;
+            v[rd].lo = isD ? expandVfpImm64(imm8) : static_cast<uint64_t>(expandVfpImm32(imm8));
+            v[rd].hi = 0ULL;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 59. FCMP scalar S/D with register or #0.0 (hot 0x1e202008 FCMP S0,#0.0)
+        if ((insn & 0xFFA0FC17u) == 0x1E202000u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const bool isZero = (insn & 0x00000008u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            double a = 0.0, b = 0.0;
+            if (isD) {
+                std::memcpy(&a, &v[rn].lo, 8);
+                if (!isZero) std::memcpy(&b, &v[rm].lo, 8);
+            } else {
+                float fa = 0.0f, fb = 0.0f;
+                const uint32_t al = static_cast<uint32_t>(v[rn].lo);
+                std::memcpy(&fa, &al, 4);
+                a = fa;
+                if (!isZero) {
+                    const uint32_t bl = static_cast<uint32_t>(v[rm].lo);
+                    std::memcpy(&fb, &bl, 4);
+                    b = fb;
+                }
+            }
+            uint64_t nzcv = 0ULL;
+            if (a != a || b != b) nzcv = 0x30000000ULL;
+            else if (a == b) nzcv = 0x60000000ULL;
+            else if (a < b) nzcv = 0x80000000ULL;
+            else nzcv = 0x20000000ULL;
+            pstate = (pstate & ~0xF0000000ULL) | nzcv;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 60. FCVT{N,P,M,Z,A}{S,U} scalar S/D -> GPR (hot 0x1e200148 FCVTNS W8,S10)
+        if ((insn & 0x7FA0FC00u) == 0x1E200000u) {
+            const uint32_t rmode = (insn >> 19) & 0x3u;
+            const uint32_t opc = (insn >> 16) & 0x7u;
+            const bool isIntConv = (opc == 0u || opc == 1u) || (rmode == 0u && (opc == 4u || opc == 5u));
+            if (isIntConv) {
+                const bool sf = (insn & 0x80000000u) != 0;
+                const bool isD = (insn & 0x00400000u) != 0;
+                const bool isUnsigned = (opc & 1u) != 0;
+                const uint32_t rn = (insn >> 5) & 0x1Fu;
+                const uint32_t rd = insn & 0x1Fu;
+                double val = 0.0;
+                if (isD) {
+                    std::memcpy(&val, &v[rn].lo, 8);
+                } else {
+                    float fv = 0.0f;
+                    const uint32_t fl = static_cast<uint32_t>(v[rn].lo);
+                    std::memcpy(&fv, &fl, 4);
+                    val = fv;
+                }
+                if (opc >= 4u) val = std::round(val);
+                else if (rmode == 0u) val = std::rint(val);
+                else if (rmode == 1u) val = std::ceil(val);
+                else if (rmode == 2u) val = std::floor(val);
+                else val = std::trunc(val);
+                uint64_t out = 0ULL;
+                if (val == val) {
+                    if (isUnsigned) {
+                        if (val <= 0.0) out = 0ULL;
+                        else if (sf) out = (val >= 18446744073709551616.0) ? UINT64_MAX : static_cast<uint64_t>(val);
+                        else out = (val >= 4294967295.0) ? 0xFFFFFFFFULL : static_cast<uint64_t>(static_cast<uint32_t>(val));
+                    } else {
+                        if (sf) {
+                            const int64_t sv = (val >= 9223372036854775808.0) ? INT64_MAX :
+                                (val <= -9223372036854775808.0 ? INT64_MIN : static_cast<int64_t>(val));
+                            out = static_cast<uint64_t>(sv);
+                        } else {
+                            const int32_t sv = (val >= 2147483647.0) ? INT32_MAX :
+                                (val <= -2147483648.0 ? INT32_MIN : static_cast<int32_t>(val));
+                            out = static_cast<uint32_t>(sv);
+                        }
+                    }
+                }
+                if (!sf) out &= 0xFFFFFFFFULL;
+                if (rd < 31u) x[rd] = out;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
     fallback_step:
         fallbackSteps_++;
         {

@@ -234,6 +234,62 @@ std::string extractStrtabSlice(const std::vector<uint8_t>& strtab, uint64_t off,
     return out;
 }
 
+bool decodeMetadataStringsVbr6(
+    const std::vector<uint8_t>& blob,
+    const std::vector<uint64_t>& ops,
+    std::vector<std::string>& outStrings
+) {
+    outStrings.clear();
+    if (ops.size() < 2u || blob.empty()) return false;
+    const uint64_t numStrings = ops[0];
+    const uint64_t strDataOff = ops[1];
+    if (numStrings == 0ULL || numStrings > 1024ULL || strDataOff > static_cast<uint64_t>(blob.size())) {
+        return false;
+    }
+    const size_t dataStart = static_cast<size_t>(strDataOff);
+    const size_t dataAvail = blob.size() - dataStart;
+    BitReader hr(blob.data(), dataStart);
+    std::vector<uint64_t> lens;
+    lens.reserve(static_cast<size_t>(numStrings));
+    uint64_t totalLen = 0ULL;
+    for (uint64_t i = 0ULL; i < numStrings; ++i) {
+        uint64_t len = 0ULL;
+        if (!hr.readVbr64(6u, len)) return false;
+        if (len > static_cast<uint64_t>(dataAvail) || totalLen > static_cast<uint64_t>(dataAvail) - len) {
+            return false;
+        }
+        lens.push_back(len);
+        totalLen += len;
+    }
+    size_t pos = dataStart;
+    outStrings.reserve(lens.size());
+    for (uint64_t len : lens) {
+        const size_t n = static_cast<size_t>(len);
+        std::string s;
+        s.reserve(n);
+        for (size_t j = 0u; j < n; ++j) {
+            const unsigned char ch = blob[pos + j];
+            if (ch >= 0x20u && ch <= 0x7Eu) s.push_back(static_cast<char>(ch));
+        }
+        outStrings.push_back(std::move(s));
+        pos += n;
+    }
+    return true;
+}
+
+bool isPrintableAsciiSlice(const std::vector<uint8_t>& buf, uint64_t off, uint64_t len) {
+    if (len == 0ULL || len > 256ULL || off >= buf.size() || len > static_cast<uint64_t>(buf.size() - off)) {
+        return false;
+    }
+    const size_t s = static_cast<size_t>(off);
+    const size_t n = static_cast<size_t>(len);
+    for (size_t i = 0u; i < n; ++i) {
+        const unsigned char ch = buf[s + i];
+        if (ch < 0x20u || ch > 0x7Eu) return false;
+    }
+    return true;
+}
+
 // --- Parsed AIR Module Representation ---
 
 struct AirType {
@@ -262,6 +318,7 @@ struct AirFnDecl {
     uint32_t addrSpace = 0u;
     bool isDeclaration = true;
     std::string name;
+    std::vector<uint64_t> rawOps;
 };
 
 struct AirInst {
@@ -391,14 +448,9 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
                     break;
             }
             ir.types.push_back(std::move(t));
-        } else if (blockId == 8u && code == 8u) { // MODULE_CODE_FUNCTION
+        } else if (blockId == 8u && code == 8u) { // MODULE_CODE_FUNCTION (defer STRTAB resolution until after parse)
             AirFnDecl fn;
-            if (!ops.empty()) fn.tyId = static_cast<uint32_t>(ops[0]);
-            if (ops.size() >= 3u) fn.isDeclaration = (ops[2] != 0ULL);
-            if (ops.size() >= 9u) fn.addrSpace = static_cast<uint32_t>(ops[8]);
-            if (ops.size() >= 11u) {
-                fn.name = extractStrtabSlice(strtab, ops[9], ops[10]);
-            }
+            fn.rawOps = ops;
             ir.fns.push_back(std::move(fn));
         } else if (blockId == 14u && code == 1u && ops.size() >= 2u) { // VST_ENTRY
             vstFnNames.push_back(opsToAscii(ops, 1u, 64u));
@@ -444,6 +496,16 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
             }
         } else if (blockId == 15u && hasBlob && !blob.empty()) { // METADATA strings / blobs
             ir.mdBlobBytes += static_cast<uint32_t>(blob.size());
+            if ((code == 35u || code == 22u) && ops.size() >= 2u) {
+                std::vector<std::string> decoded;
+                if (decodeMetadataStringsVbr6(blob, ops, decoded)) {
+                    for (auto& s : decoded) {
+                        if (ir.mdStrings.size() >= 256u) break;
+                        if (!s.empty()) ir.mdStrings.push_back(std::move(s));
+                    }
+                    return;
+                }
+            }
             size_t start = 0u;
             for (size_t i = 0u; i < blob.size(); ++i) {
                 const unsigned char ch = blob[i];
@@ -456,14 +518,14 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
                             if (c < 0x20u || c > 0x7Eu) { printable = false; break; }
                             tok.push_back(static_cast<char>(c));
                         }
-                        if (printable && tok.size() >= 2u && ir.mdStrings.size() < 128u) {
+                        if (printable && tok.size() >= 2u && ir.mdStrings.size() < 256u) {
                             ir.mdStrings.push_back(std::move(tok));
                         }
                     }
                     start = i + 1u;
                 }
             }
-            if (blob.size() > start && ir.mdStrings.size() < 128u) {
+            if (blob.size() > start && ir.mdStrings.size() < 256u) {
                 std::string tok;
                 bool printable = true;
                 for (size_t j = start; j < blob.size(); ++j) {
@@ -598,18 +660,41 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
         handleRecord(cur.blockId, recCode, ops, blob, hasBlob);
     }
 
-    // Backfill names from VST if STRTAB wasn't attached directly to MODULE_CODE_FUNCTION
-    for (size_t i = 0u; i < ir.fns.size() && i < vstFnNames.size(); ++i) {
-        if (ir.fns[i].name.empty() && !vstFnNames[i].empty()) {
-            ir.fns[i].name = vstFnNames[i];
+    // Resolve deferred MODULE_CODE_FUNCTION fields now that STRTAB (block 23) is loaded.
+    // LLVM 9+ / Apple Metal STRTAB layout: ops[0]=strtabOff, ops[1]=strtabLen, ops[2]=tyId, ops[3]=cc, ops[4]=isProto.
+    // Legacy non-STRTAB layout: ops[0]=tyId, ops[1]=cc, ops[2]=isProto, ..., ops[9..10]=strtabOff/Len.
+    for (size_t i = 0u; i < ir.fns.size(); ++i) {
+        AirFnDecl& fn = ir.fns[i];
+        const auto& ops = fn.rawOps;
+        if (!strtab.empty() && ops.size() >= 5u && isPrintableAsciiSlice(strtab, ops[0], ops[1])) {
+            fn.name = extractStrtabSlice(strtab, ops[0], ops[1]);
+            fn.tyId = static_cast<uint32_t>(ops[2]);
+            fn.isDeclaration = (ops[4] != 0ULL);
+            if (ops.size() >= 19u) fn.addrSpace = static_cast<uint32_t>(ops[18]);
+        } else {
+            if (!ops.empty()) fn.tyId = static_cast<uint32_t>(ops[0]);
+            if (ops.size() >= 3u) fn.isDeclaration = (ops[2] != 0ULL);
+            if (ops.size() >= 9u) fn.addrSpace = static_cast<uint32_t>(ops[8]);
+            if (ops.size() >= 11u && !strtab.empty()) {
+                fn.name = extractStrtabSlice(strtab, ops[9], ops[10]);
+            }
+        }
+        if (fn.name.empty() && i < vstFnNames.size() && !vstFnNames[i].empty()) {
+            fn.name = vstFnNames[i];
         }
     }
 
     // Detect stage & entry name
     for (const auto& s : ir.mdStrings) {
-        if (s == "air.vertex") ir.stage = "vertex";
-        else if (s == "air.fragment") ir.stage = "fragment";
-        else if (s == "air.kernel") ir.stage = "kernel";
+        if (s == "air.vertex") { ir.stage = "vertex"; break; }
+        if (s == "air.fragment") { ir.stage = "fragment"; break; }
+        if (s == "air.kernel") { ir.stage = "kernel"; break; }
+    }
+    if (ir.stage.empty()) {
+        for (const auto& s : ir.mdStrings) {
+            if (s == "air.vertex_output" || s == "air.vertex_input") { ir.stage = "vertex"; break; }
+            if (s == "air.fragment_input" || s == "air.color") { ir.stage = "fragment"; break; }
+        }
     }
     if (ir.stage.empty()) {
         // Fallback stage detection from first defined function return type (struct with multiple outputs or single vec4)
@@ -956,13 +1041,26 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
         }
     }
 
-    // Build compact sample of extracted metadata strings
+    // Build compact sample of binding-relevant decoded metadata strings
     if (!ir.mdStrings.empty()) {
         std::ostringstream ss;
-        const size_t lim = std::min<size_t>(ir.mdStrings.size(), 10u);
-        for (size_t i = 0u; i < lim; ++i) {
-            if (i > 0u) ss << ",";
-            ss << ir.mdStrings[i];
+        size_t added = 0u;
+        for (const auto& s : ir.mdStrings) {
+            if (s.rfind("air.compile.", 0u) == 0u || s == "SDK Version" || s == "wchar_size" ||
+                s.rfind("Apple metal", 0u) == 0u || s == "Metal") {
+                continue;
+            }
+            if (added > 0u) ss << ",";
+            ss << s;
+            added++;
+            if (added >= 16u) break;
+        }
+        if (added == 0u) {
+            const size_t lim = std::min<size_t>(ir.mdStrings.size(), 10u);
+            for (size_t i = 0u; i < lim; ++i) {
+                if (i > 0u) ss << ",";
+                ss << ir.mdStrings[i];
+            }
         }
         res.mdSample = ss.str();
     }
@@ -977,13 +1075,13 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
     }
 
     // Honest flag: provisional diagnostic SPIR-V validates Vulkan pipeline path on GPU,
-    // while full binding-accurate lowering waits for exact c35 metadata strings from r70 trace.
+    // while full binding-accurate lowering waits for exact c35 metadata binding slots from r71 trace.
     res.bindingsProvisional = true;
     res.compiledOk = false;
     if (res.spirvWords.empty()) {
         res.error = "unsupported AIR stage (" + res.stage + ") for diagnostic SPIR-V emit";
     } else {
-        res.error = "awaiting c35 binding metadata confirmation before live MTLLibrary bind";
+        res.error = "awaiting c35 binding slot confirmation before live MTLLibrary bind";
     }
     return res;
 }
