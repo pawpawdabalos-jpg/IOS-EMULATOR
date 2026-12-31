@@ -625,9 +625,29 @@ struct RawConstRec {
 struct RawMdRec {
     uint32_t slot = 0u;
     bool hasSlot = false;
+    bool hasBlob = false;
+    uint32_t blobSize = 0u;
     uint32_t code = 0u;
     std::vector<uint64_t> ops;
+    std::string blobPeek;
 };
+
+std::string formatHexAsciiPeek(const uint8_t* ptr, size_t len, size_t maxBytes) {
+    if (!ptr || len == 0u) return "";
+    static const char kHex[] = "0123456789abcdef";
+    const size_t lim = std::min(len, maxBytes);
+    std::string hex;
+    std::string asc;
+    hex.reserve(lim * 2u);
+    asc.reserve(lim);
+    for (size_t i = 0u; i < lim; ++i) {
+        const uint8_t b = ptr[i];
+        hex.push_back(kHex[(b >> 4) & 0xFu]);
+        hex.push_back(kHex[b & 0xFu]);
+        asc.push_back((b >= 32u && b <= 126u && b != '"') ? static_cast<char>(b) : '.');
+    }
+    return asc + "|hx=" + hex.substr(0u, std::min<size_t>(hex.size(), 96u));
+}
 
 std::string formatRawTypeName(const RawTypeRec& r, const std::vector<std::string>& baseNames) {
     auto tyAt = [&](uint64_t id) -> std::string {
@@ -761,6 +781,7 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
     uint32_t curConstTyId = 0u;
     std::vector<RawMdRec> rawMds;
     uint32_t mdSlotCounter = 0u;
+    std::vector<std::string> miscBlockPeeks;
     std::vector<std::string> fnBodyItems;
     size_t fnBodyChars = 0u;
 
@@ -844,21 +865,30 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
             if (code == 1u && !ops.empty()) {
                 const std::string ms = opsToAscii(ops, 0u, 96u);
                 collectAirTokens(ms, airTokList, airTokSeen, 32u);
-            } else if (code == 22u && hasBlob) { // METADATA_STRINGS
-                out.metaStrBlobCount = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
-                out.metaStrBlobBytes = static_cast<uint32_t>(blob.size());
-                const size_t strOff = (ops.size() >= 2u)
-                    ? static_cast<size_t>(std::min<uint64_t>(ops[1], blob.size()))
-                    : 0u;
-                if (strOff < blob.size()) {
-                    const std::string peek = bytesToAsciiPeek(blob.data() + strOff, blob.size() - strOff, 220u);
-                    if (out.metaStrPeek.empty()) out.metaStrPeek = peek;
-                    collectAirTokens(peek, airTokList, airTokSeen, 32u);
+            } else if (hasBlob) { // Capture METADATA_STRINGS (code=22) AND Apple AIR code=35 / any MD blob
+                if (out.metaStrBlobBytes == 0u) {
+                    out.metaStrBlobCount = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
+                    out.metaStrBlobBytes = static_cast<uint32_t>(blob.size());
                 }
+                const size_t strOff = (ops.size() >= 2u && ops[1] < blob.size())
+                    ? static_cast<size_t>(ops[1])
+                    : 0u;
+                const std::string asc = bytesToAsciiPeek(blob.data(), blob.size(), 360u);
+                if (out.metaStrPeek.empty()) {
+                    out.metaStrPeek = "c" + std::to_string(code) + "(off=" + std::to_string(strOff) + "):" + asc;
+                } else if (out.metaStrPeek.size() < 900u) {
+                    out.metaStrPeek += " || c" + std::to_string(code) + "(" + std::to_string(blob.size()) + "B):" + asc.substr(0u, 200u);
+                }
+                collectAirTokens(asc, airTokList, airTokSeen, 32u);
             }
             if (rawMds.size() < 128u) {
                 RawMdRec mr;
                 mr.code = code;
+                mr.hasBlob = hasBlob;
+                mr.blobSize = static_cast<uint32_t>(blob.size());
+                if (hasBlob && !blob.empty()) {
+                    mr.blobPeek = formatHexAsciiPeek(blob.data(), blob.size(), 220u);
+                }
                 const bool allocatesSlot = (code == 1u || code == 2u || code == 3u ||
                                             code == 5u || code == 7u || code == 12u);
                 if (allocatesSlot) {
@@ -893,6 +923,20 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
             if (out.strtabPeek.empty()) out.strtabPeek = peek;
             collectAirTokens(std::string(reinterpret_cast<const char*>(blob.data()), blob.size()),
                              airTokList, airTokSeen, 32u);
+        } else if ((blockId == 16u || blockId == 21u || blockId == 22u || blockId == 25u || blockId == 26u) &&
+                   miscBlockPeeks.size() < 16u) {
+            std::ostringstream xs;
+            xs << "B" << blockId << ".c" << code << "[n=" << ops.size() << ",hb=" << (hasBlob ? 1 : 0);
+            if (hasBlob) xs << ":" << blob.size() << "B";
+            xs << "]";
+            if (hasBlob && !blob.empty()) {
+                xs << "=\"" << sanitizeAsciiShort(bytesToAsciiPeek(blob.data(), blob.size(), 96u), 96u) << "\"";
+            } else if (!ops.empty() && ops.size() <= 48u && ops[0] >= 32ULL && ops[0] <= 126ULL) {
+                xs << "=\"" << sanitizeAsciiShort(opsToAscii(ops, 0u, 48u), 48u) << "\"";
+            } else if (!ops.empty()) {
+                xs << "(" << ops[0] << (ops.size() > 1u ? ("," + std::to_string(ops[1])) : "") << ")";
+            }
+            miscBlockPeeks.push_back(xs.str());
         }
     };
 
@@ -1264,14 +1308,24 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                     es << mr.ops[j];
                 }
                 es << "]";
+                if (mr.hasBlob) {
+                    es << "{B" << mr.blobSize << ":" << mr.blobPeek << "}";
+                }
             }
             const std::string entry = es.str();
-            if (ms.tellp() > 0 && static_cast<size_t>(ms.tellp()) + entry.size() > 2400u) {
+            if (ms.tellp() > 0 && static_cast<size_t>(ms.tellp()) + entry.size() > 3000u) {
                 ms << ";..";
                 break;
             }
             if (i > 0u) ms << ";";
             ms << entry;
+        }
+        if (!miscBlockPeeks.empty()) {
+            ms << ";MISC=";
+            for (size_t i = 0u; i < miscBlockPeeks.size(); ++i) {
+                if (i > 0u) ms << ",";
+                ms << miscBlockPeeks[i];
+            }
         }
         out.mdDump = ms.str();
     }

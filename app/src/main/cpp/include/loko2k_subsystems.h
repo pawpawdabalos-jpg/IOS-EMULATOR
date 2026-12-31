@@ -596,9 +596,30 @@ struct AirBitcodeSummary {
     std::string error;
 };
 
+struct AirSpirvCompileResult {
+    bool parsedOk = false;
+    bool compiledOk = false;
+    bool bindingsProvisional = true;
+    std::string stage;
+    std::string entryName;
+    std::string error;
+    uint32_t argCount = 0;
+    uint32_t bbCount = 0;
+    uint32_t instCount = 0;
+    uint32_t intrinsicCount = 0;
+    uint32_t mdStringCount = 0;
+    std::string mdSample;
+    std::vector<uint32_t> spirvWords;
+};
+
 MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath);
 MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, const std::string& label);
 AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size);
+AirSpirvCompileResult compileAirToSpirvDiagnostic(
+    const uint8_t* bitcodeData,
+    size_t bitcodeSize,
+    const std::string& entryHint
+);
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles = 8);
 std::vector<uint32_t> buildSpirvPassThroughVertexModule();
 std::vector<uint32_t> buildSpirvSolidColorFragmentModule();
@@ -622,6 +643,7 @@ public:
     bool attachNativeWindow(void* nativeWindow, std::string& outReport);
     void detachNativeWindow();
     bool presentClearFrame(float r, float g, float b, float a, std::string& outError);
+    bool validateSpirvModule(const std::vector<uint32_t>& words, std::string& outError);
     VulkanSwapchainState swapchainState() const;
     void shutdown();
 

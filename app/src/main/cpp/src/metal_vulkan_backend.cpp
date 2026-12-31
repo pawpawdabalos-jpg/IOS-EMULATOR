@@ -860,6 +860,41 @@ bool MetalVulkanBackend::presentClearFrame(float r, float g, float b, float a, s
 #endif
 }
 
+bool MetalVulkanBackend::validateSpirvModule(const std::vector<uint32_t>& words, std::string& outError) {
+    outError.clear();
+    if (words.size() < 5u || words[0] != 0x07230203u) {
+        outError = "invalid SPIR-V header";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+#if defined(LOKO2K_HAS_VULKAN) && defined(__ANDROID__)
+    if (vkState_ == nullptr) {
+        outError = "no live VkDevice (swapchain detached)";
+        return false;
+    }
+    auto* rt = static_cast<VulkanRuntimeSwapchain*>(vkState_);
+    if (rt->device == VK_NULL_HANDLE) {
+        outError = "VkDevice is null";
+        return false;
+    }
+    VkShaderModuleCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    ci.codeSize = words.size() * sizeof(uint32_t);
+    ci.pCode = words.data();
+    VkShaderModule mod = VK_NULL_HANDLE;
+    const VkResult res = vkCreateShaderModule(rt->device, &ci, nullptr, &mod);
+    if (res != VK_SUCCESS || mod == VK_NULL_HANDLE) {
+        outError = "vkCreateShaderModule failed (VkResult=" + std::to_string(static_cast<int>(res)) + ")";
+        return false;
+    }
+    vkDestroyShaderModule(rt->device, mod, nullptr);
+    return true;
+#else
+    outError = "Vulkan unavailable at build time";
+    return false;
+#endif
+}
+
 VulkanSwapchainState MetalVulkanBackend::swapchainState() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return swapState_;

@@ -10152,8 +10152,43 @@ bool tryHandleExtendedObjcMsgSend(
                                     logAirChunked("cst", air.constDump);
                                     logAirChunked("md", air.mdDump);
                                     logAirChunked("ir", air.fnBodyDump);
+
+                                    const std::string entryHint = lib.sampleFunctions.empty() ? "" : lib.sampleFunctions[0];
+                                    const AirSpirvCompileResult spvRes = compileAirToSpirvDiagnostic(
+                                        ptr + lib.bitcodeOffset,
+                                        static_cast<size_t>(lib.bitcodeSizeBytes),
+                                        entryHint
+                                    );
+                                    std::string vkStatus = "SKIP";
+                                    if (!spvRes.spirvWords.empty()) {
+                                        if (ctx.graphics != nullptr) {
+                                            std::string vkErr;
+                                            if (ctx.graphics->validateSpirvModule(spvRes.spirvWords, vkErr)) {
+                                                vkStatus = "OK(" + std::to_string(spvRes.spirvWords.size() * 4u) + "B)";
+                                            } else {
+                                                vkStatus = "FAIL(" + vkErr + ")";
+                                            }
+                                        } else {
+                                            vkStatus = "NO_GFX";
+                                        }
+                                    }
+                                    std::ostringstream spvLog;
+                                    spvLog << "HLE AIR#" << gShaderHexDumpLogs
+                                           << " spirv=" << (spvRes.spirvWords.empty() ? "NONE" : ("DIAG(" + std::to_string(spvRes.spirvWords.size()) + "w)"))
+                                           << " parse=" << (spvRes.parsedOk ? 1 : 0)
+                                           << " stage=" << spvRes.stage
+                                           << " fn=" << spvRes.entryName
+                                           << " args=" << spvRes.argCount
+                                           << " bb=" << spvRes.bbCount
+                                           << " inst=" << spvRes.instCount
+                                           << " intr=" << spvRes.intrinsicCount
+                                           << " mdStr=" << spvRes.mdStringCount
+                                           << " vkMod=" << vkStatus;
+                                    if (!spvRes.mdSample.empty()) spvLog << " md=[" << spvRes.mdSample << "]";
+                                    if (!spvRes.error.empty()) spvLog << " note=" << spvRes.error;
+                                    logHle(ctx, spvLog.str());
                                 }
-                                if (gShaderDumpFilesSaved < 4u && nBytes <= 1024u * 1024u) {
+                                if (gShaderDumpFilesSaved < 6u && nBytes <= 1024u * 1024u) {
                                     const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
                                     if (!tmpDir.empty()) {
                                         const std::string outPath = tmpDir + "shader_dump_" + std::to_string(gShaderDumpFilesSaved + 1u) + ".metallib";

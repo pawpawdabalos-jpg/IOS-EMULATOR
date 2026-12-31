@@ -16,6 +16,7 @@ add_library(loko2k_engine SHARED
     src/ios_runtime.cpp
     src/objc_hle_shims.cpp
     src/metallib_parser.cpp
+    src/air_spirv_compiler.cpp
     src/metal_vulkan_backend.cpp
     src/audio_engine.cpp
     src/emulator_bridge_jni.cpp
