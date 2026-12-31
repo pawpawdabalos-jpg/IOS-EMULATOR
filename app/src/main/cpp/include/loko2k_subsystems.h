@@ -559,8 +559,41 @@ struct MetalLibrarySummary {
     std::string error;
 };
 
+struct AirBitcodeSummary {
+    bool wrapped = false;
+    uint32_t wrapperVersion = 0;
+    uint32_t wrapperOffset = 0;
+    uint32_t wrapperSize = 0;
+    uint32_t wrapperCpuType = 0;
+    bool bcMagicOk = false;
+    bool parsedOk = false;
+    uint64_t totalBits = 0;
+    uint64_t bitsConsumed = 0;
+    uint32_t totalBlocks = 0;
+    uint32_t totalAbbrevs = 0;
+    uint32_t totalRecords = 0;
+    uint32_t typeRecords = 0;
+    uint32_t constRecords = 0;
+    uint32_t globalVarRecords = 0;
+    uint32_t funcDeclRecords = 0;
+    uint32_t fnInstRecords = 0;
+    uint32_t metadataRecords = 0;
+    uint32_t metaStrBlobCount = 0;
+    uint32_t metaStrBlobBytes = 0;
+    std::string triple;
+    std::string dataLayout;
+    std::string blockHistogram;
+    std::string fnTopOps;
+    std::string strtabPeek;
+    std::string vstSymbols;
+    std::string metaStrPeek;
+    std::string airStrings;
+    std::string error;
+};
+
 MetalLibrarySummary inspectMetalLibraryFile(const std::string& filePath);
 MetalLibrarySummary inspectMetalLibraryBuffer(const uint8_t* data, size_t size, const std::string& label);
+AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size);
 std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bundleDir, size_t maxFiles = 8);
 std::vector<uint32_t> buildSpirvPassThroughVertexModule();
 std::vector<uint32_t> buildSpirvSolidColorFragmentModule();

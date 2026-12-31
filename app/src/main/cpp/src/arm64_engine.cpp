@@ -2153,6 +2153,94 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 48. SDIV / UDIV (32/64-bit, matching fallback verbatim including div-by-zero -> 0 and MIN/-1 -> MIN)
+        if ((insn & 0x7FE0F800u) == 0x1AC00800u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isSigned = (insn & 0x00000400u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t lhs = (rn < 31u) ? x[rn] : 0ULL;
+            const uint64_t rhs = (rm < 31u) ? x[rm] : 0ULL;
+            uint64_t res = 0ULL;
+            if (sf) {
+                if (rhs != 0ULL) {
+                    if (isSigned) {
+                        const int64_t sl = static_cast<int64_t>(lhs);
+                        const int64_t sr = static_cast<int64_t>(rhs);
+                        res = (sl == INT64_MIN && sr == -1) ? static_cast<uint64_t>(INT64_MIN)
+                                                            : static_cast<uint64_t>(sl / sr);
+                    } else {
+                        res = lhs / rhs;
+                    }
+                }
+            } else {
+                const uint32_t wl = static_cast<uint32_t>(lhs);
+                const uint32_t wr = static_cast<uint32_t>(rhs);
+                if (wr != 0u) {
+                    if (isSigned) {
+                        const int32_t sl = static_cast<int32_t>(wl);
+                        const int32_t sr = static_cast<int32_t>(wr);
+                        res = static_cast<uint32_t>((sl == INT32_MIN && sr == -1) ? INT32_MIN : (sl / sr));
+                    } else {
+                        res = wl / wr;
+                    }
+                }
+            }
+            if (rd < 31u) x[rd] = res;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 49. SMADDL / UMADDL / SMSUBL / UMSUBL (32x32->64, matching fallback verbatim)
+        if ((insn & 0xFF200000u) == 0x9B200000u) {
+            const bool isUnsigned = (insn & 0x00800000u) != 0;
+            const bool isSub = (insn & 0x00008000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t ra = (insn >> 10) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t va = (ra < 31u) ? x[ra] : 0ULL;
+            const uint64_t vn = (rn < 31u) ? x[rn] : 0ULL;
+            const uint64_t vm = (rm < 31u) ? x[rm] : 0ULL;
+            const uint64_t prod = isUnsigned
+                ? (static_cast<uint64_t>(static_cast<uint32_t>(vn)) * static_cast<uint64_t>(static_cast<uint32_t>(vm)))
+                : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(vn)) * static_cast<int64_t>(static_cast<int32_t>(vm)));
+            if (rd < 31u) x[rd] = isSub ? (va - prod) : (va + prod);
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 50. SCVTF / UCVTF (scalar GPR -> S/D, matching fallback verbatim)
+        if ((insn & 0x7FBEFC00u) == 0x1E220000u) {
+            const bool sf = (insn & 0x80000000u) != 0;
+            const bool isD = (insn & 0x00400000u) != 0;
+            const bool isUnsigned = (insn & 0x00010000u) != 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t raw = (rn < 31u) ? x[rn] : 0ULL;
+            double val = 0.0;
+            if (sf) {
+                val = isUnsigned ? static_cast<double>(raw) : static_cast<double>(static_cast<int64_t>(raw));
+            } else {
+                val = isUnsigned ? static_cast<double>(static_cast<uint32_t>(raw)) : static_cast<double>(static_cast<int32_t>(raw));
+            }
+            v[rd].hi = 0ULL;
+            if (isD) {
+                std::memcpy(&v[rd].lo, &val, 8);
+            } else {
+                const float fv = static_cast<float>(val);
+                uint32_t fl = 0u;
+                std::memcpy(&fl, &fv, 4);
+                v[rd].lo = fl;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {

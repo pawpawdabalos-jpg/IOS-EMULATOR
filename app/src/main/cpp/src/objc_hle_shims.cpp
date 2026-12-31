@@ -623,7 +623,7 @@ uint64_t fnv1aHashBytes(const uint8_t* ptr, size_t size) {
         // Fold size in first to separate distinct lengths sharing prefixes.
         h ^= static_cast<uint64_t>(size);
         h *= 1099511628211ULL;
-        const size_t step = (size > 16384u) ? (size / 4096u) : 1u;
+        const size_t step = (size > 1024u) ? (size / 512u) : 1u;
         for (size_t i = 0; i < size; i += step) {
             h ^= static_cast<uint64_t>(ptr[i]);
             h *= 1099511628211ULL;
@@ -10076,6 +10076,54 @@ bool tryHandleExtendedObjcMsgSend(
                                        << " bc@0x" << std::hex << lib.bitcodeOffset << std::dec
                                        << ": " << formatHexOnly(ptr + lib.bitcodeOffset, nBytes - static_cast<size_t>(lib.bitcodeOffset), 32u);
                                     logHle(ctx, bc.str());
+                                }
+                                if (lib.bitcodeOffset < nBytes && lib.bitcodeSizeBytes > 0ULL &&
+                                    nBytes - static_cast<size_t>(lib.bitcodeOffset) >= static_cast<size_t>(lib.bitcodeSizeBytes)) {
+                                    const AirBitcodeSummary air = inspectAirBitcodeBuffer(
+                                        ptr + lib.bitcodeOffset,
+                                        static_cast<size_t>(lib.bitcodeSizeBytes)
+                                    );
+                                    std::ostringstream as;
+                                    as << "HLE AIR#" << gShaderHexDumpLogs
+                                       << " wrap=" << (air.wrapped ? 1 : 0)
+                                       << "(off=" << air.wrapperOffset << ",sz=" << air.wrapperSize << ",cpu=" << air.wrapperCpuType << ")"
+                                       << " bc=" << (air.bcMagicOk ? "OK" : "NO")
+                                       << " ok=" << (air.parsedOk ? 1 : 0)
+                                       << " bits=" << air.bitsConsumed << "/" << air.totalBits
+                                       << " blk=" << air.totalBlocks << "[" << air.blockHistogram << "]"
+                                       << " ab=" << air.totalAbbrevs
+                                       << " rec=" << air.totalRecords
+                                       << "(ty=" << air.typeRecords
+                                       << ",cst=" << air.constRecords
+                                       << ",gv=" << air.globalVarRecords
+                                       << ",fn=" << air.funcDeclRecords
+                                       << ",inst=" << air.fnInstRecords
+                                       << ",md=" << air.metadataRecords << ")";
+                                    if (!air.fnTopOps.empty()) as << " fnOps=" << air.fnTopOps;
+                                    if (!air.error.empty()) as << " err=" << air.error;
+                                    logHle(ctx, as.str());
+                                    if (!air.triple.empty() || !air.dataLayout.empty()) {
+                                        logHle(ctx, "HLE AIR#" + std::to_string(gShaderHexDumpLogs) +
+                                               " triple=" + air.triple +
+                                               (air.dataLayout.empty() ? "" : " layout=" + air.dataLayout));
+                                    }
+                                    if (!air.vstSymbols.empty()) {
+                                        logHle(ctx, "HLE AIR#" + std::to_string(gShaderHexDumpLogs) +
+                                               " vst=" + air.vstSymbols);
+                                    }
+                                    if (!air.airStrings.empty()) {
+                                        logHle(ctx, "HLE AIR#" + std::to_string(gShaderHexDumpLogs) +
+                                               " toks=" + air.airStrings);
+                                    }
+                                    if (!air.strtabPeek.empty()) {
+                                        logHle(ctx, "HLE AIR#" + std::to_string(gShaderHexDumpLogs) +
+                                               " strtab=" + air.strtabPeek);
+                                    }
+                                    if (!air.metaStrPeek.empty()) {
+                                        logHle(ctx, "HLE AIR#" + std::to_string(gShaderHexDumpLogs) +
+                                               " mdstr(" + std::to_string(air.metaStrBlobCount) + "/" +
+                                               std::to_string(air.metaStrBlobBytes) + "B)=" + air.metaStrPeek);
+                                    }
                                 }
                                 if (gShaderDumpFilesSaved < 4u && nBytes <= 1024u * 1024u) {
                                     const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);

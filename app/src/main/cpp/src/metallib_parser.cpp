@@ -5,7 +5,10 @@
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
+#include <sstream>
 #include <sys/stat.h>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace loko2k {
 
@@ -294,6 +297,576 @@ std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bun
         results.push_back(inspectMetalLibraryFile(p));
     }
     return results;
+}
+
+namespace {
+
+class BitstreamReader {
+public:
+    BitstreamReader(const uint8_t* data, size_t sizeBytes)
+        : data_(data), sizeBytes_(sizeBytes), totalBits_(static_cast<uint64_t>(sizeBytes) * 8ULL) {}
+
+    uint64_t bitPos() const { return bitPos_; }
+    uint64_t totalBits() const { return totalBits_; }
+    uint64_t bitsRemaining() const { return (bitPos_ <= totalBits_) ? (totalBits_ - bitPos_) : 0ULL; }
+    bool atEnd() const { return bitPos_ >= totalBits_; }
+
+    bool read(uint32_t numBits, uint32_t& out) {
+        out = 0u;
+        if (numBits == 0u) return true;
+        if (numBits > 32u || bitsRemaining() < numBits) return false;
+        uint32_t val = 0u;
+        uint32_t collected = 0u;
+        while (collected < numBits) {
+            const size_t byteIdx = static_cast<size_t>(bitPos_ >> 3);
+            const uint32_t bitOff = static_cast<uint32_t>(bitPos_ & 7ULL);
+            const uint32_t take = std::min<uint32_t>(8u - bitOff, numBits - collected);
+            const uint32_t mask = (take == 8u) ? 0xFFu : ((1u << take) - 1u);
+            const uint32_t chunk = (static_cast<uint32_t>(data_[byteIdx]) >> bitOff) & mask;
+            val |= (chunk << collected);
+            collected += take;
+            bitPos_ += take;
+        }
+        out = val;
+        return true;
+    }
+
+    bool readVbr64(uint32_t width, uint64_t& out) {
+        out = 0ULL;
+        if (width == 0u || width > 32u) return false;
+        const uint32_t highBit = 1u << (width - 1u);
+        const uint32_t payloadMask = highBit - 1u;
+        uint64_t result = 0ULL;
+        uint32_t shift = 0u;
+        for (uint32_t iter = 0u; iter < 16u; ++iter) {
+            uint32_t piece = 0u;
+            if (!read(width, piece)) return false;
+            const uint64_t part = static_cast<uint64_t>(piece & payloadMask);
+            if (shift < 64u) {
+                result |= (part << shift);
+            }
+            if ((piece & highBit) == 0u) {
+                out = result;
+                return true;
+            }
+            shift += (width - 1u);
+        }
+        return false;
+    }
+
+    bool align32() {
+        const uint64_t rem = bitPos_ & 31ULL;
+        if (rem == 0ULL) return true;
+        const uint64_t skip = 32ULL - rem;
+        if (bitsRemaining() < skip) return false;
+        bitPos_ += skip;
+        return true;
+    }
+
+    bool readBlob(std::vector<uint8_t>& outBlob, size_t maxKeepBytes) {
+        outBlob.clear();
+        uint64_t blobLen = 0ULL;
+        if (!readVbr64(6u, blobLen)) return false;
+        if (!align32()) return false;
+        const uint64_t bytePos = bitPos_ >> 3;
+        if (blobLen > static_cast<uint64_t>(sizeBytes_) || bytePos > static_cast<uint64_t>(sizeBytes_) - blobLen) {
+            return false;
+        }
+        const size_t keep = static_cast<size_t>(std::min<uint64_t>(blobLen, static_cast<uint64_t>(maxKeepBytes)));
+        if (keep > 0u) {
+            outBlob.assign(data_ + static_cast<size_t>(bytePos), data_ + static_cast<size_t>(bytePos) + keep);
+        }
+        bitPos_ += blobLen * 8ULL;
+        return align32();
+    }
+
+    bool skipToBit(uint64_t targetBit) {
+        if (targetBit < bitPos_ || targetBit > totalBits_) return false;
+        bitPos_ = targetBit;
+        return true;
+    }
+
+private:
+    const uint8_t* data_ = nullptr;
+    size_t sizeBytes_ = 0u;
+    uint64_t bitPos_ = 0ULL;
+    uint64_t totalBits_ = 0ULL;
+};
+
+struct AbbrevOp {
+    bool isLiteral = false;
+    uint64_t value = 0ULL; // literal value or encoding data (width)
+    uint32_t enc = 0u;     // 1=Fixed, 2=VBR, 3=Array, 4=Char6, 5=Blob
+};
+
+struct AbbrevDef {
+    std::vector<AbbrevOp> ops;
+};
+
+struct BlockFrame {
+    uint32_t blockId = 0u;
+    uint32_t abbrevLen = 2u;
+    uint64_t endBit = 0ULL;
+    std::vector<AbbrevDef> abbrevs;
+};
+
+char decodeChar6(uint32_t v) {
+    if (v <= 25u) return static_cast<char>('a' + v);
+    if (v <= 51u) return static_cast<char>('A' + (v - 26u));
+    if (v <= 61u) return static_cast<char>('0' + (v - 52u));
+    if (v == 62u) return '.';
+    if (v == 63u) return '_';
+    return '?';
+}
+
+const char* llvmBlockName(uint32_t bid) {
+    switch (bid) {
+        case 0u: return "BI";
+        case 8u: return "MOD";
+        case 9u: return "PA";
+        case 10u: return "PAG";
+        case 11u: return "CST";
+        case 12u: return "FN";
+        case 13u: return "ID";
+        case 14u: return "VST";
+        case 15u: return "MD";
+        case 16u: return "MDA";
+        case 17u: return "TY";
+        case 18u: return "UL";
+        case 22u: return "MDK";
+        case 23u: return "STR";
+        case 24u: return "FLT";
+        case 25u: return "SYM";
+        case 26u: return "SYN";
+        default: return "BLK";
+    }
+}
+
+bool decodeSingleAbbrevScalar(BitstreamReader& br, const AbbrevOp& op, uint64_t& outVal) {
+    if (op.isLiteral) {
+        outVal = op.value;
+        return true;
+    }
+    switch (op.enc) {
+        case 1u: { // Fixed
+            uint32_t v = 0u;
+            if (!br.read(static_cast<uint32_t>(op.value), v)) return false;
+            outVal = static_cast<uint64_t>(v);
+            return true;
+        }
+        case 2u: // VBR
+            return br.readVbr64(static_cast<uint32_t>(op.value), outVal);
+        case 4u: { // Char6
+            uint32_t v = 0u;
+            if (!br.read(6u, v)) return false;
+            outVal = static_cast<uint64_t>(static_cast<uint8_t>(decodeChar6(v)));
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+std::string opsToAscii(const std::vector<uint64_t>& ops, size_t startIdx, size_t maxLen) {
+    std::string s;
+    for (size_t i = startIdx; i < ops.size() && s.size() < maxLen; ++i) {
+        const uint8_t ch = static_cast<uint8_t>(ops[i] & 0xFFu);
+        if (ch >= 32u && ch <= 126u) s.push_back(static_cast<char>(ch));
+        else if (ch == 0u) break;
+        else s.push_back('.');
+    }
+    return s;
+}
+
+std::string bytesToAsciiPeek(const uint8_t* ptr, size_t len, size_t maxLen) {
+    std::string s;
+    if (!ptr || len == 0u) return s;
+    const size_t lim = std::min(len, maxLen);
+    for (size_t i = 0u; i < lim; ++i) {
+        const uint8_t ch = ptr[i];
+        if (ch >= 32u && ch <= 126u) s.push_back(static_cast<char>(ch));
+        else s.push_back('|');
+    }
+    return s;
+}
+
+void collectAirTokens(const std::string& raw, std::vector<std::string>& outTokens,
+                      std::unordered_set<std::string>& seen, size_t maxTokens) {
+    if (outTokens.size() >= maxTokens) return;
+    static const char* kKeys[] = {
+        "air.", "llvm.", "apple", "metal", "Main", "position", "color", "tex", "samp",
+        "buf", "coord", "vert", "frag", "float", "half", "uint", "int", "stage", "uniform"
+    };
+    std::string tok;
+    auto flush = [&]() {
+        if (tok.size() >= 3u && outTokens.size() < maxTokens) {
+            bool interesting = false;
+            for (const char* k : kKeys) {
+                if (tok.find(k) != std::string::npos) {
+                    interesting = true;
+                    break;
+                }
+            }
+            if (interesting && seen.insert(tok).second) {
+                outTokens.push_back(tok);
+            }
+        }
+        tok.clear();
+    };
+    for (char c : raw) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if ((uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') ||
+            (uc >= '0' && uc <= '9') || c == '.' || c == '_' || c == '-' || c == ':' || c == '$') {
+            if (tok.size() < 64u) tok.push_back(c);
+        } else {
+            flush();
+        }
+    }
+    flush();
+}
+
+} // namespace
+
+AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
+    AirBitcodeSummary out;
+    if (!data || size < 8u) {
+        out.error = "bitcode buffer too small";
+        return out;
+    }
+
+    const uint8_t* bcData = data;
+    size_t bcSize = size;
+    if (size >= 20u && data[0] == 0xDE && data[1] == 0xC0 && data[2] == 0x17 && data[3] == 0x0B) {
+        out.wrapped = true;
+        out.wrapperVersion = readU32LE(data + 4);
+        out.wrapperOffset = readU32LE(data + 8);
+        out.wrapperSize = readU32LE(data + 12);
+        out.wrapperCpuType = readU32LE(data + 16);
+        if (out.wrapperOffset >= size || out.wrapperSize < 4u ||
+            size - out.wrapperOffset < out.wrapperSize) {
+            out.error = "invalid wrapper bounds";
+            return out;
+        }
+        bcData = data + out.wrapperOffset;
+        bcSize = static_cast<size_t>(out.wrapperSize);
+    }
+
+    if (bcSize < 4u || bcData[0] != 'B' || bcData[1] != 'C' || bcData[2] != 0xC0 || bcData[3] != 0xDE) {
+        out.error = "missing BC C0 DE magic";
+        return out;
+    }
+    out.bcMagicOk = true;
+
+    BitstreamReader br(bcData + 4, bcSize - 4);
+    out.totalBits = br.totalBits();
+
+    std::vector<BlockFrame> stack;
+    BlockFrame root;
+    root.blockId = 0xFFFFFFFFu;
+    root.abbrevLen = 2u;
+    root.endBit = br.totalBits();
+    stack.push_back(std::move(root));
+
+    std::unordered_map<uint32_t, std::vector<AbbrevDef>> blockInfoAbbrevs;
+    uint32_t currentBlockInfoBid = 0xFFFFFFFFu;
+    std::unordered_map<uint32_t, uint32_t> blockCounts;
+    std::unordered_map<uint32_t, uint32_t> fnOpCounts;
+    std::vector<std::string> vstList;
+    std::vector<std::string> airTokList;
+    std::unordered_set<std::string> airTokSeen;
+
+    constexpr uint32_t kMaxDepth = 12u;
+    constexpr uint32_t kMaxIters = 200000u;
+    constexpr size_t kMaxAbbrevsPerBlock = 256u;
+    constexpr size_t kMaxRecordOps = 4096u;
+    constexpr size_t kMaxBlobKeep = 65536u;
+
+    auto processRecord = [&](uint32_t blockId, uint32_t code,
+                             const std::vector<uint64_t>& ops,
+                             const std::vector<uint8_t>& blob, bool hasBlob) {
+        out.totalRecords++;
+        if (blockId == 0u) { // BLOCKINFO
+            if (code == 1u && !ops.empty()) {
+                currentBlockInfoBid = static_cast<uint32_t>(ops[0]);
+            }
+            return;
+        }
+        if (blockId == 8u) { // MODULE
+            if (code == 2u && out.triple.empty()) {
+                out.triple = opsToAscii(ops, 0u, 80u);
+            } else if (code == 3u && out.dataLayout.empty()) {
+                out.dataLayout = opsToAscii(ops, 0u, 80u);
+            } else if (code == 7u) {
+                out.globalVarRecords++;
+            } else if (code == 8u) {
+                out.funcDeclRecords++;
+            }
+        } else if (blockId == 11u) { // CONSTANTS
+            out.constRecords++;
+        } else if (blockId == 12u) { // FUNCTION
+            out.fnInstRecords++;
+            fnOpCounts[code]++;
+        } else if (blockId == 14u) { // VALUE_SYMTAB
+            if (code == 1u && ops.size() >= 2u) {
+                const std::string sym = opsToAscii(ops, 1u, 64u);
+                if (!sym.empty() && vstList.size() < 24u) vstList.push_back(sym);
+                collectAirTokens(sym, airTokList, airTokSeen, 32u);
+            } else if (code == 2u && ops.size() >= 3u) {
+                const std::string sym = opsToAscii(ops, 2u, 64u);
+                if (!sym.empty() && vstList.size() < 24u) vstList.push_back(sym);
+                collectAirTokens(sym, airTokList, airTokSeen, 32u);
+            }
+        } else if (blockId == 15u) { // METADATA
+            out.metadataRecords++;
+            if (code == 1u && !ops.empty()) {
+                const std::string ms = opsToAscii(ops, 0u, 96u);
+                collectAirTokens(ms, airTokList, airTokSeen, 32u);
+            } else if (code == 22u && hasBlob) { // METADATA_STRINGS
+                out.metaStrBlobCount = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
+                out.metaStrBlobBytes = static_cast<uint32_t>(blob.size());
+                const size_t strOff = (ops.size() >= 2u)
+                    ? static_cast<size_t>(std::min<uint64_t>(ops[1], blob.size()))
+                    : 0u;
+                if (strOff < blob.size()) {
+                    const std::string peek = bytesToAsciiPeek(blob.data() + strOff, blob.size() - strOff, 220u);
+                    if (out.metaStrPeek.empty()) out.metaStrPeek = peek;
+                    collectAirTokens(peek, airTokList, airTokSeen, 32u);
+                }
+            }
+        } else if (blockId == 17u) { // TYPE
+            out.typeRecords++;
+        } else if (blockId == 23u && code == 1u && hasBlob) { // STRTAB_BLOB
+            const std::string peek = bytesToAsciiPeek(blob.data(), blob.size(), 180u);
+            if (out.strtabPeek.empty()) out.strtabPeek = peek;
+            collectAirTokens(std::string(reinterpret_cast<const char*>(blob.data()), blob.size()),
+                             airTokList, airTokSeen, 32u);
+        }
+    };
+
+    std::vector<uint64_t> recOps;
+    std::vector<uint8_t> recBlob;
+    recOps.reserve(64u);
+
+    uint32_t iters = 0u;
+    while (!stack.empty() && iters < kMaxIters) {
+        iters++;
+        BlockFrame& cur = stack.back();
+        if (br.bitPos() >= cur.endBit || br.bitsRemaining() < cur.abbrevLen) {
+            break;
+        }
+        uint32_t abbrevId = 0u;
+        if (!br.read(cur.abbrevLen, abbrevId)) {
+            out.error = "EOF reading abbrevId";
+            break;
+        }
+        if (abbrevId == 0u) { // END_BLOCK
+            if (!br.align32()) {
+                out.error = "EOF align32 on END_BLOCK";
+                break;
+            }
+            if (cur.blockId == 0u) currentBlockInfoBid = 0xFFFFFFFFu;
+            stack.pop_back();
+            continue;
+        }
+        if (abbrevId == 1u) { // ENTER_SUBBLOCK
+            uint64_t bid64 = 0ULL;
+            uint64_t newLen64 = 0ULL;
+            uint32_t blockWords = 0u;
+            if (!br.readVbr64(8u, bid64) || !br.readVbr64(4u, newLen64) ||
+                !br.align32() || !br.read(32u, blockWords)) {
+                out.error = "EOF in ENTER_SUBBLOCK";
+                break;
+            }
+            if (newLen64 == 0ULL || newLen64 > 32ULL || stack.size() >= kMaxDepth) {
+                out.error = "invalid subblock abbrevLen/depth";
+                break;
+            }
+            const uint64_t subEnd = br.bitPos() + static_cast<uint64_t>(blockWords) * 32ULL;
+            if (subEnd > br.totalBits()) {
+                out.error = "subblock exceeds bitstream";
+                break;
+            }
+            const uint32_t bid = static_cast<uint32_t>(bid64);
+            BlockFrame nf;
+            nf.blockId = bid;
+            nf.abbrevLen = static_cast<uint32_t>(newLen64);
+            nf.endBit = subEnd;
+            auto biIt = blockInfoAbbrevs.find(bid);
+            if (biIt != blockInfoAbbrevs.end()) {
+                nf.abbrevs = biIt->second;
+            }
+            out.totalBlocks++;
+            blockCounts[bid]++;
+            stack.push_back(std::move(nf));
+            continue;
+        }
+        if (abbrevId == 2u) { // DEFINE_ABBREV
+            uint64_t numOps = 0ULL;
+            if (!br.readVbr64(5u, numOps) || numOps > 64ULL) {
+                out.error = "invalid DEFINE_ABBREV count";
+                break;
+            }
+            AbbrevDef def;
+            bool okDef = true;
+            for (uint64_t i = 0ULL; i < numOps; ++i) {
+                uint32_t isLit = 0u;
+                if (!br.read(1u, isLit)) { okDef = false; break; }
+                AbbrevOp op;
+                if (isLit != 0u) {
+                    op.isLiteral = true;
+                    if (!br.readVbr64(8u, op.value)) { okDef = false; break; }
+                } else {
+                    uint32_t enc = 0u;
+                    if (!br.read(3u, enc)) { okDef = false; break; }
+                    op.enc = enc;
+                    if (enc == 1u || enc == 2u) {
+                        if (!br.readVbr64(5u, op.value) || op.value == 0ULL || op.value > 32ULL) {
+                            okDef = false;
+                            break;
+                        }
+                    } else if (enc != 3u && enc != 4u && enc != 5u) {
+                        okDef = false;
+                        break;
+                    }
+                }
+                def.ops.push_back(op);
+            }
+            if (!okDef) {
+                out.error = "malformed DEFINE_ABBREV";
+                break;
+            }
+            out.totalAbbrevs++;
+            if (cur.blockId == 0u && currentBlockInfoBid != 0xFFFFFFFFu) {
+                auto& list = blockInfoAbbrevs[currentBlockInfoBid];
+                if (list.size() < kMaxAbbrevsPerBlock) list.push_back(std::move(def));
+            } else {
+                if (cur.abbrevs.size() < kMaxAbbrevsPerBlock) cur.abbrevs.push_back(std::move(def));
+            }
+            continue;
+        }
+        if (abbrevId == 3u) { // UNABBREV_RECORD
+            uint64_t code64 = 0ULL;
+            uint64_t nOps = 0ULL;
+            if (!br.readVbr64(6u, code64) || !br.readVbr64(6u, nOps) || nOps > 65536ULL) {
+                out.error = "invalid UNABBREV_RECORD header";
+                break;
+            }
+            recOps.clear();
+            recBlob.clear();
+            bool okRec = true;
+            for (uint64_t i = 0ULL; i < nOps; ++i) {
+                uint64_t v = 0ULL;
+                if (!br.readVbr64(6u, v)) { okRec = false; break; }
+                if (recOps.size() < kMaxRecordOps) recOps.push_back(v);
+            }
+            if (!okRec) {
+                out.error = "EOF in UNABBREV_RECORD";
+                break;
+            }
+            processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, false);
+            continue;
+        }
+
+        // Abbreviated record (>= 4)
+        const size_t aIdx = static_cast<size_t>(abbrevId - 4u);
+        if (aIdx >= cur.abbrevs.size()) {
+            out.error = "abbrevId out of range (" + std::to_string(abbrevId) +
+                        " in blk " + std::to_string(cur.blockId) + ")";
+            break;
+        }
+        const AbbrevDef& def = cur.abbrevs[aIdx];
+        if (def.ops.empty()) {
+            out.error = "empty abbrev def";
+            break;
+        }
+        uint64_t code64 = 0ULL;
+        if (!decodeSingleAbbrevScalar(br, def.ops[0], code64)) {
+            out.error = "EOF decoding abbrev code";
+            break;
+        }
+        recOps.clear();
+        recBlob.clear();
+        bool hasBlob = false;
+        bool okRec = true;
+        for (size_t i = 1u; i < def.ops.size(); ++i) {
+            const AbbrevOp& op = def.ops[i];
+            if (!op.isLiteral && op.enc == 3u) { // Array
+                if (i + 1u >= def.ops.size()) { okRec = false; break; }
+                const AbbrevOp& elemOp = def.ops[i + 1u];
+                uint64_t numElts = 0ULL;
+                if (!br.readVbr64(6u, numElts) || numElts > 131072ULL) { okRec = false; break; }
+                for (uint64_t e = 0ULL; e < numElts; ++e) {
+                    uint64_t ev = 0ULL;
+                    if (!decodeSingleAbbrevScalar(br, elemOp, ev)) { okRec = false; break; }
+                    if (recOps.size() < kMaxRecordOps) recOps.push_back(ev);
+                }
+                i++; // consumed element operand
+            } else if (!op.isLiteral && op.enc == 5u) { // Blob
+                if (!br.readBlob(recBlob, kMaxBlobKeep)) { okRec = false; break; }
+                hasBlob = true;
+            } else {
+                uint64_t v = 0ULL;
+                if (!decodeSingleAbbrevScalar(br, op, v)) { okRec = false; break; }
+                if (recOps.size() < kMaxRecordOps) recOps.push_back(v);
+            }
+            if (!okRec) break;
+        }
+        if (!okRec) {
+            out.error = "EOF decoding abbrev record in blk " + std::to_string(cur.blockId);
+            break;
+        }
+        processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, hasBlob);
+    }
+
+    out.bitsConsumed = br.bitPos();
+    out.parsedOk = out.error.empty() && out.totalBlocks > 0u;
+
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> bv(blockCounts.begin(), blockCounts.end());
+        std::sort(bv.begin(), bv.end());
+        std::ostringstream hs;
+        for (size_t i = 0u; i < bv.size(); ++i) {
+            if (i > 0u) hs << ",";
+            hs << llvmBlockName(bv[i].first);
+            if (bv[i].first != 0u && bv[i].first != 8u && bv[i].first != 11u &&
+                bv[i].first != 12u && bv[i].first != 14u && bv[i].first != 15u &&
+                bv[i].first != 17u && bv[i].first != 23u) {
+                hs << "(" << bv[i].first << ")";
+            }
+            hs << ":" << bv[i].second;
+        }
+        out.blockHistogram = hs.str();
+    }
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> fv(fnOpCounts.begin(), fnOpCounts.end());
+        std::sort(fv.begin(), fv.end(), [](const auto& a, const auto& b) {
+            return (a.second != b.second) ? (a.second > b.second) : (a.first < b.first);
+        });
+        std::ostringstream fs;
+        const size_t lim = std::min<size_t>(fv.size(), 10u);
+        for (size_t i = 0u; i < lim; ++i) {
+            if (i > 0u) fs << ",";
+            fs << fv[i].first << ":" << fv[i].second;
+        }
+        out.fnTopOps = fs.str();
+    }
+    {
+        std::ostringstream vs;
+        for (size_t i = 0u; i < vstList.size(); ++i) {
+            if (i > 0u) vs << ",";
+            vs << vstList[i];
+        }
+        out.vstSymbols = vs.str();
+    }
+    {
+        std::ostringstream as;
+        for (size_t i = 0u; i < airTokList.size(); ++i) {
+            if (i > 0u) as << ",";
+            as << airTokList[i];
+        }
+        out.airStrings = as.str();
+    }
+    return out;
 }
 
 std::vector<uint32_t> buildSpirvPassThroughVertexModule() {
