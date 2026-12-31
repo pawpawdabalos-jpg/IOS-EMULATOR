@@ -353,7 +353,9 @@ struct AirModuleIr {
     std::vector<AirType> types;
     std::vector<AirFnDecl> fns;
     std::vector<AirConst> globalConsts;
+    std::vector<AirConst> fnConsts;
     uint32_t globalVarCount = 0u;
+    uint32_t entryArgCount = 0u;
     std::vector<AirInst> fnInsts;
     std::vector<std::string> mdStrings;
     std::vector<MdEntry> mdTable;
@@ -408,6 +410,7 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
     std::vector<uint8_t> strtab;
     std::string pendingStructName;
     uint32_t curConstTyId = 0u;
+    uint32_t curFnConstTyId = 0u;
     std::vector<std::string> vstFnNames;
     std::string pendingNamedMd;
     bool inFunctionBody = false;
@@ -482,26 +485,51 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
             ir.fns.push_back(std::move(fn));
         } else if (blockId == 14u && code == 1u && ops.size() >= 2u) { // VST_ENTRY
             vstFnNames.push_back(opsToAscii(ops, 1u, 64u));
-        } else if (blockId == 11u && !inFunctionBody) { // Module-level CONSTANTS
+        } else if (blockId == 11u) { // Module-level or function-local CONSTANTS_BLOCK
+            uint32_t& tySlot = inFunctionBody ? curFnConstTyId : curConstTyId;
+            std::vector<AirConst>& dst = inFunctionBody ? ir.fnConsts : ir.globalConsts;
             if (code == 1u) {
-                curConstTyId = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
+                tySlot = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
             } else {
                 AirConst c;
-                c.tyId = curConstTyId;
-                if (code == 2u) {
+                c.tyId = tySlot;
+                if (code == 2u || code == 3u) { // NULL / UNDEF
                     c.kind = AirConst::Kind::Null;
-                } else if (code == 4u && !ops.empty()) {
+                } else if (code == 4u && !ops.empty()) { // INTEGER
                     c.kind = AirConst::Kind::Int;
                     c.intVal = decodeSignedVbr(ops[0]);
-                } else if (code == 6u && !ops.empty()) {
+                } else if (code == 6u && !ops.empty()) { // FLOAT (16/32/64-bit)
                     c.kind = AirConst::Kind::Float;
-                    const uint32_t bits = static_cast<uint32_t>(ops[0] & 0xFFFFFFFFULL);
-                    std::memcpy(&c.floatVal, &bits, 4);
-                    c.doubleVal = static_cast<double>(c.floatVal);
-                } else if (code == 7u && !ops.empty()) {
+                    const AirType::Kind tk = (c.tyId < ir.types.size()) ? ir.types[c.tyId].kind : AirType::Kind::Float;
+                    if (tk == AirType::Kind::Double) {
+                        const uint64_t bits = ops[0];
+                        std::memcpy(&c.doubleVal, &bits, 8);
+                        c.floatVal = static_cast<float>(c.doubleVal);
+                    } else if (tk == AirType::Kind::Half) {
+                        // IEEE-754 binary16 -> binary32
+                        const uint16_t h = static_cast<uint16_t>(ops[0] & 0xFFFFu);
+                        const uint32_t s = static_cast<uint32_t>(h >> 15) << 31;
+                        const uint32_t e = (h >> 10) & 0x1Fu;
+                        const uint32_t m = h & 0x3FFu;
+                        uint32_t fBits = 0u;
+                        if (e == 0u) {
+                            fBits = s;
+                        } else if (e == 31u) {
+                            fBits = s | 0x7F800000u | (m << 13);
+                        } else {
+                            fBits = s | ((e + 112u) << 23) | (m << 13);
+                        }
+                        std::memcpy(&c.floatVal, &fBits, 4);
+                        c.doubleVal = static_cast<double>(c.floatVal);
+                    } else {
+                        const uint32_t bits = static_cast<uint32_t>(ops[0] & 0xFFFFFFFFULL);
+                        std::memcpy(&c.floatVal, &bits, 4);
+                        c.doubleVal = static_cast<double>(c.floatVal);
+                    }
+                } else if (code == 7u && !ops.empty()) { // AGGREGATE
                     c.kind = AirConst::Kind::Aggregate;
                     for (uint64_t e : ops) c.elems.push_back(static_cast<uint32_t>(e));
-                } else if (code == 12u && !ops.empty()) {
+                } else if (code == 12u && !ops.empty()) { // DATA
                     c.kind = AirConst::Kind::Aggregate;
                     for (uint64_t bits64 : ops) {
                         const uint32_t bits = static_cast<uint32_t>(bits64 & 0xFFFFFFFFULL);
@@ -510,7 +538,7 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
                         c.floatVec.push_back(fv);
                     }
                 }
-                ir.globalConsts.push_back(std::move(c));
+                dst.push_back(std::move(c));
             }
         } else if (blockId == 12u) { // FUNCTION_BLOCK
             if (code == 1u && !ops.empty()) {
@@ -937,8 +965,362 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
     }
     if (ir.entryName.empty()) ir.entryName = entryHint;
 
+    for (const auto& fn : ir.fns) {
+        if (!fn.isDeclaration && fn.tyId < ir.types.size()) {
+            const auto& ft = ir.types[fn.tyId];
+            if (ft.members.size() >= 1u) {
+                ir.entryArgCount = static_cast<uint32_t>(ft.members.size() - 1u);
+            }
+            break;
+        }
+    }
+
     ir.parsedOk = ir.error.empty() && !ir.types.empty() && !ir.fns.empty();
     return ir;
+}
+
+// --- Human-readable LLVM/AIR FUNCTION_BLOCK Decoder ---
+
+std::string formatAirConst(const AirConst& c, const std::vector<AirType>& types) {
+    std::ostringstream ss;
+    if (c.kind == AirConst::Kind::Null) return "null";
+    if (c.kind == AirConst::Kind::Int) {
+        ss << c.intVal;
+        return ss.str();
+    }
+    if (c.kind == AirConst::Kind::Float) {
+        ss << c.floatVal;
+        return ss.str();
+    }
+    if (c.kind == AirConst::Kind::Aggregate) {
+        if (!c.floatVec.empty()) {
+            const AirType::Kind tk = (c.tyId < types.size()) ? types[c.tyId].kind : AirType::Kind::Vector;
+            if (tk == AirType::Kind::Vector) ss << "<";
+            else ss << "[";
+            const size_t n = std::min<size_t>(c.floatVec.size(), 4u);
+            for (size_t i = 0u; i < n; ++i) {
+                if (i > 0u) ss << ",";
+                ss << c.floatVec[i];
+            }
+            if (c.floatVec.size() > 4u) ss << ",..";
+            ss << (tk == AirType::Kind::Vector ? ">" : "]");
+            return ss.str();
+        }
+        ss << "{";
+        const size_t n = std::min<size_t>(c.elems.size(), 4u);
+        for (size_t i = 0u; i < n; ++i) {
+            if (i > 0u) ss << ",";
+            ss << "c" << c.elems[i];
+        }
+        if (c.elems.size() > 4u) ss << ",..";
+        ss << "}";
+        return ss.str();
+    }
+    return "?c";
+}
+
+std::string decodeAirBodyDump(const AirModuleIr& ir, uint32_t& outDecodedCount) {
+    outDecodedCount = 0u;
+    if (ir.fnInsts.empty()) return "";
+
+    std::vector<std::string> valNames;
+    valNames.reserve(static_cast<size_t>(ir.globalVarCount) + ir.fns.size() +
+                     ir.globalConsts.size() + ir.entryArgCount + ir.fnConsts.size() + ir.fnInsts.size());
+    for (uint32_t i = 0u; i < ir.globalVarCount; ++i) {
+        valNames.push_back("@g" + std::to_string(i));
+    }
+    for (size_t i = 0u; i < ir.fns.size(); ++i) {
+        const std::string& nm = ir.fns[i].name;
+        valNames.push_back(nm.empty() ? ("@f" + std::to_string(i)) : ("@" + nm));
+    }
+    for (const auto& c : ir.globalConsts) {
+        valNames.push_back(formatAirConst(c, ir.types));
+    }
+    for (uint32_t a = 0u; a < ir.entryArgCount; ++a) {
+        std::string label = "%a" + std::to_string(a);
+        for (const auto& bi : ir.bindings) {
+            if (bi.argIdx == static_cast<int32_t>(a) && !bi.name.empty()) {
+                label += "(" + bi.kind + ":" + bi.name + ")";
+                break;
+            }
+        }
+        valNames.push_back(std::move(label));
+    }
+    for (const auto& c : ir.fnConsts) {
+        valNames.push_back(formatAirConst(c, ir.types));
+    }
+
+    auto relName = [&](uint64_t rel) -> std::string {
+        const size_t cur = valNames.size();
+        if (rel == 0ULL || rel > cur) return "?r" + std::to_string(rel);
+        return valNames[cur - static_cast<size_t>(rel)];
+    };
+    auto phiName = [&](uint64_t enc) -> std::string {
+        const int64_t delta = decodeSignedVbr(enc);
+        const int64_t idx = static_cast<int64_t>(valNames.size()) - delta;
+        if (idx < 0 || static_cast<size_t>(idx) >= valNames.size()) return "?p" + std::to_string(delta);
+        return valNames[static_cast<size_t>(idx)];
+    };
+    auto fnIsVoid = [&](uint64_t relFn) -> bool {
+        const size_t cur = valNames.size();
+        if (relFn == 0ULL || relFn > cur) return false;
+        const size_t absId = cur - static_cast<size_t>(relFn);
+        if (absId < ir.globalVarCount || absId >= ir.globalVarCount + ir.fns.size()) return false;
+        const auto& fn = ir.fns[absId - ir.globalVarCount];
+        if (fn.tyId >= ir.types.size()) return false;
+        const auto& ft = ir.types[fn.tyId];
+        if (ft.members.empty() || ft.members[0] >= ir.types.size()) return false;
+        return ir.types[ft.members[0]].kind == AirType::Kind::Void;
+    };
+
+    static const char* kBinOps[] = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"};
+    static const char* kCasts[] = {"trunc", "zext", "sext", "fptoui", "fptosi", "uitofp", "sitofp", "fptrunc", "fpext", "ptr2int", "int2ptr", "bitcast", "addrspace"};
+
+    std::ostringstream out;
+    out << "base(gv=" << ir.globalVarCount << ",fn=" << ir.fns.size()
+        << ",gc=" << ir.globalConsts.size() << ",a=" << ir.entryArgCount
+        << ",fc=" << ir.fnConsts.size() << ");";
+
+    uint32_t nextRes = 0u;
+    uint32_t curBb = 0u;
+    auto allocRes = [&]() -> std::string {
+        const std::string r = "%" + std::to_string(nextRes++);
+        valNames.push_back(r);
+        return r;
+    };
+
+    bool firstInst = true;
+    for (const auto& inst : ir.fnInsts) {
+        if (inst.code == 1u) continue; // DECLAREBLOCKS
+        if (outDecodedCount >= 140u) {
+            out << "..";
+            break;
+        }
+        if (!firstInst) out << ";";
+        firstInst = false;
+        outDecodedCount++;
+
+        const auto& ops = inst.ops;
+        switch (inst.code) {
+            case 2u: { // BINOP [lhs, rhs, op, (flags)]
+                if (ops.size() >= 3u) {
+                    const size_t s = (ops.size() >= 5u) ? 1u : 0u;
+                    const std::string a = relName(ops[s]);
+                    const std::string b = relName(ops[s + 1u]);
+                    const uint64_t opc = ops[s + 2u];
+                    const std::string r = allocRes();
+                    out << r << "=" << (opc < 13u ? kBinOps[opc] : ("bin" + std::to_string(opc)))
+                        << " " << a << "," << b;
+                } else {
+                    out << "BINOP?";
+                }
+                break;
+            }
+            case 3u: { // CAST [val, destTy, castOp]
+                if (ops.size() >= 3u) {
+                    const std::string v = relName(ops[0]);
+                    const uint64_t ty = ops[ops.size() - 2u];
+                    const uint64_t cop = ops[ops.size() - 1u];
+                    const std::string r = allocRes();
+                    out << r << "=" << (cop < 13u ? kCasts[cop] : ("cast" + std::to_string(cop)))
+                        << " " << v << "->t" << ty;
+                } else {
+                    out << "CAST?";
+                }
+                break;
+            }
+            case 6u: { // EXTRACTELT [vec, idx]
+                if (ops.size() >= 2u) {
+                    const size_t s = (ops.size() >= 3u) ? 1u : 0u;
+                    const std::string v = relName(ops[s]);
+                    const std::string idx = relName(ops[s + 1u]);
+                    const std::string r = allocRes();
+                    out << r << "=extelt " << v << "[" << idx << "]";
+                } else {
+                    out << "EXTELT?";
+                }
+                break;
+            }
+            case 7u: { // INSERTELT [vec, elt, idx]
+                if (ops.size() >= 3u) {
+                    const size_t s = (ops.size() >= 4u) ? 1u : 0u;
+                    const std::string v = relName(ops[s]);
+                    const std::string e = relName(ops[s + 1u]);
+                    const std::string idx = relName(ops[s + 2u]);
+                    const std::string r = allocRes();
+                    out << r << "=inselt " << v << "," << e << "[" << idx << "]";
+                } else {
+                    out << "INSELT?";
+                }
+                break;
+            }
+            case 8u: { // SHUFFLEVEC [v0, v1, mask]
+                if (ops.size() >= 3u) {
+                    const size_t s = (ops.size() >= 4u) ? 1u : 0u;
+                    const std::string v0 = relName(ops[s]);
+                    const std::string v1 = relName(ops[s + 1u]);
+                    const std::string m = relName(ops[s + 2u]);
+                    const std::string r = allocRes();
+                    out << r << "=shuf " << v0 << "," << v1 << "," << m;
+                } else {
+                    out << "SHUF?";
+                }
+                break;
+            }
+            case 10u: { // RET
+                if (ops.empty()) out << "ret void";
+                else out << "ret " << relName(ops.back());
+                curBb++;
+                out << "|bb" << curBb << ":";
+                break;
+            }
+            case 11u: { // BR
+                if (ops.size() == 1u) out << "br bb" << ops[0];
+                else if (ops.size() >= 3u) out << "br " << relName(ops[2]) << "?bb" << ops[0] << ":bb" << ops[1];
+                else out << "br?";
+                curBb++;
+                out << "|bb" << curBb << ":";
+                break;
+            }
+            case 16u: { // PHI [ty, val0, bb0, ...]
+                if (ops.size() >= 3u) {
+                    std::ostringstream ps;
+                    for (size_t i = 1u; i + 1u < ops.size(); i += 2u) {
+                        if (i > 1u) ps << ",";
+                        ps << "[" << phiName(ops[i]) << ",bb" << ops[i + 1u] << "]";
+                    }
+                    const std::string r = allocRes();
+                    out << r << "=phi " << ps.str();
+                } else {
+                    out << "PHI?";
+                }
+                break;
+            }
+            case 20u: { // LOAD [src, (ty), align, vol]
+                if (!ops.empty()) {
+                    const std::string p = relName(ops[0]);
+                    const std::string r = allocRes();
+                    out << r << "=load " << p;
+                    if (ops.size() >= 4u) out << ":t" << ops[1];
+                } else {
+                    out << "LOAD?";
+                }
+                break;
+            }
+            case 26u: { // EXTRACTVAL [agg, idx...]
+                if (ops.size() >= 2u) {
+                    const std::string a = relName(ops[0]);
+                    const std::string r = allocRes();
+                    out << r << "=extval " << a;
+                    for (size_t i = 1u; i < ops.size(); ++i) out << "." << ops[i];
+                } else {
+                    out << "EXTVAL?";
+                }
+                break;
+            }
+            case 27u: { // INSERTVAL [agg, elt, idx...]
+                if (ops.size() >= 3u) {
+                    const std::string a = relName(ops[0]);
+                    const std::string e = relName(ops[1]);
+                    const std::string r = allocRes();
+                    out << r << "=insval " << a << "," << e;
+                    for (size_t i = 2u; i < ops.size(); ++i) out << "." << ops[i];
+                } else {
+                    out << "INSVAL?";
+                }
+                break;
+            }
+            case 28u: { // CMP2 [lhs, rhs, pred, (flags)]
+                if (ops.size() >= 3u) {
+                    const size_t s = (ops.size() >= 5u) ? 1u : 0u;
+                    const std::string a = relName(ops[s]);
+                    const std::string b = relName(ops[s + 1u]);
+                    const uint64_t pred = ops[s + 2u];
+                    const std::string r = allocRes();
+                    out << r << "=cmp(" << pred << ") " << a << "," << b;
+                } else {
+                    out << "CMP?";
+                }
+                break;
+            }
+            case 29u: { // VSELECT [tval, fval, cond]
+                if (ops.size() >= 3u) {
+                    const std::string tv = relName(ops[0]);
+                    const std::string fv = relName(ops[1]);
+                    const std::string cv = relName(ops[2]);
+                    const std::string r = allocRes();
+                    out << r << "=sel " << cv << "?" << tv << ":" << fv;
+                } else {
+                    out << "SEL?";
+                }
+                break;
+            }
+            case 34u: { // CALL [pal, ccInfo, (fmf), (fnTy), fnVal, args...]
+                if (ops.size() >= 3u) {
+                    const uint64_t ccInfo = ops[1];
+                    size_t idx = 2u;
+                    if ((ccInfo & (1ULL << 17)) != 0ULL && idx < ops.size()) idx++; // FMF
+                    if ((ccInfo & (1ULL << 15)) != 0ULL && idx < ops.size()) idx++; // explicit fnTy
+                    if (idx < ops.size()) {
+                        const uint64_t fnRel = ops[idx++];
+                        const bool isVoid = fnIsVoid(fnRel);
+                        const std::string callee = relName(fnRel);
+                        std::ostringstream args;
+                        for (size_t i = idx; i < ops.size(); ++i) {
+                            if (i > idx) args << ",";
+                            args << relName(ops[i]);
+                        }
+                        if (!isVoid) {
+                            const std::string r = allocRes();
+                            out << r << "=call " << callee << "(" << args.str() << ")";
+                        } else {
+                            out << "call void " << callee << "(" << args.str() << ")";
+                        }
+                    } else {
+                        out << "CALL?";
+                    }
+                } else {
+                    out << "CALL?";
+                }
+                break;
+            }
+            case 43u: { // GEP [inbounds, srcElemTy, basePtr, idx...]
+                if (ops.size() >= 4u) {
+                    const std::string base = relName(ops[2]);
+                    std::ostringstream idxs;
+                    for (size_t i = 3u; i < ops.size(); ++i) {
+                        if (i > 3u) idxs << ",";
+                        idxs << relName(ops[i]);
+                    }
+                    const std::string r = allocRes();
+                    out << r << "=gep(t" << ops[1] << ") " << base << "[" << idxs.str() << "]";
+                } else {
+                    out << "GEP?";
+                }
+                break;
+            }
+            case 50u: { // UNOP [val, op, (flags)]
+                if (ops.size() >= 2u) {
+                    const std::string v = relName(ops[0]);
+                    const std::string r = allocRes();
+                    out << r << "=fneg " << v;
+                } else {
+                    out << "UNOP?";
+                }
+                break;
+            }
+            default: {
+                out << "op" << inst.code << "(";
+                for (size_t i = 0u; i < std::min<size_t>(ops.size(), 4u); ++i) {
+                    if (i > 0u) out << ",";
+                    out << ops[i];
+                }
+                out << ")";
+                break;
+            }
+        }
+    }
+    return out.str();
 }
 
 // --- Minimal Dependency-Free SPIR-V 1.0 Module Builder ---
@@ -1631,15 +2013,17 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
         res.spirvWords = buildDiagnosticStageSpirv(ir, res.argCount);
     }
 
+    res.decodedIrDump = decodeAirBodyDump(ir, res.decodedInstCount);
+
     // Honest status: exact AIR metadata bindings extracted and emitted into SPIR-V,
-    // while AIR instruction-body math lowering (fnInsts -> SPIR-V math ops) is still pending.
+    // full FUNCTION_BLOCK IR decoded for verification, while verified math lowering is next.
     res.bindingsProvisional = ir.bindings.empty();
     res.bodyLowered = false;
     res.compiledOk = false;
     if (res.spirvWords.empty()) {
         res.error = "unsupported AIR stage (" + res.stage + ") for binding-accurate SPIR-V emit";
     } else {
-        res.error = "binding-accurate SPIR-V emitted; AIR body math lowering pending";
+        res.error = "binding-accurate SPIR-V emitted; AIR body decoded (math lowering pending)";
     }
     return res;
 }

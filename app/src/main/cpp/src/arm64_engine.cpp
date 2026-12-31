@@ -2114,21 +2114,31 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
-        // 47. FMUL / FDIV / FADD / FSUB scalar (S/D, matching fallback IEEE-754 path verbatim)
-        if ((insn & 0xFFA00C00u) == 0x1E200800u && ((insn >> 12) & 0xFu) <= 3u) {
+        // 47. FMUL / FDIV / FADD / FSUB / FMAX / FMIN / FMAXNM / FMINNM scalar (S/D, matching fallback IEEE-754 path verbatim)
+        if ((insn & 0xFFA00C00u) == 0x1E200800u && ((insn >> 12) & 0xFu) <= 7u) {
             const bool isD = (insn & 0x00400000u) != 0;
-            const uint32_t op = (insn >> 12) & 0x3u;
+            const uint32_t op = (insn >> 12) & 0x7u;
             const uint32_t rm = (insn >> 16) & 0x1Fu;
             const uint32_t rn = (insn >> 5) & 0x1Fu;
             const uint32_t rd = insn & 0x1Fu;
+            auto computeFp = [op](double a, double b) -> double {
+                switch (op) {
+                    case 0u: return a * b;
+                    case 1u: return a / b;
+                    case 2u: return a + b;
+                    case 3u: return a - b;
+                    case 4u: return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : (a > b ? a : b);
+                    case 5u: return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : (a < b ? a : b);
+                    case 6u: return std::fmax(a, b);
+                    case 7u: return std::fmin(a, b);
+                    default: return 0.0;
+                }
+            };
             if (isD) {
                 double a = 0.0, b = 0.0;
                 std::memcpy(&a, &v[rn].lo, 8);
                 std::memcpy(&b, &v[rm].lo, 8);
-                const double r = (op == 0u) ? (a * b)
-                               : (op == 1u) ? (a / b)
-                               : (op == 2u) ? (a + b)
-                                            : (a - b);
+                const double r = computeFp(a, b);
                 v[rd].hi = 0ULL;
                 std::memcpy(&v[rd].lo, &r, 8);
             } else {
@@ -2137,12 +2147,7 @@ uint32_t Arm64Engine::runFastSlice(
                 const uint32_t bl = static_cast<uint32_t>(v[rm].lo);
                 std::memcpy(&a, &al, 4);
                 std::memcpy(&b, &bl, 4);
-                const double da = static_cast<double>(a);
-                const double db = static_cast<double>(b);
-                const float r = static_cast<float>((op == 0u) ? (da * db)
-                                                 : (op == 1u) ? (da / db)
-                                                 : (op == 2u) ? (da + db)
-                                                              : (da - db));
+                const float r = static_cast<float>(computeFp(static_cast<double>(a), static_cast<double>(b)));
                 uint32_t rl = 0u;
                 std::memcpy(&rl, &r, 4);
                 v[rd].hi = 0ULL;
@@ -2765,6 +2770,51 @@ uint32_t Arm64Engine::runFastSlice(
                     std::memcpy(mem + addr, &val, width);
                 }
                 if (rs < 31u) x[rs] = 0ULL;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 64. FCSEL scalar S/D floating-point conditional select (hot 0x1e600c20 / 0x1e203c20)
+        if ((insn & 0xFFA00C00u) == 0x1E200C00u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t cond = (insn >> 12) & 0xFu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint32_t src = evalCond(pstate, cond) ? rn : rm;
+            v[rd].hi = 0ULL;
+            v[rd].lo = isD ? v[src].lo : (v[src].lo & 0xFFFFFFFFULL);
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 65. FABS / FNEG / FSQRT scalar S/D (hot 0x1e614001 FNEG D1, D0)
+        if ((insn & 0xFFBFFC00u) == 0x1E20C000u ||
+            (insn & 0xFFBFFC00u) == 0x1E214000u ||
+            (insn & 0xFFBFFC00u) == 0x1E21C000u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const uint32_t opc = (insn >> 15) & 0x3u;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            v[rd].hi = 0ULL;
+            if (isD) {
+                double val = 0.0;
+                std::memcpy(&val, &v[rn].lo, 8);
+                const double r = (opc == 1u) ? std::fabs(val) : (opc == 2u ? -val : std::sqrt(val));
+                std::memcpy(&v[rd].lo, &r, 8);
+            } else {
+                float val = 0.0f;
+                const uint32_t vl = static_cast<uint32_t>(v[rn].lo);
+                std::memcpy(&val, &vl, 4);
+                const float r = static_cast<float>((opc == 1u) ? std::fabs(static_cast<double>(val))
+                                                 : (opc == 2u ? -static_cast<double>(val)
+                                                              : std::sqrt(static_cast<double>(val))));
+                uint32_t rl = 0u;
+                std::memcpy(&rl, &r, 4);
+                v[rd].lo = rl;
             }
             pc += 4u;
             execCount++;
