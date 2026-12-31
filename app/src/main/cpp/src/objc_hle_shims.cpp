@@ -9769,6 +9769,10 @@ bool tryHandleExtendedObjcMsgSend(
             const double dh = ctx.cpu.getDoubleReg(1);
             ctx.runtime.setObjDoubleProp(rx, "dw", dw);
             ctx.runtime.setObjDoubleProp(rx, "dh", dh);
+            if (dw > 1.0 && dh > 1.0) {
+                ctx.mtlDrawableW = static_cast<float>(dw);
+                ctx.mtlDrawableH = static_cast<float>(dh);
+            }
             if (ctx.mtlCommitCount < 4u) {
                 std::ostringstream ds;
                 ds << "HLE [" << rxDesc << " setDrawableSize:" << std::fixed << std::setprecision(1)
@@ -10407,7 +10411,15 @@ bool tryHandleExtendedObjcMsgSend(
                             if (ctx.graphics->createPipelineState(pdesc, psoErr)) {
                                 vkPsoOk = true;
                                 ctx.mtlVkPsoOkCount++;
+                                uint64_t primaryStride = 24ULL;
+                                for (const auto& lay : pdesc.layouts) {
+                                    if (lay.stride > 0u) {
+                                        primaryStride = static_cast<uint64_t>(lay.stride);
+                                        break;
+                                    }
+                                }
                                 ctx.runtime.setObjProp(pso, "vkPsoOk", 1ULL);
+                                ctx.runtime.setObjProp(pso, "vtxStride", primaryStride);
                                 vkPsoStatus = "OK";
                             } else {
                                 ctx.mtlVkPsoFailCount++;
@@ -10502,21 +10514,24 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "presentDrawable:afterMinimumDuration:" || selStr == "presentDrawable:atTime:") {
             const double t = ctx.cpu.getDoubleReg(0);
-            std::string vkTag = "no-op; Vulkan swapchain unimplemented";
+            std::string vkTag = "no-op; swapchain unavailable";
             if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
-                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 180u) {
+                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 600u) {
                     uint32_t dOk = 0u, dFail = 0u;
                     std::string perr;
-                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr)) {
+                    std::string pdiag;
+                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr, &pdiag)) {
                         ctx.mtlVkDrawOkCount += dOk;
                         ctx.mtlVkDrawFailCount += dFail;
                         ctx.mtlVkDrawPresentOkCount++;
                         ctx.mtlVkPresentOkCount++;
                         vkTag = "VkSwapchainKHR REAL DRAWS #" + std::to_string(ctx.mtlVkDrawPresentOkCount) +
                                 " (ok=" + std::to_string(dOk) + " fail=" + std::to_string(dFail) + ")";
+                        if (!pdiag.empty()) logHle(ctx, pdiag);
                     } else {
                         ctx.mtlVkPresentFailCount++;
                         vkTag = "VkSwapchainKHR drawPresent ERR: " + perr;
+                        if (!pdiag.empty()) logHle(ctx, pdiag);
                     }
                 } else if (ctx.mtlVkPresentOkCount < 60u) {
                     std::string perr;
@@ -10541,19 +10556,22 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "presentDrawable:") {
             std::string vkTag = "no-op; swapchain unavailable";
             if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
-                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 180u) {
+                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 600u) {
                     uint32_t dOk = 0u, dFail = 0u;
                     std::string perr;
-                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr)) {
+                    std::string pdiag;
+                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr, &pdiag)) {
                         ctx.mtlVkDrawOkCount += dOk;
                         ctx.mtlVkDrawFailCount += dFail;
                         ctx.mtlVkDrawPresentOkCount++;
                         ctx.mtlVkPresentOkCount++;
                         vkTag = "VkSwapchainKHR REAL DRAWS #" + std::to_string(ctx.mtlVkDrawPresentOkCount) +
                                 " (ok=" + std::to_string(dOk) + " fail=" + std::to_string(dFail) + ")";
+                        if (!pdiag.empty()) logHle(ctx, pdiag);
                     } else {
                         ctx.mtlVkPresentFailCount++;
                         vkTag = "VkSwapchainKHR drawPresent ERR: " + perr;
+                        if (!pdiag.empty()) logHle(ctx, pdiag);
                     }
                 } else if (ctx.mtlVkPresentOkCount < 60u) {
                     std::string perr;
@@ -11035,7 +11053,27 @@ bool tryHandleExtendedObjcMsgSend(
                 pkt.primType = static_cast<uint32_t>(prim);
                 pkt.vertexStart = static_cast<uint32_t>(vStart);
                 pkt.vertexCount = static_cast<uint32_t>(vCount);
-                copyGuestBuf("vb", 20u, 512u * 1024u, pkt.vb20);
+                uint64_t vtxStride = 24ULL;
+                ctx.runtime.getObjProp(pso, "vtxStride", vtxStride);
+                if (vtxStride == 0ULL) vtxStride = 24ULL;
+                uint64_t vbPtr = 0ULL, vbOff = 0ULL, vbLen = 0ULL;
+                ctx.runtime.getObjProp(rx, "vb20_ptr", vbPtr);
+                ctx.runtime.getObjProp(rx, "vb20_off", vbOff);
+                ctx.runtime.getObjProp(rx, "vb20_len", vbLen);
+                if (vbPtr != 0ULL && vbOff < vbLen) {
+                    const uint64_t avail = vbLen - vbOff;
+                    const uint64_t needStart = vStart * vtxStride;
+                    const uint64_t needBytes = vCount * vtxStride;
+                    if (needStart < avail && needBytes > 0ULL) {
+                        const size_t copyBytes = static_cast<size_t>(
+                            std::min<uint64_t>(avail - needStart, std::min<uint64_t>(needBytes, 512u * 1024u)));
+                        const uint64_t addr = vbPtr + vbOff + needStart;
+                        if (copyBytes > 0u && inGuestRange(addr, copyBytes, memSize)) {
+                            pkt.vb20.assign(mem + addr, mem + addr + copyBytes);
+                            pkt.vertexStart = 0u;
+                        }
+                    }
+                }
                 copyGuestBuf("vb", 10u, 256u, pkt.vb10);
                 copyGuestBuf("vb", 11u, 256u, pkt.vb11);
                 copyGuestBuf("vb", 12u, 256u, pkt.vb12);
@@ -11051,13 +11089,23 @@ bool tryHandleExtendedObjcMsgSend(
                 pkt.vpY = ctx.mtlLastVpY;
                 pkt.vpW = ctx.mtlLastVpW;
                 pkt.vpH = ctx.mtlLastVpH;
-                if (ctx.cachedDrawableTexHandle != 0ULL) {
-                    uint64_t dw = 0ULL, dh = 0ULL;
-                    ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "width", dw);
-                    ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "height", dh);
-                    if (dw > 0ULL && dh > 0ULL) {
-                        pkt.logicalW = static_cast<float>(dw);
-                        pkt.logicalH = static_cast<float>(dh);
+                if (ctx.mtlDrawableW > 1.0f && ctx.mtlDrawableH > 1.0f) {
+                    pkt.logicalW = ctx.mtlDrawableW;
+                    pkt.logicalH = ctx.mtlDrawableH;
+                } else {
+                    const float dispW = static_cast<float>(ctx.runtime.displayWidthPt() * ctx.runtime.displayScale());
+                    const float dispH = static_cast<float>(ctx.runtime.displayHeightPt() * ctx.runtime.displayScale());
+                    if (dispW > 1.0f && dispH > 1.0f) {
+                        pkt.logicalW = dispW;
+                        pkt.logicalH = dispH;
+                    } else if (ctx.cachedDrawableTexHandle != 0ULL) {
+                        uint64_t dw = 0ULL, dh = 0ULL;
+                        ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "width", dw);
+                        ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "height", dh);
+                        if (dw > 0ULL && dh > 0ULL) {
+                            pkt.logicalW = static_cast<float>(dw);
+                            pkt.logicalH = static_cast<float>(dh);
+                        }
                     }
                 }
                 if (!pkt.vb20.empty()) {

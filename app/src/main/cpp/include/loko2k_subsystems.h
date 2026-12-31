@@ -426,6 +426,8 @@ struct HleDispatchContext {
     float mtlLastVpY = 0.0f;
     float mtlLastVpW = 0.0f;
     float mtlLastVpH = 0.0f;
+    float mtlDrawableW = 0.0f;
+    float mtlDrawableH = 0.0f;
     bool mtlHasClearColor = false;
     float mtlClearR = 0.04f;
     float mtlClearG = 0.05f;
@@ -762,7 +764,8 @@ public:
         float clearA,
         uint32_t& outDrawsExecuted,
         uint32_t& outDrawsFailed,
-        std::string& outError
+        std::string& outError,
+        std::string* outDiag = nullptr
     );
     bool validateSpirvModule(const std::vector<uint32_t>& words, std::string& outError);
     VulkanSwapchainState swapchainState() const;
@@ -776,6 +779,8 @@ private:
     VulkanSwapchainState swapState_{};
     void* vkState_ = nullptr;
     std::vector<MtlDrawPacket> pendingDraws_;
+    uint32_t drawExecLogged_ = 0u;
+    uint32_t drawFailLogged_ = 0u;
 };
 
 // E. AAudio Game Audio Engine

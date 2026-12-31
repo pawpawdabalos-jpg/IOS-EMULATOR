@@ -877,7 +877,7 @@ private fun LiveVulkanViewportCard(
                     .testTag("vulkan_surface_view")
             )
             Text(
-                text = "$surfaceStatus · clear-only until AIR→SPIR-V",
+                text = if (surfaceReady) "$surfaceStatus · live Vulkan 1.1 draw pipeline" else surfaceStatus,
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
                 modifier = Modifier.testTag("vulkan_surface_status")

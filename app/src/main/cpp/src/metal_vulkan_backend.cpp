@@ -172,7 +172,7 @@ struct VulkanRuntimeSwapchain {
     VkBuffer vboRing = VK_NULL_HANDLE;
     VkDeviceMemory vboRingMem = VK_NULL_HANDLE;
     uint8_t* vboRingMap = nullptr;
-    VkDeviceSize vboRingCap = 2u * 1024u * 1024u;
+    VkDeviceSize vboRingCap = 4u * 1024u * 1024u;
 
     VkBuffer uboRing = VK_NULL_HANDLE;
     VkDeviceMemory uboRingMem = VK_NULL_HANDLE;
@@ -1633,10 +1633,12 @@ bool MetalVulkanBackend::presentFrameWithDraws(
     float clearA,
     uint32_t& outDrawsExecuted,
     uint32_t& outDrawsFailed,
-    std::string& outError
+    std::string& outError,
+    std::string* outDiag
 ) {
     outDrawsExecuted = 0u;
     outDrawsFailed = 0u;
+    if (outDiag != nullptr) outDiag->clear();
     std::lock_guard<std::mutex> lock(mutex_);
 #if defined(LOKO2K_HAS_VULKAN) && defined(__ANDROID__)
     if (vkState_ == nullptr) {
@@ -1705,19 +1707,32 @@ bool MetalVulkanBackend::presentFrameWithDraws(
     rpbi.pClearValues = &clear;
     vkCmdBeginRenderPass(rt->cmdBuf, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
+    uint32_t fEmpty = 0u;
+    uint32_t fNoPso = 0u;
+    uint32_t fVbo = 0u;
+    uint32_t fDesc = 0u;
+    std::ostringstream diagStream;
+    bool hasDiag = false;
+
+    const float extW = static_cast<float>(rt->extent.width);
+    const float extH = static_cast<float>(rt->extent.height);
+
     for (const auto& pkt : pendingDraws_) {
         if (pkt.vertexCount == 0u || pkt.vb20.empty()) {
             outDrawsFailed++;
+            fEmpty++;
             continue;
         }
         auto pit = rt->pipelines.find(pkt.psoHandle);
         if (pit == rt->pipelines.end() || pit->second.pipeline == VK_NULL_HANDLE) {
             outDrawsFailed++;
+            fNoPso++;
             continue;
         }
         const VkDeviceSize vAlign = (vboCursor + 15u) & ~VkDeviceSize(15u);
         if (vAlign + pkt.vb20.size() > rt->vboRingCap) {
             outDrawsFailed++;
+            fVbo++;
             continue;
         }
         std::memcpy(rt->vboRingMap + vAlign, pkt.vb20.data(), pkt.vb20.size());
@@ -1737,6 +1752,7 @@ bool MetalVulkanBackend::presentFrameWithDraws(
         VkDescriptorSet ds = VK_NULL_HANDLE;
         if (vkAllocateDescriptorSets(rt->device, &dsai, &ds) != VK_SUCCESS || ds == VK_NULL_HANDLE) {
             outDrawsFailed++;
+            fDesc++;
             continue;
         }
 
@@ -1786,21 +1802,72 @@ bool MetalVulkanBackend::presentFrameWithDraws(
 
         VkViewport vp{};
         if (pkt.hasViewport && pkt.vpW > 1.0f && pkt.vpH > 1.0f && pkt.logicalW > 1.0f && pkt.logicalH > 1.0f) {
-            const float sx = static_cast<float>(rt->extent.width) / pkt.logicalW;
-            const float sy = static_cast<float>(rt->extent.height) / pkt.logicalH;
-            vp.x = std::max(0.0f, pkt.vpX * sx);
-            vp.y = std::max(0.0f, pkt.vpY * sy);
-            vp.width = std::max(1.0f, std::min(static_cast<float>(rt->extent.width) - vp.x, pkt.vpW * sx));
-            vp.height = std::max(1.0f, std::min(static_cast<float>(rt->extent.height) - vp.y, pkt.vpH * sy));
+            const float fit = std::min(extW / pkt.logicalW, extH / pkt.logicalH);
+            const float offX = (extW - pkt.logicalW * fit) * 0.5f;
+            const float offY = (extH - pkt.logicalH * fit) * 0.5f;
+            vp.x = std::max(0.0f, offX + pkt.vpX * fit);
+            vp.y = std::max(0.0f, offY + pkt.vpY * fit);
+            vp.width = std::max(1.0f, std::min(extW - vp.x, pkt.vpW * fit));
+            vp.height = std::max(1.0f, std::min(extH - vp.y, pkt.vpH * fit));
         } else {
             vp.x = 0.0f;
             vp.y = 0.0f;
-            vp.width = static_cast<float>(rt->extent.width);
-            vp.height = static_cast<float>(rt->extent.height);
+            vp.width = extW;
+            vp.height = extH;
         }
         vp.minDepth = 0.0f;
         vp.maxDepth = 1.0f;
         VkRect2D sc{{0, 0}, rt->extent};
+
+        if (outDiag != nullptr && drawExecLogged_ < 3u) {
+            drawExecLogged_++;
+            hasDiag = true;
+            const uint32_t stride = pit->second.vtxStride > 0u ? pit->second.vtxStride : 24u;
+            diagStream << "HLE [DrawExec#" << drawExecLogged_
+                       << " pso=0x" << std::hex << pkt.psoHandle << std::dec
+                       << " vStart=" << pkt.vertexStart
+                       << " vCnt=" << pkt.vertexCount
+                       << " vb=" << pkt.vb20.size()
+                       << " stride=" << stride
+                       << " t0=0x" << std::hex << pkt.tex0Handle
+                       << " t1=0x" << pkt.tex1Handle << std::dec
+                       << " ext=" << rt->extent.width << "x" << rt->extent.height
+                       << " log=" << pkt.logicalW << "x" << pkt.logicalH
+                       << " rawVp=(" << pkt.vpX << "," << pkt.vpY << "," << pkt.vpW << "," << pkt.vpH << ")"
+                       << " mapVp=(" << vp.x << "," << vp.y << "," << vp.width << "," << vp.height << ")";
+            for (uint32_t vi = 0u; vi < 3u; ++vi) {
+                const size_t base = static_cast<size_t>(pkt.vertexStart + vi) * stride;
+                if (base + 16u <= pkt.vb20.size()) {
+                    float vx = 0.0f, vy = 0.0f, vu = 0.0f, vv = 0.0f;
+                    std::memcpy(&vx, pkt.vb20.data() + base, 4u);
+                    std::memcpy(&vy, pkt.vb20.data() + base + 4u, 4u);
+                    std::memcpy(&vu, pkt.vb20.data() + base + 8u, 4u);
+                    std::memcpy(&vv, pkt.vb20.data() + base + 12u, 4u);
+                    diagStream << " v" << vi << "=(" << vx << "," << vy << "," << vu << "," << vv << ")";
+                }
+            }
+            if (pkt.vb11.size() >= 32u) {
+                diagStream << " vb11=[";
+                for (uint32_t fi = 0u; fi < 8u; ++fi) {
+                    float fv = 0.0f;
+                    std::memcpy(&fv, pkt.vb11.data() + fi * 4u, 4u);
+                    if (fi > 0u) diagStream << ",";
+                    diagStream << fv;
+                }
+                diagStream << "]";
+            }
+            if (pkt.vb10.size() >= 176u) {
+                diagStream << " vb10+128=[";
+                for (uint32_t fi = 0u; fi < 12u; ++fi) {
+                    float fv = 0.0f;
+                    std::memcpy(&fv, pkt.vb10.data() + 128u + fi * 4u, 4u);
+                    if (fi > 0u) diagStream << ",";
+                    diagStream << fv;
+                }
+                diagStream << "]";
+            }
+            diagStream << "]\n";
+        }
 
         vkCmdBindPipeline(rt->cmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS, pit->second.pipeline);
         vkCmdBindDescriptorSets(rt->cmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS, rt->pipeLayout, 0u, 1u, &ds, 0u, nullptr);
@@ -1810,6 +1877,24 @@ bool MetalVulkanBackend::presentFrameWithDraws(
         vkCmdBindVertexBuffers(rt->cmdBuf, 0u, 1u, &rt->vboRing, &vboOff);
         vkCmdDraw(rt->cmdBuf, pkt.vertexCount, 1u, pkt.vertexStart, 0u);
         outDrawsExecuted++;
+    }
+
+    if (outDiag != nullptr && outDrawsFailed > 0u && drawFailLogged_ < 3u) {
+        drawFailLogged_++;
+        hasDiag = true;
+        diagStream << "HLE [DrawFail#" << drawFailLogged_
+                   << " ok=" << outDrawsExecuted
+                   << " fail=" << outDrawsFailed
+                   << " empty=" << fEmpty
+                   << " noPso=" << fNoPso
+                   << " vbo=" << fVbo
+                   << " desc=" << fDesc
+                   << " queued=" << pendingDraws_.size()
+                   << "]\n";
+    }
+    if (outDiag != nullptr && hasDiag) {
+        *outDiag = diagStream.str();
+        while (!outDiag->empty() && outDiag->back() == '\n') outDiag->pop_back();
     }
 
     vkCmdEndRenderPass(rt->cmdBuf);
@@ -1848,7 +1933,7 @@ bool MetalVulkanBackend::presentFrameWithDraws(
     if (outDrawsExecuted > 0u) swapState_.drawPresentCount++;
     return true;
 #else
-    (void)clearR; (void)clearG; (void)clearB; (void)clearA;
+    (void)clearR; (void)clearG; (void)clearB; (void)clearA; (void)outDiag;
     pendingDraws_.clear();
     outError = "Vulkan Android swapchain unavailable";
     return false;
