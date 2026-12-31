@@ -1363,6 +1363,14 @@ public:
         return voidTy_;
     }
 
+    uint32_t typeBool() {
+        if (boolTy_ == 0u) {
+            boolTy_ = nextId();
+            emit(types_, 20u, {boolTy_}); // OpTypeBool
+        }
+        return boolTy_;
+    }
+
     uint32_t typeInt(uint32_t bits = 32u, uint32_t isSigned = 1u) {
         const uint64_t key = (static_cast<uint64_t>(bits) << 1) | (isSigned ? 1u : 0u);
         auto it = intTys_.find(key);
@@ -1561,6 +1569,7 @@ public:
 private:
     uint32_t bound_ = 1u;
     uint32_t voidTy_ = 0u;
+    uint32_t boolTy_ = 0u;
     uint32_t img2DTy_ = 0u;
     uint32_t samplerTy_ = 0u;
     uint32_t extImportId_ = 0u;
@@ -1952,6 +1961,601 @@ std::vector<uint32_t> buildDiagnosticStageSpirv(const AirModuleIr& ir, uint32_t&
     return {};
 }
 
+// Lowers verified AIR shader binding profiles into spec-valid SPIR-V 1.0 with real
+// matrix transforms, texture sampling, alpha discard, SDF font coverage, and sRGB decode.
+// Returns non-empty SPIR-V and outLoweredOps > 0 ONLY when real shader math is emitted.
+std::vector<uint32_t> tryBuildLoweredStageSpirv(
+    const AirModuleIr& ir,
+    uint32_t& outArgCount,
+    uint32_t& outLoweredOps,
+    std::string& outProfileName
+) {
+    outArgCount = 0u;
+    outLoweredOps = 0u;
+    outProfileName.clear();
+
+    const AirType* entryFnTy = nullptr;
+    for (const auto& fn : ir.fns) {
+        if (!fn.isDeclaration && fn.tyId < ir.types.size()) {
+            entryFnTy = &ir.types[fn.tyId];
+            break;
+        }
+    }
+    if (!entryFnTy || entryFnTy->members.empty()) return {};
+    outArgCount = static_cast<uint32_t>(entryFnTy->members.size() - 1u);
+
+    auto hasBufAt = [&](int32_t mtlSlot) -> bool {
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == "buf" && bi.loc == mtlSlot) return true;
+        }
+        return false;
+    };
+    auto countKind = [&](const char* k) -> uint32_t {
+        uint32_t c = 0u;
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == k) c++;
+        }
+        return c;
+    };
+    auto findLoc = [&](const char* k, int32_t loc) -> const AirBindingInfo* {
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == k && bi.loc == loc) return &bi;
+        }
+        return nullptr;
+    };
+
+    SpirvBuilder spv;
+    const uint32_t tVoid = spv.typeVoid();
+    const uint32_t tBool = spv.typeBool();
+    const uint32_t tU32 = spv.typeInt(32u, 0u);
+    const uint32_t tF32 = spv.typeFloat(32u);
+    const uint32_t tV2 = spv.typeVec(tF32, 2u);
+    const uint32_t tV3 = spv.typeVec(tF32, 3u);
+    const uint32_t tV4 = spv.typeVec(tF32, 4u);
+    const uint32_t tFn = spv.typeFn(tVoid);
+    const uint32_t glslExt = spv.importGlslStd450();
+    const uint32_t fnMain = spv.nextId();
+    spv.addName(fnMain, "main");
+
+    auto spvTypeForWidth = [&](uint32_t w) -> uint32_t {
+        if (w <= 1u) return tF32;
+        if (w == 2u) return tV2;
+        if (w == 3u) return tV3;
+        return tV4;
+    };
+
+    const uint32_t arrLen16 = spv.constU32(16u);
+    const uint32_t arrTy = spv.typeArray(tV4, arrLen16);
+    spv.decorate(arrTy, 6u, 16u); // ArrayStride 16
+    const uint32_t uboStructTy = spv.typeStruct({arrTy});
+    spv.decorateNoArg(uboStructTy, 2u);            // Block
+    spv.memberDecorate(uboStructTy, 0u, 35u, 0u);  // Offset 0
+    const uint32_t ptrUniformStruct = spv.typePtr(2u, uboStructTy);
+    const uint32_t ptrUniformV4 = spv.typePtr(2u, tV4);
+
+    auto declUbo = [&](uint32_t vkBind, const char* nm) -> uint32_t {
+        const uint32_t v = spv.variable(ptrUniformStruct, 2u);
+        spv.decorate(v, 34u, 0u);
+        spv.decorate(v, 33u, vkBind);
+        spv.addName(v, nm);
+        return v;
+    };
+
+    auto loadUboConst = [&](std::vector<uint32_t>& b, uint32_t uboVar, uint32_t vecIdx) -> uint32_t {
+        const uint32_t ptr = spv.nextId();
+        spv.emit(b, 65u, {ptrUniformV4, ptr, uboVar, spv.constU32(0u), spv.constU32(vecIdx)});
+        const uint32_t val = spv.nextId();
+        spv.emit(b, 61u, {tV4, val, ptr});
+        outLoweredOps += 2u;
+        return val;
+    };
+    auto loadUboDyn = [&](std::vector<uint32_t>& b, uint32_t uboVar, uint32_t idxId) -> uint32_t {
+        const uint32_t ptr = spv.nextId();
+        spv.emit(b, 65u, {ptrUniformV4, ptr, uboVar, spv.constU32(0u), idxId});
+        const uint32_t val = spv.nextId();
+        spv.emit(b, 61u, {tV4, val, ptr});
+        outLoweredOps += 2u;
+        return val;
+    };
+    auto extF = [&](std::vector<uint32_t>& b, uint32_t vecId, uint32_t comp) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 81u, {tF32, r, vecId, comp});
+        outLoweredOps++;
+        return r;
+    };
+    auto fAdd = [&](std::vector<uint32_t>& b, uint32_t ty, uint32_t a, uint32_t c) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 129u, {ty, r, a, c});
+        outLoweredOps++;
+        return r;
+    };
+    auto fSub = [&](std::vector<uint32_t>& b, uint32_t ty, uint32_t a, uint32_t c) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 131u, {ty, r, a, c});
+        outLoweredOps++;
+        return r;
+    };
+    auto fMul = [&](std::vector<uint32_t>& b, uint32_t ty, uint32_t a, uint32_t c) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 133u, {ty, r, a, c});
+        outLoweredOps++;
+        return r;
+    };
+    auto fDot = [&](std::vector<uint32_t>& b, uint32_t a, uint32_t c) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 148u, {tF32, r, a, c});
+        outLoweredOps++;
+        return r;
+    };
+    auto vScale = [&](std::vector<uint32_t>& b, uint32_t ty, uint32_t v, uint32_t s) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 142u, {ty, r, v, s});
+        outLoweredOps++;
+        return r;
+    };
+    auto fNeg = [&](std::vector<uint32_t>& b, uint32_t ty, uint32_t v) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 127u, {ty, r, v});
+        outLoweredOps++;
+        return r;
+    };
+    auto makeVec4 = [&](std::vector<uint32_t>& b, uint32_t x, uint32_t y, uint32_t z, uint32_t w) -> uint32_t {
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 80u, {tV4, r, x, y, z, w});
+        outLoweredOps++;
+        return r;
+    };
+    auto emitClipDiscard = [&](std::vector<uint32_t>& b, uint32_t uVal, uint32_t vVal) {
+        const uint32_t c0 = spv.constF32(0.0f);
+        const uint32_t c1 = spv.constF32(1.0f);
+        const uint32_t lt0 = spv.nextId();
+        const uint32_t gt1 = spv.nextId();
+        const uint32_t lt2 = spv.nextId();
+        const uint32_t gt3 = spv.nextId();
+        spv.emit(b, 184u, {tBool, lt0, uVal, c0});
+        spv.emit(b, 186u, {tBool, gt1, uVal, c1});
+        spv.emit(b, 184u, {tBool, lt2, vVal, c0});
+        spv.emit(b, 186u, {tBool, gt3, vVal, c1});
+        const uint32_t o1 = spv.nextId();
+        const uint32_t o2 = spv.nextId();
+        const uint32_t oAll = spv.nextId();
+        spv.emit(b, 166u, {tBool, o1, lt0, gt1});
+        spv.emit(b, 166u, {tBool, o2, lt2, gt3});
+        spv.emit(b, 166u, {tBool, oAll, o1, o2});
+        const uint32_t lblKill = spv.nextId();
+        const uint32_t lblCont = spv.nextId();
+        spv.emit(b, 247u, {lblCont, 0u});
+        spv.emit(b, 250u, {oAll, lblKill, lblCont});
+        spv.emit(b, 248u, {lblKill});
+        spv.emit(b, 252u, {}); // OpKill
+        spv.emit(b, 248u, {lblCont});
+        outLoweredOps += 12u;
+    };
+
+    // --- VERTEX SHADERS (VCModel=10, VCView=11, VCMaterial=12, VCMatrixList=13) ---
+    if (ir.stage == "vertex" &&
+        hasBufAt(10) && hasBufAt(11) && hasBufAt(12) && hasBufAt(13)) {
+        const uint32_t numOut = countKind("vout");
+        const AirBindingInfo* vin1 = findLoc("vin", 1);
+        const AirBindingInfo* vin2 = findLoc("vin", 2);
+        if (!vin1 || !vin2) return {};
+
+        const bool isFontVs = (numOut >= 3u && vin1->vecWidth == 4u && vin2->vecWidth == 2u);
+        const bool isMaskedVs = (!isFontVs && numOut >= 3u && vin1->vecWidth == 2u && vin2->vecWidth == 4u);
+        const bool isQuadVs = (!isFontVs && !isMaskedVs && numOut == 2u);
+        if (!isFontVs && !isMaskedVs && !isQuadVs) return {};
+
+        outProfileName = isFontVs ? "vs_font_sdf" : (isMaskedVs ? "vs_ui_masked" : "vs_quad_tex");
+
+        std::vector<uint32_t> iface;
+        const uint32_t uModel = declUbo(10u, "VCModelParameters");
+        const uint32_t uView = declUbo(11u, "VCViewParameters");
+        const uint32_t uMat = declUbo(12u, "VCMaterialParameters");
+        const uint32_t uMtx = declUbo(13u, "VCMatrixListBuffer");
+
+        const uint32_t stPerVtx = spv.typeStruct({tV4});
+        spv.decorateNoArg(stPerVtx, 2u);
+        spv.memberDecorate(stPerVtx, 0u, 11u, 0u);
+        const uint32_t ptrOutStruct = spv.typePtr(3u, stPerVtx);
+        const uint32_t ptrOutV4 = spv.typePtr(3u, tV4);
+        const uint32_t varPerVtx = spv.variable(ptrOutStruct, 3u);
+        iface.push_back(varPerVtx);
+
+        const uint32_t inPosVar = spv.variable(spv.typePtr(1u, tV4), 1u);
+        spv.decorate(inPosVar, 30u, 0u);
+        iface.push_back(inPosVar);
+
+        const uint32_t in1Ty = spvTypeForWidth(vin1->vecWidth);
+        const uint32_t in1Var = spv.variable(spv.typePtr(1u, in1Ty), 1u);
+        spv.decorate(in1Var, 30u, 1u);
+        iface.push_back(in1Var);
+
+        const uint32_t in2Ty = spvTypeForWidth(vin2->vecWidth);
+        const uint32_t in2Var = spv.variable(spv.typePtr(1u, in2Ty), 1u);
+        spv.decorate(in2Var, 30u, 2u);
+        iface.push_back(in2Var);
+
+        const uint32_t out0Var = spv.variable(spv.typePtr(3u, tV2), 3u);
+        spv.decorate(out0Var, 30u, 0u);
+        iface.push_back(out0Var);
+
+        const uint32_t out1Ty = isQuadVs ? tV4 : (isMaskedVs ? tV2 : tV4);
+        const uint32_t out1Var = spv.variable(spv.typePtr(3u, out1Ty), 3u);
+        spv.decorate(out1Var, 30u, 1u);
+        iface.push_back(out1Var);
+
+        uint32_t out2Var = 0u;
+        if (!isQuadVs) {
+            out2Var = spv.variable(spv.typePtr(3u, tV4), 3u);
+            spv.decorate(out2Var, 30u, 2u);
+            iface.push_back(out2Var);
+        }
+
+        spv.addEntryPoint(0u, fnMain, "main", iface);
+        auto& b = spv.body();
+        spv.emit(b, 54u, {tVoid, fnMain, 0u, tFn});
+        const uint32_t lblEntry = spv.nextId();
+        spv.emit(b, 248u, {lblEntry});
+
+        const uint32_t inPos = spv.nextId();
+        const uint32_t in1 = spv.nextId();
+        const uint32_t in2 = spv.nextId();
+        spv.emit(b, 61u, {tV4, inPos, inPosVar});
+        spv.emit(b, 61u, {in1Ty, in1, in1Var});
+        spv.emit(b, 61u, {in2Ty, in2, in2Var});
+        outLoweredOps += 3u;
+
+        // pos = vec4(POSITION0.xyz * m0.w + m0.xyz, 1.0)
+        const uint32_t m0 = loadUboConst(b, uModel, 0u);
+        const uint32_t m0Scale = extF(b, m0, 3u);
+        const uint32_t posXyz = spv.nextId();
+        const uint32_t m0Xyz = spv.nextId();
+        spv.emit(b, 79u, {tV3, posXyz, inPos, inPos, 0u, 1u, 2u});
+        spv.emit(b, 79u, {tV3, m0Xyz, m0, m0, 0u, 1u, 2u});
+        outLoweredOps += 2u;
+        const uint32_t scaledPos = vScale(b, tV3, posXyz, m0Scale);
+        const uint32_t localPos3 = fAdd(b, tV3, scaledPos, m0Xyz);
+        const uint32_t lp0 = extF(b, localPos3, 0u);
+        const uint32_t lp1 = extF(b, localPos3, 1u);
+        const uint32_t lp2 = extF(b, localPos3, 2u);
+        const uint32_t localPos4 = makeVec4(b, lp0, lp1, lp2, spv.constF32(1.0f));
+
+        // idx = min(bitcast<uint>(VCModelParameters[8].x), 4u)
+        const uint32_t m8 = loadUboConst(b, uModel, 8u);
+        const uint32_t m8x = extF(b, m8, 0u);
+        const uint32_t rawIdx = spv.nextId();
+        spv.emit(b, 124u, {tU32, rawIdx, m8x});
+        const uint32_t clampedIdx = spv.nextId();
+        spv.emit(b, 12u, {tU32, clampedIdx, glslExt, 38u, rawIdx, spv.constU32(4u)}); // UMin
+        const uint32_t baseRow = spv.nextId();
+        const uint32_t row1Idx = spv.nextId();
+        const uint32_t row2Idx = spv.nextId();
+        spv.emit(b, 132u, {tU32, baseRow, clampedIdx, spv.constU32(3u)});
+        spv.emit(b, 128u, {tU32, row1Idx, baseRow, spv.constU32(1u)});
+        spv.emit(b, 128u, {tU32, row2Idx, baseRow, spv.constU32(2u)});
+        outLoweredOps += 5u;
+
+        const uint32_t r0 = loadUboDyn(b, uMtx, baseRow);
+        const uint32_t r1 = loadUboDyn(b, uMtx, row1Idx);
+        const uint32_t r2 = loadUboDyn(b, uMtx, row2Idx);
+        const uint32_t wx = fDot(b, localPos4, r0);
+        const uint32_t wy = fDot(b, localPos4, r1);
+        const uint32_t wz = fDot(b, localPos4, r2);
+        const uint32_t worldPos = makeVec4(b, wx, wy, wz, spv.constF32(1.0f));
+
+        // Optional 4x4 ViewProjection when (u8(VCMaterialParameters[32]) != 0)
+        const uint32_t mat2 = loadUboConst(b, uMat, 2u);
+        const uint32_t mat2x = extF(b, mat2, 0u);
+        const uint32_t flagWord = spv.nextId();
+        const uint32_t flagByte = spv.nextId();
+        const uint32_t useVp = spv.nextId();
+        spv.emit(b, 124u, {tU32, flagWord, mat2x});
+        spv.emit(b, 199u, {tU32, flagByte, flagWord, spv.constU32(0xFFu)});
+        spv.emit(b, 171u, {tBool, useVp, flagByte, spv.constU32(0u)});
+        outLoweredOps += 3u;
+
+        const uint32_t lblVp = spv.nextId();
+        const uint32_t lblNoVp = spv.nextId();
+        const uint32_t lblMerge = spv.nextId();
+        spv.emit(b, 247u, {lblMerge, 0u});
+        spv.emit(b, 250u, {useVp, lblVp, lblNoVp});
+
+        spv.emit(b, 248u, {lblVp});
+        const uint32_t vp0 = loadUboConst(b, uView, 0u);
+        const uint32_t vp1 = loadUboConst(b, uView, 1u);
+        const uint32_t vp2 = loadUboConst(b, uView, 2u);
+        const uint32_t vp3 = loadUboConst(b, uView, 3u);
+        const uint32_t cx = fDot(b, worldPos, vp0);
+        const uint32_t cy = fDot(b, worldPos, vp1);
+        const uint32_t cz = fDot(b, worldPos, vp2);
+        const uint32_t cw = fDot(b, worldPos, vp3);
+        const uint32_t vpClip = makeVec4(b, cx, cy, cz, cw);
+        spv.emit(b, 249u, {lblMerge});
+
+        spv.emit(b, 248u, {lblNoVp});
+        spv.emit(b, 249u, {lblMerge});
+
+        spv.emit(b, 248u, {lblMerge});
+        const uint32_t clipMetal = spv.nextId();
+        spv.emit(b, 245u, {tV4, clipMetal, vpClip, lblVp, worldPos, lblNoVp});
+        outLoweredOps++;
+
+        // Flip Y for Vulkan NDC (+Y down) so Metal ortho row1=(-1/360) aligns top-left with uv=(0,0)
+        const uint32_t fx = extF(b, clipMetal, 0u);
+        const uint32_t fy = fNeg(b, tF32, extF(b, clipMetal, 1u));
+        const uint32_t fz = extF(b, clipMetal, 2u);
+        const uint32_t fw = extF(b, clipMetal, 3u);
+        const uint32_t clipVk = makeVec4(b, fx, fy, fz, fw);
+
+        const uint32_t posPtr = spv.nextId();
+        spv.emit(b, 65u, {ptrOutV4, posPtr, varPerVtx, spv.constU32(0u)});
+        spv.emit(b, 62u, {posPtr, clipVk});
+        outLoweredOps += 2u;
+
+        // UV transform: VCModelParameters[10] = (uvScale.xy, uvOff.zw)
+        const uint32_t m10 = loadUboConst(b, uModel, 10u);
+        const uint32_t uvScale = spv.nextId();
+        const uint32_t uvOff = spv.nextId();
+        spv.emit(b, 79u, {tV2, uvScale, m10, m10, 0u, 1u});
+        spv.emit(b, 79u, {tV2, uvOff, m10, m10, 2u, 3u});
+        outLoweredOps += 2u;
+
+        const uint32_t rawUv = isFontVs ? in2 : in1;
+        const uint32_t uv0 = fAdd(b, tV2, fMul(b, tV2, rawUv, uvScale), uvOff);
+        spv.emit(b, 62u, {out0Var, uv0});
+        outLoweredOps++;
+
+        if (isQuadVs) {
+            spv.emit(b, 62u, {out1Var, in2});
+            outLoweredOps++;
+        } else if (isMaskedVs) {
+            const uint32_t m12 = loadUboConst(b, uModel, 12u);
+            const uint32_t uv1S = spv.nextId();
+            const uint32_t uv1O = spv.nextId();
+            spv.emit(b, 79u, {tV2, uv1S, m12, m12, 0u, 1u});
+            spv.emit(b, 79u, {tV2, uv1O, m12, m12, 2u, 3u});
+            outLoweredOps += 2u;
+            const uint32_t uv1 = fAdd(b, tV2, fMul(b, tV2, rawUv, uv1S), uv1O);
+            spv.emit(b, 62u, {out1Var, uv1});
+            spv.emit(b, 62u, {out2Var, in2});
+            outLoweredOps += 2u;
+        } else { // isFontVs
+            const uint32_t ux = extF(b, rawUv, 0u);
+            const uint32_t uy = extF(b, rawUv, 1u);
+            const uint32_t clipUv = makeVec4(b, ux, uy, ux, uy);
+            spv.emit(b, 62u, {out1Var, clipUv});
+            spv.emit(b, 62u, {out2Var, in1});
+            outLoweredOps += 2u;
+        }
+
+        spv.emit(b, 253u, {});
+        spv.emit(b, 56u, {});
+        return spv.finalize();
+    }
+
+    // --- FRAGMENT SHADERS ---
+    if (ir.stage == "fragment" && hasBufAt(12)) {
+        const uint32_t numIn = countKind("fin");
+        const uint32_t numTex = countKind("tex");
+        const uint32_t numSamp = countKind("samp");
+        const bool isQuadFs = (numIn == 2u && numTex == 1u && numSamp >= 1u);
+        const bool isMaskedFs = (numIn == 3u && numTex == 1u && numSamp >= 1u);
+        const bool isFontFs = (numIn == 3u && numTex >= 2u && numSamp >= 2u);
+        if (!isQuadFs && !isMaskedFs && !isFontFs) return {};
+
+        outProfileName = isFontFs ? "fs_font_sdf" : (isMaskedFs ? "fs_ui_masked" : "fs_quad_tex");
+
+        std::vector<uint32_t> iface;
+        const uint32_t uMat = declUbo(12u, "VCMaterialParameters");
+
+        const uint32_t outColor = spv.variable(spv.typePtr(3u, tV4), 3u);
+        spv.decorate(outColor, 30u, 0u);
+        iface.push_back(outColor);
+
+        const uint32_t in0Var = spv.variable(spv.typePtr(1u, tV2), 1u);
+        spv.decorate(in0Var, 30u, 0u);
+        iface.push_back(in0Var);
+
+        const uint32_t in1Ty = isMaskedFs ? tV2 : tV4;
+        const uint32_t in1Var = spv.variable(spv.typePtr(1u, in1Ty), 1u);
+        spv.decorate(in1Var, 30u, 1u);
+        iface.push_back(in1Var);
+
+        uint32_t in2Var = 0u;
+        if (!isQuadFs) {
+            in2Var = spv.variable(spv.typePtr(1u, tV4), 1u);
+            spv.decorate(in2Var, 30u, 2u);
+            iface.push_back(in2Var);
+        }
+
+        const uint32_t img2DTy = spv.typeImage2D(tF32);
+        const uint32_t samplerTy = spv.typeSampler();
+        const uint32_t sampledImgTy = spv.typeSampledImage(img2DTy);
+        const uint32_t ptrImg = spv.typePtr(0u, img2DTy);
+        const uint32_t ptrSamp = spv.typePtr(0u, samplerTy);
+
+        const uint32_t tex0Var = spv.variable(ptrImg, 0u);
+        spv.decorate(tex0Var, 34u, 0u);
+        spv.decorate(tex0Var, 33u, 0u);
+        const uint32_t samp0Var = spv.variable(ptrSamp, 0u);
+        spv.decorate(samp0Var, 34u, 0u);
+        spv.decorate(samp0Var, 33u, 16u);
+
+        uint32_t tex1Var = 0u, samp1Var = 0u;
+        if (isFontFs) {
+            tex1Var = spv.variable(ptrImg, 0u);
+            spv.decorate(tex1Var, 34u, 0u);
+            spv.decorate(tex1Var, 33u, 1u);
+            samp1Var = spv.variable(ptrSamp, 0u);
+            spv.decorate(samp1Var, 34u, 0u);
+            spv.decorate(samp1Var, 33u, 17u);
+        }
+
+        spv.addEntryPoint(4u, fnMain, "main", iface);
+        spv.addExecutionMode(fnMain, 7u); // OriginUpperLeft
+
+        auto& b = spv.body();
+        spv.emit(b, 54u, {tVoid, fnMain, 0u, tFn});
+        const uint32_t lblEntry = spv.nextId();
+        spv.emit(b, 248u, {lblEntry});
+
+        const uint32_t uv0 = spv.nextId();
+        const uint32_t in1 = spv.nextId();
+        spv.emit(b, 61u, {tV2, uv0, in0Var});
+        spv.emit(b, 61u, {in1Ty, in1, in1Var});
+        outLoweredOps += 2u;
+
+        uint32_t in2 = 0u;
+        if (!isQuadFs) {
+            in2 = spv.nextId();
+            spv.emit(b, 61u, {tV4, in2, in2Var});
+            outLoweredOps++;
+        }
+
+        auto sample2D = [&](uint32_t tv, uint32_t sv, uint32_t coord) -> uint32_t {
+            const uint32_t ldImg = spv.nextId();
+            const uint32_t ldSamp = spv.nextId();
+            const uint32_t comb = spv.nextId();
+            const uint32_t smp = spv.nextId();
+            spv.emit(b, 61u, {img2DTy, ldImg, tv});
+            spv.emit(b, 61u, {samplerTy, ldSamp, sv});
+            spv.emit(b, 86u, {sampledImgTy, comb, ldImg, ldSamp});
+            spv.emit(b, 87u, {tV4, smp, comb, coord});
+            outLoweredOps += 4u;
+            return smp;
+        };
+
+        if (isQuadFs) {
+            // c = (mat[0] * COLOR0) * texture(Texture, samp0, TEXCOORD0) + mat[1]
+            const uint32_t matCol = loadUboConst(b, uMat, 0u);
+            const uint32_t matAdd = loadUboConst(b, uMat, 1u);
+            const uint32_t mat2 = loadUboConst(b, uMat, 2u);
+            const uint32_t texel = sample2D(tex0Var, samp0Var, uv0);
+            const uint32_t tinted = fMul(b, tV4, matCol, in1);
+            const uint32_t prod = fMul(b, tV4, tinted, texel);
+            const uint32_t baseCol = fAdd(b, tV4, prod, matAdd);
+
+            // Optional sRGB decode if (u8(VCMaterialParameters[36]) != 0)
+            const uint32_t mat2y = extF(b, mat2, 1u);
+            const uint32_t fWord = spv.nextId();
+            const uint32_t fByte = spv.nextId();
+            const uint32_t doSrgb = spv.nextId();
+            spv.emit(b, 124u, {tU32, fWord, mat2y});
+            spv.emit(b, 199u, {tU32, fByte, fWord, spv.constU32(0xFFu)});
+            spv.emit(b, 171u, {tBool, doSrgb, fByte, spv.constU32(0u)});
+            outLoweredOps += 3u;
+
+            const uint32_t lblSrgb = spv.nextId();
+            const uint32_t lblLin = spv.nextId();
+            const uint32_t lblDone = spv.nextId();
+            spv.emit(b, 247u, {lblDone, 0u});
+            spv.emit(b, 250u, {doSrgb, lblSrgb, lblLin});
+
+            spv.emit(b, 248u, {lblSrgb});
+            const uint32_t rgb = spv.nextId();
+            spv.emit(b, 79u, {tV3, rgb, baseCol, baseCol, 0u, 1u, 2u});
+            const uint32_t shifted = fAdd(b, tV3, rgb, spv.constVec(3u, 0.055f, 0.055f, 0.055f, 0.0f));
+            const uint32_t norm = fMul(b, tV3, shifted, spv.constVec(3u, 0.947867f, 0.947867f, 0.947867f, 0.0f));
+            const uint32_t absN = spv.nextId();
+            spv.emit(b, 12u, {tV3, absN, glslExt, 4u, norm}); // FAbs
+            const uint32_t safeN = spv.nextId();
+            spv.emit(b, 12u, {tV3, safeN, glslExt, 40u, absN, spv.constVec(3u, 1e-6f, 1e-6f, 1e-6f, 0.0f)}); // FMax
+            const uint32_t decRgb = spv.nextId();
+            spv.emit(b, 12u, {tV3, decRgb, glslExt, 26u, safeN, spv.constVec(3u, 2.4f, 2.4f, 2.4f, 0.0f)}); // Pow
+            const uint32_t decCol = makeVec4(b, extF(b, decRgb, 0u), extF(b, decRgb, 1u), extF(b, decRgb, 2u), extF(b, baseCol, 3u));
+            outLoweredOps += 4u;
+            spv.emit(b, 249u, {lblDone});
+
+            spv.emit(b, 248u, {lblLin});
+            spv.emit(b, 249u, {lblDone});
+
+            spv.emit(b, 248u, {lblDone});
+            const uint32_t finalCol = spv.nextId();
+            spv.emit(b, 245u, {tV4, finalCol, decCol, lblSrgb, baseCol, lblLin});
+            spv.emit(b, 62u, {outColor, finalCol});
+            outLoweredOps += 2u;
+        } else if (isMaskedFs) {
+            const uint32_t mat4 = loadUboConst(b, uMat, 4u);
+            const uint32_t clipEn = spv.nextId();
+            spv.emit(b, 186u, {tBool, clipEn, extF(b, mat4, 0u), spv.constF32(0.5f)});
+            const uint32_t lblChk = spv.nextId();
+            const uint32_t lblAfter = spv.nextId();
+            spv.emit(b, 247u, {lblAfter, 0u});
+            spv.emit(b, 250u, {clipEn, lblChk, lblAfter});
+            spv.emit(b, 248u, {lblChk});
+            emitClipDiscard(b, extF(b, in1, 0u), extF(b, in1, 1u));
+            spv.emit(b, 249u, {lblAfter});
+            spv.emit(b, 248u, {lblAfter});
+
+            const uint32_t texel = sample2D(tex0Var, samp0Var, uv0);
+            const uint32_t baseCol = fMul(b, tV4, texel, in2);
+            const uint32_t mat1 = loadUboConst(b, uMat, 1u);
+            const uint32_t usePow = spv.nextId();
+            spv.emit(b, 186u, {tBool, usePow, extF(b, mat1, 0u), spv.constF32(0.001f)});
+            const uint32_t lblPow = spv.nextId();
+            const uint32_t lblRaw = spv.nextId();
+            const uint32_t lblDone = spv.nextId();
+            spv.emit(b, 247u, {lblDone, 0u});
+            spv.emit(b, 250u, {usePow, lblPow, lblRaw});
+
+            spv.emit(b, 248u, {lblPow});
+            const uint32_t absC = spv.nextId();
+            const uint32_t safeC = spv.nextId();
+            const uint32_t powC = spv.nextId();
+            spv.emit(b, 12u, {tV4, absC, glslExt, 4u, baseCol});
+            spv.emit(b, 12u, {tV4, safeC, glslExt, 40u, absC, spv.constVec4(1e-6f, 1e-6f, 1e-6f, 1e-6f)});
+            spv.emit(b, 12u, {tV4, powC, glslExt, 26u, safeC, mat1});
+            outLoweredOps += 3u;
+            spv.emit(b, 249u, {lblDone});
+
+            spv.emit(b, 248u, {lblRaw});
+            spv.emit(b, 249u, {lblDone});
+
+            spv.emit(b, 248u, {lblDone});
+            const uint32_t finalCol = spv.nextId();
+            spv.emit(b, 245u, {tV4, finalCol, powC, lblPow, baseCol, lblRaw});
+            spv.emit(b, 62u, {outColor, finalCol});
+            outLoweredOps += 2u;
+        } else { // isFontFs
+            const uint32_t mat5 = loadUboConst(b, uMat, 5u);
+            const uint32_t clipEn = spv.nextId();
+            spv.emit(b, 186u, {tBool, clipEn, extF(b, mat5, 2u), spv.constF32(0.5f)});
+            const uint32_t lblChk = spv.nextId();
+            const uint32_t lblAfter = spv.nextId();
+            spv.emit(b, 247u, {lblAfter, 0u});
+            spv.emit(b, 250u, {clipEn, lblChk, lblAfter});
+            spv.emit(b, 248u, {lblChk});
+            emitClipDiscard(b, extF(b, in1, 2u), extF(b, in1, 3u));
+            spv.emit(b, 249u, {lblAfter});
+            spv.emit(b, 248u, {lblAfter});
+
+            const uint32_t fTex = sample2D(tex0Var, samp0Var, uv0);
+            const uint32_t pTex = sample2D(tex1Var, samp1Var, uv0);
+            const uint32_t d = extF(b, fTex, 3u);
+            const uint32_t d2 = fMul(b, tF32, d, spv.constF32(2.0f));
+            const uint32_t tVal = spv.nextId();
+            spv.emit(b, 12u, {tF32, tVal, glslExt, 43u, d2, spv.constF32(0.0f), spv.constF32(1.0f)}); // FClamp
+            const uint32_t tSq = fMul(b, tF32, tVal, tVal);
+            const uint32_t twoT = fMul(b, tF32, tVal, spv.constF32(2.0f));
+            const uint32_t threeMinus2T = fSub(b, tF32, spv.constF32(3.0f), twoT);
+            const uint32_t smAlpha = fMul(b, tF32, tSq, threeMinus2T);
+            const uint32_t outR = fMul(b, tF32, extF(b, in2, 0u), extF(b, pTex, 0u));
+            const uint32_t outG = fMul(b, tF32, extF(b, in2, 1u), extF(b, pTex, 1u));
+            const uint32_t outB = fMul(b, tF32, extF(b, in2, 2u), extF(b, pTex, 2u));
+            const uint32_t outA = fMul(b, tF32, extF(b, in2, 3u), smAlpha);
+            const uint32_t finalCol = makeVec4(b, outR, outG, outB, outA);
+            spv.emit(b, 62u, {outColor, finalCol});
+            outLoweredOps += 2u;
+        }
+
+        spv.emit(b, 253u, {});
+        spv.emit(b, 56u, {});
+        return spv.finalize();
+    }
+
+    return {};
+}
+
 } // namespace
 
 AirSpirvCompileResult compileAirToSpirvDiagnostic(
@@ -2009,21 +2613,32 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
         return res;
     }
 
+    res.decodedIrDump = decodeAirBodyDump(ir, res.decodedInstCount);
+
+    std::string loweredProfile;
+    if (ir.stage == "vertex" || ir.stage == "fragment") {
+        res.spirvWords = tryBuildLoweredStageSpirv(ir, res.argCount, res.loweredInstCount, loweredProfile);
+    }
+    if (!res.spirvWords.empty() && res.loweredInstCount > 0u) {
+        res.bindingsProvisional = ir.bindings.empty();
+        res.bodyLowered = true;
+        res.compiledOk = true;
+        res.error = "lowered=" + loweredProfile;
+        return res;
+    }
+
+    // Fallback: binding-accurate diagnostic module (honest bodyLowered=false)
     if (ir.stage == "vertex" || ir.stage == "fragment") {
         res.spirvWords = buildDiagnosticStageSpirv(ir, res.argCount);
     }
 
-    res.decodedIrDump = decodeAirBodyDump(ir, res.decodedInstCount);
-
-    // Honest status: exact AIR metadata bindings extracted and emitted into SPIR-V,
-    // full FUNCTION_BLOCK IR decoded for verification, while verified math lowering is next.
     res.bindingsProvisional = ir.bindings.empty();
     res.bodyLowered = false;
     res.compiledOk = false;
     if (res.spirvWords.empty()) {
-        res.error = "unsupported AIR stage (" + res.stage + ") for binding-accurate SPIR-V emit";
+        res.error = "unsupported AIR stage (" + res.stage + ") for SPIR-V emit";
     } else {
-        res.error = "binding-accurate SPIR-V emitted; AIR body decoded (math lowering pending)";
+        res.error = "binding-accurate diag SPIR-V; unmatched shader profile";
     }
     return res;
 }

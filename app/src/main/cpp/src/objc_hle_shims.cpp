@@ -616,6 +616,7 @@ uint64_t gShaderHexDumpLogs = 0;
 std::unordered_set<uint64_t> gSeenDispatchDataHashes;
 std::unordered_set<uint64_t> gSeenMtlLibHashes;
 std::unordered_map<uint64_t, uint64_t> gCachedDiagMtlLibs;
+std::unordered_map<uint64_t, std::vector<uint32_t>> gCachedLibSpirv;
 std::unordered_map<std::string, uint64_t> gNsLogRepeatCounts;
 
 uint64_t fnv1aHashBytes(const uint8_t* ptr, size_t size) {
@@ -868,6 +869,7 @@ void resetGuestVfs() {
     gSeenDispatchDataHashes.clear();
     gSeenMtlLibHashes.clear();
     gCachedDiagMtlLibs.clear();
+    gCachedLibSpirv.clear();
     gNsLogRepeatCounts.clear();
 }
 
@@ -10197,7 +10199,7 @@ bool tryHandleExtendedObjcMsgSend(
                                     }
                                     std::ostringstream spvLog;
                                     spvLog << "HLE AIR#" << ctx.mtlUniqLibraryCount
-                                           << " spirv=" << (spvRes.spirvWords.empty() ? "NONE" : ("DIAG(" + std::to_string(spvRes.spirvWords.size()) + "w)"))
+                                           << " spirv=" << (spvRes.spirvWords.empty() ? "NONE" : ((spvRes.bodyLowered ? "REAL(" : "DIAG(") + std::to_string(spvRes.spirvWords.size()) + "w)"))
                                            << " parse=" << (spvRes.parsedOk ? 1 : 0)
                                            << " stage=" << spvRes.stage
                                            << " fn=" << spvRes.entryName
@@ -10246,7 +10248,10 @@ bool tryHandleExtendedObjcMsgSend(
                                         ctx.runtime.setObjStrProp(diagLibObj, "bindSummary", spvRes.bindSummary);
                                         ctx.runtime.setObjProp(diagLibObj, "diagBacked", 1ULL);
                                         ctx.runtime.setObjProp(diagLibObj, "vkModOk", 1ULL);
+                                        ctx.runtime.setObjProp(diagLibObj, "bodyLowered", spvRes.bodyLowered ? 1ULL : 0ULL);
+                                        if (spvRes.bodyLowered) ctx.mtlVkShaderLoweredCount++;
                                         gCachedDiagMtlLibs[lHash] = diagLibObj;
+                                        gCachedLibSpirv[diagLibObj] = spvRes.spirvWords;
                                     }
                                 }
                             }
@@ -10274,9 +10279,12 @@ bool tryHandleExtendedObjcMsgSend(
                                 std::memcpy(mem + st.x[3], &zeroErr, 8);
                             }
                             if (shouldLogLib) {
+                                uint64_t isLow = 0ULL;
+                                ctx.runtime.getObjProp(diagLibObj, "bodyLowered", isLow);
                                 logHle(ctx, "HLE [MTLDevice " + selStr +
                                        (detail.empty() ? "" : " \"" + detail + "\"") +
-                                       "]" + libAudit + " -> MTLLibrary(DIAG/vkMod=OK; AIR body math lowering pending)");
+                                       "]" + libAudit +
+                                       (isLow ? " -> MTLLibrary(REAL SPIR-V/vkMod=OK)" : " -> MTLLibrary(DIAG/vkMod=OK)"));
                             }
                             ctx.cpu.resumeFromShim(diagLibObj);
                             return true;
@@ -10318,83 +10326,112 @@ bool tryHandleExtendedObjcMsgSend(
                             const uint64_t zeroErr = 0ULL;
                             std::memcpy(mem + errOutPtr, &zeroErr, 8);
                         }
-                        if (ctx.mtlNewPipelineCount <= 12u) {
-                            std::ostringstream psoLog;
-                            psoLog << "HLE [MTLDevice " << selStr << " vs=" << vName << " fs=" << fName;
-                            if (st.x[2] != 0ULL) {
-                                uint64_t depthFmt = 0, stencilFmt = 0, vtxDesc = 0, colArr = 0, rSamples = 0;
-                                ctx.runtime.getObjProp(st.x[2], "depthAttachmentPixelFormat", depthFmt);
-                                ctx.runtime.getObjProp(st.x[2], "stencilAttachmentPixelFormat", stencilFmt);
-                                ctx.runtime.getObjProp(st.x[2], "vertexDescriptor", vtxDesc);
-                                ctx.runtime.getObjProp(st.x[2], "colorAttachments", colArr);
-                                ctx.runtime.getObjProp(st.x[2], "rasterSampleCount", rSamples);
-                                if (rSamples == 0) ctx.runtime.getObjProp(st.x[2], "sampleCount", rSamples);
-                                psoLog << " dFmt=" << depthFmt << " sFmt=" << stencilFmt << " sc=" << (rSamples ? rSamples : 1ULL);
-                                if (colArr != 0ULL) {
-                                    uint64_t c0 = 0ULL;
-                                    ctx.runtime.getObjProp(colArr, "c0", c0);
-                                    if (c0 != 0ULL) {
-                                        uint64_t pf = 0, bl = 0, sRGB = 0, dRGB = 0, opRGB = 0, sA = 0, dA = 0, opA = 0, wm = 15;
-                                        ctx.runtime.getObjProp(c0, "pixelFormat", pf);
-                                        ctx.runtime.getObjProp(c0, "blendingEnabled", bl);
-                                        ctx.runtime.getObjProp(c0, "sourceRGBBlendFactor", sRGB);
-                                        ctx.runtime.getObjProp(c0, "destinationRGBBlendFactor", dRGB);
-                                        ctx.runtime.getObjProp(c0, "rgbBlendOperation", opRGB);
-                                        ctx.runtime.getObjProp(c0, "sourceAlphaBlendFactor", sA);
-                                        ctx.runtime.getObjProp(c0, "destinationAlphaBlendFactor", dA);
-                                        ctx.runtime.getObjProp(c0, "alphaBlendOperation", opA);
-                                        ctx.runtime.getObjProp(c0, "writeMask", wm);
-                                        psoLog << " c0{fmt=" << pf << " blend=" << (bl & 1ULL)
-                                               << " rgb=(" << sRGB << "," << dRGB << ",op=" << opRGB << ")"
-                                               << " a=(" << sA << "," << dA << ",op=" << opA << ")"
-                                               << " wm=" << wm << "}";
+                        bool vkPsoOk = false;
+                        std::string vkPsoStatus = "SKIP";
+                        MtlPipelineCreateDesc pdesc{};
+                        pdesc.psoHandle = pso;
+                        uint64_t vLib = 0ULL, fLib = 0ULL;
+                        if (vFn != 0ULL) ctx.runtime.getObjProp(vFn, "library", vLib);
+                        if (fFn != 0ULL) ctx.runtime.getObjProp(fFn, "library", fLib);
+                        uint64_t vLow = 0ULL, fLow = 0ULL;
+                        if (vLib != 0ULL) ctx.runtime.getObjProp(vLib, "bodyLowered", vLow);
+                        if (fLib != 0ULL) ctx.runtime.getObjProp(fLib, "bodyLowered", fLow);
+                        auto vit = gCachedLibSpirv.find(vLib);
+                        auto fit = gCachedLibSpirv.find(fLib);
+                        if (vit != gCachedLibSpirv.end()) pdesc.vsSpirv = vit->second;
+                        if (fit != gCachedLibSpirv.end()) pdesc.fsSpirv = fit->second;
+                        if (st.x[2] != 0ULL) {
+                            uint64_t colArr = 0ULL, vtxDesc = 0ULL;
+                            ctx.runtime.getObjProp(st.x[2], "colorAttachments", colArr);
+                            ctx.runtime.getObjProp(st.x[2], "vertexDescriptor", vtxDesc);
+                            if (colArr != 0ULL) {
+                                uint64_t c0 = 0ULL;
+                                ctx.runtime.getObjProp(colArr, "c0", c0);
+                                if (c0 != 0ULL) {
+                                    uint64_t bl = 0, sRGB = 1, dRGB = 0, opRGB = 0, sA = 1, dA = 0, opA = 0, wm = 15;
+                                    ctx.runtime.getObjProp(c0, "blendingEnabled", bl);
+                                    ctx.runtime.getObjProp(c0, "sourceRGBBlendFactor", sRGB);
+                                    ctx.runtime.getObjProp(c0, "destinationRGBBlendFactor", dRGB);
+                                    ctx.runtime.getObjProp(c0, "rgbBlendOperation", opRGB);
+                                    ctx.runtime.getObjProp(c0, "sourceAlphaBlendFactor", sA);
+                                    ctx.runtime.getObjProp(c0, "destinationAlphaBlendFactor", dA);
+                                    ctx.runtime.getObjProp(c0, "alphaBlendOperation", opA);
+                                    ctx.runtime.getObjProp(c0, "writeMask", wm);
+                                    pdesc.blendEnabled = ((bl & 1ULL) != 0ULL);
+                                    pdesc.srcRgb = static_cast<uint32_t>(sRGB);
+                                    pdesc.dstRgb = static_cast<uint32_t>(dRGB);
+                                    pdesc.opRgb = static_cast<uint32_t>(opRGB);
+                                    pdesc.srcA = static_cast<uint32_t>(sA);
+                                    pdesc.dstA = static_cast<uint32_t>(dA);
+                                    pdesc.opA = static_cast<uint32_t>(opA);
+                                    pdesc.writeMask = static_cast<uint32_t>(wm ? wm : 15ULL);
+                                }
+                            }
+                            if (vtxDesc != 0ULL) {
+                                uint64_t attrs = 0ULL, lays = 0ULL;
+                                ctx.runtime.getObjProp(vtxDesc, "attributes", attrs);
+                                ctx.runtime.getObjProp(vtxDesc, "layouts", lays);
+                                if (attrs != 0ULL) {
+                                    for (uint32_t ai = 0; ai < 16u; ++ai) {
+                                        uint64_t ao = 0ULL;
+                                        if (ctx.runtime.getObjProp(attrs, "a" + std::to_string(ai), ao) && ao != 0ULL) {
+                                            uint64_t afmt = 0, aoff = 0, abuf = 0;
+                                            ctx.runtime.getObjProp(ao, "format", afmt);
+                                            ctx.runtime.getObjProp(ao, "offset", aoff);
+                                            ctx.runtime.getObjProp(ao, "bufferIndex", abuf);
+                                            if (afmt != 0ULL) {
+                                                pdesc.attrs.push_back({ai, static_cast<uint32_t>(afmt), static_cast<uint32_t>(aoff), static_cast<uint32_t>(abuf)});
+                                            }
+                                        }
                                     }
                                 }
-                                if (vtxDesc != 0ULL) {
-                                    uint64_t attrs = 0ULL, lays = 0ULL;
-                                    ctx.runtime.getObjProp(vtxDesc, "attributes", attrs);
-                                    ctx.runtime.getObjProp(vtxDesc, "layouts", lays);
-                                    if (attrs != 0ULL) {
-                                        psoLog << " attrs=[";
-                                        bool fa = true;
-                                        for (uint32_t ai = 0; ai < 16u; ++ai) {
-                                            uint64_t ao = 0ULL;
-                                            if (ctx.runtime.getObjProp(attrs, "a" + std::to_string(ai), ao) && ao != 0ULL) {
-                                                uint64_t afmt = 0, aoff = 0, abuf = 0;
-                                                ctx.runtime.getObjProp(ao, "format", afmt);
-                                                ctx.runtime.getObjProp(ao, "offset", aoff);
-                                                ctx.runtime.getObjProp(ao, "bufferIndex", abuf);
-                                                if (afmt != 0ULL) {
-                                                    if (!fa) psoLog << ",";
-                                                    fa = false;
-                                                    psoLog << ai << "(fmt=" << afmt << ",off=" << aoff << ",buf=" << abuf << ")";
-                                                }
+                                if (lays != 0ULL) {
+                                    for (uint32_t li = 0; li < 32u; ++li) {
+                                        uint64_t lo = 0ULL;
+                                        if (ctx.runtime.getObjProp(lays, "l" + std::to_string(li), lo) && lo != 0ULL) {
+                                            uint64_t stride = 0, stepFn = 1, stepRate = 0;
+                                            ctx.runtime.getObjProp(lo, "stride", stride);
+                                            ctx.runtime.getObjProp(lo, "stepFunction", stepFn);
+                                            ctx.runtime.getObjProp(lo, "stepRate", stepRate);
+                                            if (stride != 0ULL) {
+                                                pdesc.layouts.push_back({li, static_cast<uint32_t>(stride), static_cast<uint32_t>(stepFn), static_cast<uint32_t>(stepRate)});
                                             }
                                         }
-                                        psoLog << "]";
-                                    }
-                                    if (lays != 0ULL) {
-                                        psoLog << " lays=[";
-                                        bool fl = true;
-                                        for (uint32_t li = 0; li < 32u; ++li) {
-                                            uint64_t lo = 0ULL;
-                                            if (ctx.runtime.getObjProp(lays, "l" + std::to_string(li), lo) && lo != 0ULL) {
-                                                uint64_t stride = 0, stepFn = 0, stepRate = 0;
-                                                ctx.runtime.getObjProp(lo, "stride", stride);
-                                                ctx.runtime.getObjProp(lo, "stepFunction", stepFn);
-                                                ctx.runtime.getObjProp(lo, "stepRate", stepRate);
-                                                if (stride != 0ULL) {
-                                                    if (!fl) psoLog << ",";
-                                                    fl = false;
-                                                    psoLog << li << "(stride=" << stride << ",sf=" << stepFn << ",sr=" << stepRate << ")";
-                                                }
-                                            }
-                                        }
-                                        psoLog << "]";
                                     }
                                 }
                             }
-                            psoLog << "] -> MTLRenderPipelineState(DIAG; AIR body math pending)";
+                        }
+                        if (vLow != 0ULL && fLow != 0ULL && ctx.graphics != nullptr &&
+                            !pdesc.vsSpirv.empty() && !pdesc.fsSpirv.empty()) {
+                            std::string psoErr;
+                            if (ctx.graphics->createPipelineState(pdesc, psoErr)) {
+                                vkPsoOk = true;
+                                ctx.mtlVkPsoOkCount++;
+                                ctx.runtime.setObjProp(pso, "vkPsoOk", 1ULL);
+                                vkPsoStatus = "OK";
+                            } else {
+                                ctx.mtlVkPsoFailCount++;
+                                vkPsoStatus = "FAIL(" + psoErr + ")";
+                            }
+                        } else {
+                            vkPsoStatus = "DIAG(vLow=" + std::to_string(vLow) + ",fLow=" + std::to_string(fLow) + ")";
+                        }
+                        if (ctx.mtlNewPipelineCount <= 12u) {
+                            std::ostringstream psoLog;
+                            psoLog << "HLE [MTLDevice " << selStr << " vs=" << vName << " fs=" << fName
+                                   << " vkPso=" << vkPsoStatus;
+                            if (st.x[2] != 0ULL) {
+                                uint64_t depthFmt = 0, stencilFmt = 0, rSamples = 0;
+                                ctx.runtime.getObjProp(st.x[2], "depthAttachmentPixelFormat", depthFmt);
+                                ctx.runtime.getObjProp(st.x[2], "stencilAttachmentPixelFormat", stencilFmt);
+                                ctx.runtime.getObjProp(st.x[2], "rasterSampleCount", rSamples);
+                                if (rSamples == 0) ctx.runtime.getObjProp(st.x[2], "sampleCount", rSamples);
+                                psoLog << " dFmt=" << depthFmt << " sFmt=" << stencilFmt << " sc=" << (rSamples ? rSamples : 1ULL)
+                                       << " blend=" << (pdesc.blendEnabled ? 1 : 0)
+                                       << " attrs=" << pdesc.attrs.size()
+                                       << " lays=" << pdesc.layouts.size();
+                            }
+                            psoLog << "] -> " << (vkPsoOk ? "MTLRenderPipelineState(REAL)" : "MTLRenderPipelineState(DIAG)");
                             logHle(ctx, psoLog.str());
                         }
                         ctx.cpu.resumeFromShim(pso);
@@ -10467,9 +10504,23 @@ bool tryHandleExtendedObjcMsgSend(
             const double t = ctx.cpu.getDoubleReg(0);
             std::string vkTag = "no-op; Vulkan swapchain unimplemented";
             if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
-                if (ctx.mtlVkPresentOkCount < 60u) {
+                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 180u) {
+                    uint32_t dOk = 0u, dFail = 0u;
                     std::string perr;
-                    if (ctx.graphics->presentClearFrame(0.06f, 0.08f, 0.12f, 1.0f, perr)) {
+                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr)) {
+                        ctx.mtlVkDrawOkCount += dOk;
+                        ctx.mtlVkDrawFailCount += dFail;
+                        ctx.mtlVkDrawPresentOkCount++;
+                        ctx.mtlVkPresentOkCount++;
+                        vkTag = "VkSwapchainKHR REAL DRAWS #" + std::to_string(ctx.mtlVkDrawPresentOkCount) +
+                                " (ok=" + std::to_string(dOk) + " fail=" + std::to_string(dFail) + ")";
+                    } else {
+                        ctx.mtlVkPresentFailCount++;
+                        vkTag = "VkSwapchainKHR drawPresent ERR: " + perr;
+                    }
+                } else if (ctx.mtlVkPresentOkCount < 60u) {
+                    std::string perr;
+                    if (ctx.graphics->presentClearFrame(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, perr)) {
                         ctx.mtlVkPresentOkCount++;
                         vkTag = "VkSwapchainKHR clear presented #" + std::to_string(ctx.mtlVkPresentOkCount);
                     } else {
@@ -10477,7 +10528,7 @@ bool tryHandleExtendedObjcMsgSend(
                         vkTag = "VkSwapchainKHR present ERR: " + perr;
                     }
                 } else {
-                    vkTag = "VkSwapchainKHR present throttled (>60 frames in trace)";
+                    vkTag = "VkSwapchainKHR present throttled";
                 }
             }
             std::ostringstream mn;
@@ -10488,11 +10539,25 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "presentDrawable:") {
-            std::string vkTag = "no-op; AIR->SPIR-V unimplemented";
+            std::string vkTag = "no-op; swapchain unavailable";
             if (ctx.graphics != nullptr && ctx.graphics->swapchainState().hasSwapchain && st.x[2] != 0ULL) {
-                if (ctx.mtlVkPresentOkCount < 60u) {
+                if (ctx.graphics->hasQueuedDraws() && ctx.mtlVkDrawPresentOkCount < 180u) {
+                    uint32_t dOk = 0u, dFail = 0u;
                     std::string perr;
-                    if (ctx.graphics->presentClearFrame(0.06f, 0.08f, 0.12f, 1.0f, perr)) {
+                    if (ctx.graphics->presentFrameWithDraws(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, dOk, dFail, perr)) {
+                        ctx.mtlVkDrawOkCount += dOk;
+                        ctx.mtlVkDrawFailCount += dFail;
+                        ctx.mtlVkDrawPresentOkCount++;
+                        ctx.mtlVkPresentOkCount++;
+                        vkTag = "VkSwapchainKHR REAL DRAWS #" + std::to_string(ctx.mtlVkDrawPresentOkCount) +
+                                " (ok=" + std::to_string(dOk) + " fail=" + std::to_string(dFail) + ")";
+                    } else {
+                        ctx.mtlVkPresentFailCount++;
+                        vkTag = "VkSwapchainKHR drawPresent ERR: " + perr;
+                    }
+                } else if (ctx.mtlVkPresentOkCount < 60u) {
+                    std::string perr;
+                    if (ctx.graphics->presentClearFrame(ctx.mtlClearR, ctx.mtlClearG, ctx.mtlClearB, ctx.mtlClearA, perr)) {
                         ctx.mtlVkPresentOkCount++;
                         vkTag = "VkSwapchainKHR clear presented #" + std::to_string(ctx.mtlVkPresentOkCount);
                     } else {
@@ -10500,7 +10565,7 @@ bool tryHandleExtendedObjcMsgSend(
                         vkTag = "VkSwapchainKHR present ERR: " + perr;
                     }
                 } else {
-                    vkTag = "VkSwapchainKHR present throttled (>60 frames in trace)";
+                    vkTag = "VkSwapchainKHR present throttled";
                 }
             }
             logHle(ctx, "HLE [MTLCommandBuffer presentDrawable:] (" + vkTag + ")");
@@ -10626,48 +10691,52 @@ bool tryHandleExtendedObjcMsgSend(
                 logHle(ctx, std::string("HLE [MTLCommandBuffer ") + selStr +
                        "] -> " + encClass + "(DIAG X-ray; AIR body math lowering pending)");
             }
-            if (selStr == "renderCommandEncoderWithDescriptor:" && st.x[2] != 0ULL && ctx.mtlPassDescLogCount < 4u) {
-                ctx.mtlPassDescLogCount++;
-                std::ostringstream rp;
-                rp << "HLE [RPass#" << ctx.mtlPassDescLogCount;
+            if (selStr == "renderCommandEncoderWithDescriptor:" && st.x[2] != 0ULL) {
                 uint64_t cArr = 0ULL;
                 if (ctx.runtime.getObjProp(st.x[2], "colorAttachments", cArr) && cArr != 0ULL) {
                     uint64_t c0 = 0ULL;
                     if (ctx.runtime.getObjProp(cArr, "c0", c0) && c0 != 0ULL) {
-                        uint64_t tex = 0, la = 0, sa = 0, tw = 0, th = 0, tf = 0;
-                        ctx.runtime.getObjProp(c0, "texture", tex);
+                        uint64_t la = 0;
                         ctx.runtime.getObjProp(c0, "loadAction", la);
-                        ctx.runtime.getObjProp(c0, "storeAction", sa);
-                        if (tex != 0ULL) {
-                            ctx.runtime.getObjProp(tex, "width", tw);
-                            ctx.runtime.getObjProp(tex, "height", th);
-                            ctx.runtime.getObjProp(tex, "pixelFormat", tf);
-                        }
                         uint64_t rBits = 0, gBits = 0, bBits = 0, aBits = 0;
-                        double cr = 0, cg = 0, cb = 0, ca = 0;
+                        double cr = 0, cg = 0, cb = 0, ca = 1;
                         if (ctx.runtime.getObjProp(c0, "clearR", rBits)) std::memcpy(&cr, &rBits, 8);
                         if (ctx.runtime.getObjProp(c0, "clearG", gBits)) std::memcpy(&cg, &gBits, 8);
                         if (ctx.runtime.getObjProp(c0, "clearB", bBits)) std::memcpy(&cb, &bBits, 8);
                         if (ctx.runtime.getObjProp(c0, "clearA", aBits)) std::memcpy(&ca, &aBits, 8);
-                        rp << " c0(" << tw << "x" << th << ",fmt=" << tf
-                           << ",load=" << la << ",store=" << sa
-                           << ",clear=" << cr << "," << cg << "," << cb << "," << ca << ")";
+                        if (la == 2ULL) {
+                            ctx.mtlHasClearColor = true;
+                            ctx.mtlClearR = static_cast<float>(cr);
+                            ctx.mtlClearG = static_cast<float>(cg);
+                            ctx.mtlClearB = static_cast<float>(cb);
+                            ctx.mtlClearA = static_cast<float>(ca > 0.0 ? ca : 1.0);
+                        }
                     }
                 }
-                uint64_t dAtt = 0ULL;
-                if (ctx.runtime.getObjProp(st.x[2], "depthAttachment", dAtt) && dAtt != 0ULL) {
-                    uint64_t dTex = 0, dla = 0, dsa = 0;
-                    ctx.runtime.getObjProp(dAtt, "texture", dTex);
-                    ctx.runtime.getObjProp(dAtt, "loadAction", dla);
-                    ctx.runtime.getObjProp(dAtt, "storeAction", dsa);
-                    if (dTex != 0ULL) {
-                        uint64_t df = 0;
-                        ctx.runtime.getObjProp(dTex, "pixelFormat", df);
-                        rp << " depth(fmt=" << df << ",load=" << dla << ",store=" << dsa << ")";
+                if (ctx.mtlPassDescLogCount < 4u) {
+                    ctx.mtlPassDescLogCount++;
+                    std::ostringstream rp;
+                    rp << "HLE [RPass#" << ctx.mtlPassDescLogCount;
+                    if (cArr != 0ULL) {
+                        uint64_t c0 = 0ULL;
+                        if (ctx.runtime.getObjProp(cArr, "c0", c0) && c0 != 0ULL) {
+                            uint64_t tex = 0, la = 0, sa = 0, tw = 0, th = 0, tf = 0;
+                            ctx.runtime.getObjProp(c0, "texture", tex);
+                            ctx.runtime.getObjProp(c0, "loadAction", la);
+                            ctx.runtime.getObjProp(c0, "storeAction", sa);
+                            if (tex != 0ULL) {
+                                ctx.runtime.getObjProp(tex, "width", tw);
+                                ctx.runtime.getObjProp(tex, "height", th);
+                                ctx.runtime.getObjProp(tex, "pixelFormat", tf);
+                            }
+                            rp << " c0(" << tw << "x" << th << ",fmt=" << tf
+                               << ",load=" << la << ",store=" << sa
+                               << ",clear=" << ctx.mtlClearR << "," << ctx.mtlClearG << "," << ctx.mtlClearB << "," << ctx.mtlClearA << ")";
+                        }
                     }
+                    rp << "]";
+                    logHle(ctx, rp.str());
                 }
-                rp << "]";
-                logHle(ctx, rp.str());
             }
             ctx.cpu.resumeFromShim(enc);
             return true;
@@ -10856,6 +10925,10 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "setFragmentTexture:atIndex:") {
             ctx.mtlBindFragTexCount++;
+            const uint64_t tIdx = st.x[3] & 15ULL;
+            ctx.runtime.setObjProp(rx, "ft" + std::to_string(tIdx), st.x[2]);
+            if (tIdx == 0ULL) ctx.mtlActiveTex0 = st.x[2];
+            else if (tIdx == 1ULL) ctx.mtlActiveTex1 = st.x[2];
             if (ctx.mtlDrawLogCount < 24u) {
                 uint64_t tw = 0ULL, th = 0ULL, tf = 0ULL;
                 if (st.x[2] != 0ULL) {
@@ -10877,12 +10950,17 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "setViewport:" && st.x[2] != 0ULL && inGuestRange(st.x[2], 48ULL, memSize)) {
+            double ox = 0.0, oy = 0.0, w = 0.0, h = 0.0;
+            std::memcpy(&ox, mem + st.x[2], 8);
+            std::memcpy(&oy, mem + st.x[2] + 8u, 8);
+            std::memcpy(&w, mem + st.x[2] + 16u, 8);
+            std::memcpy(&h, mem + st.x[2] + 24u, 8);
+            ctx.mtlLastHasViewport = true;
+            ctx.mtlLastVpX = static_cast<float>(ox);
+            ctx.mtlLastVpY = static_cast<float>(oy);
+            ctx.mtlLastVpW = static_cast<float>(w);
+            ctx.mtlLastVpH = static_cast<float>(h);
             if (ctx.mtlDrawLogCount < 24u) {
-                double ox = 0.0, oy = 0.0, w = 0.0, h = 0.0;
-                std::memcpy(&ox, mem + st.x[2], 8);
-                std::memcpy(&oy, mem + st.x[2] + 8u, 8);
-                std::memcpy(&w, mem + st.x[2] + 16u, 8);
-                std::memcpy(&h, mem + st.x[2] + 24u, 8);
                 ctx.mtlDrawLogCount++;
                 std::ostringstream vs;
                 vs << "HLE [REnc setViewport " << ox << "," << oy << " " << w << "x" << h << "]";
@@ -10933,41 +11011,91 @@ bool tryHandleExtendedObjcMsgSend(
             const uint64_t vStart = st.x[3];
             const uint64_t vCount = st.x[4];
             ctx.mtlTotalPrimsOrIndices += vCount;
+            uint64_t pso = 0ULL, psoOk = 0ULL;
+            ctx.runtime.getObjProp(rx, "pso", pso);
+            if (pso != 0ULL) ctx.runtime.getObjProp(pso, "vkPsoOk", psoOk);
+
+            auto copyGuestBuf = [&](const char* kind, uint32_t slot, size_t maxBytes, std::vector<uint8_t>& out) {
+                const std::string pfx = std::string(kind) + std::to_string(slot);
+                uint64_t bp = 0ULL, bo = 0ULL, bl = 0ULL;
+                ctx.runtime.getObjProp(rx, pfx + "_ptr", bp);
+                ctx.runtime.getObjProp(rx, pfx + "_off", bo);
+                ctx.runtime.getObjProp(rx, pfx + "_len", bl);
+                if (bp == 0ULL || bo >= bl) return;
+                const uint64_t addr = bp + bo;
+                const size_t avail = static_cast<size_t>(std::min<uint64_t>(bl - bo, maxBytes));
+                if (avail == 0u || !inGuestRange(addr, avail, memSize)) return;
+                out.assign(mem + addr, mem + addr + avail);
+            };
+
+            bool queued = false;
+            if (psoOk != 0ULL && ctx.graphics != nullptr && prim == 3ULL && vCount > 0ULL && vCount <= 65536ULL) {
+                MtlDrawPacket pkt{};
+                pkt.psoHandle = pso;
+                pkt.primType = static_cast<uint32_t>(prim);
+                pkt.vertexStart = static_cast<uint32_t>(vStart);
+                pkt.vertexCount = static_cast<uint32_t>(vCount);
+                copyGuestBuf("vb", 20u, 512u * 1024u, pkt.vb20);
+                copyGuestBuf("vb", 10u, 256u, pkt.vb10);
+                copyGuestBuf("vb", 11u, 256u, pkt.vb11);
+                copyGuestBuf("vb", 12u, 256u, pkt.vb12);
+                copyGuestBuf("vb", 13u, 256u, pkt.vb13);
+                copyGuestBuf("fb", 12u, 256u, pkt.fb12);
+                uint64_t ft0 = 0ULL, ft1 = 0ULL;
+                ctx.runtime.getObjProp(rx, "ft0", ft0);
+                ctx.runtime.getObjProp(rx, "ft1", ft1);
+                pkt.tex0Handle = (ft0 != 0ULL) ? ft0 : ctx.mtlActiveTex0;
+                pkt.tex1Handle = (ft1 != 0ULL) ? ft1 : ctx.mtlActiveTex1;
+                pkt.hasViewport = ctx.mtlLastHasViewport;
+                pkt.vpX = ctx.mtlLastVpX;
+                pkt.vpY = ctx.mtlLastVpY;
+                pkt.vpW = ctx.mtlLastVpW;
+                pkt.vpH = ctx.mtlLastVpH;
+                if (ctx.cachedDrawableTexHandle != 0ULL) {
+                    uint64_t dw = 0ULL, dh = 0ULL;
+                    ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "width", dw);
+                    ctx.runtime.getObjProp(ctx.cachedDrawableTexHandle, "height", dh);
+                    if (dw > 0ULL && dh > 0ULL) {
+                        pkt.logicalW = static_cast<float>(dw);
+                        pkt.logicalH = static_cast<float>(dh);
+                    }
+                }
+                if (!pkt.vb20.empty()) {
+                    ctx.graphics->queueDrawCall(std::move(pkt));
+                    queued = true;
+                }
+            }
+
             if (ctx.mtlDrawCallCount <= 20u) {
                 logHle(ctx, "HLE [REnc drawPrimitives prim=" + std::to_string(prim) +
                        " start=" + std::to_string(vStart) +
                        " count=" + std::to_string(vCount) +
-                       "] (DIAG; Vulkan draw pending AIR math)");
+                       "] -> " + (queued ? "QUEUED_VK_DRAW" : "SKIP(no-real-pso/vbo)"));
             }
             if (ctx.mtlDrawPeekCount < 3u) {
                 ctx.mtlDrawPeekCount++;
-                auto peekBuf = [&](const char* kind, uint32_t slot, uint32_t numFloats) {
+                auto peekBufAt = [&](const char* kind, uint32_t slot, uint32_t extraOff, uint32_t numFloats) {
                     const std::string pfx = std::string(kind) + std::to_string(slot);
                     uint64_t bp = 0ULL, bo = 0ULL, bl = 0ULL;
                     ctx.runtime.getObjProp(rx, pfx + "_ptr", bp);
                     ctx.runtime.getObjProp(rx, pfx + "_off", bo);
                     ctx.runtime.getObjProp(rx, pfx + "_len", bl);
-                    if (bp == 0ULL || bo >= bl) return;
-                    const uint64_t addr = bp + bo;
+                    if (bp == 0ULL || bo + extraOff >= bl) return;
+                    const uint64_t addr = bp + bo + extraOff;
                     const size_t bytes = static_cast<size_t>(numFloats) * 4u;
                     if (!inGuestRange(addr, bytes, memSize)) return;
                     std::ostringstream pk;
-                    pk << "HLE [Draw#" << ctx.mtlDrawPeekCount << " " << pfx << " off=" << bo << " f=";
+                    pk << "HLE [Draw#" << ctx.mtlDrawPeekCount << " " << pfx << "+" << extraOff << " f=";
                     for (uint32_t fi = 0; fi < numFloats; ++fi) {
                         float fv = 0.0f;
                         std::memcpy(&fv, mem + addr + fi * 4u, 4);
                         if (fi > 0u) pk << ",";
                         pk << fv;
                     }
-                    pk << " hex=" << formatHexOnly(mem + addr, std::min<size_t>(bytes, 32u), 32u) << "]";
+                    pk << "]";
                     logHle(ctx, pk.str());
                 };
-                peekBuf("vb", 20u, 16u);
-                peekBuf("vb", 10u, 16u);
-                peekBuf("vb", 11u, 16u);
-                peekBuf("vb", 12u, 16u);
-                peekBuf("vb", 13u, 16u);
-                peekBuf("fb", 12u, 16u);
+                peekBufAt("vb", 10u, 128u, 12u); // matrix index + UV scale/off
             }
             ctx.cpu.resumeFromShim(0);
             return true;
@@ -11198,29 +11326,69 @@ bool tryHandleExtendedObjcMsgSend(
             (selStr == "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:" ||
              selStr == "replaceRegion:mipmapLevel:withBytes:bytesPerRow:")) {
             ctx.mtlTextureUploadCount++;
-            if (ctx.mtlTextureUploadCount <= 6u) {
-                uint64_t fmt = 0, tw = 0, th = 0;
-                ctx.runtime.getObjProp(rx, "pixelFormat", fmt);
-                ctx.runtime.getObjProp(rx, "width", tw);
-                ctx.runtime.getObjProp(rx, "height", th);
-                uint64_t rw = 0, rh = 0, rd = 0;
-                if (inGuestRange(st.x[2], 48u, memSize)) {
-                    std::memcpy(&rw, mem + st.x[2] + 24u, 8);
-                    std::memcpy(&rh, mem + st.x[2] + 32u, 8);
-                    std::memcpy(&rd, mem + st.x[2] + 40u, 8);
+            uint64_t fmt = 0, tw = 0, th = 0;
+            ctx.runtime.getObjProp(rx, "pixelFormat", fmt);
+            ctx.runtime.getObjProp(rx, "width", tw);
+            ctx.runtime.getObjProp(rx, "height", th);
+            uint64_t rw = tw, rh = th, rd = 1;
+            if (inGuestRange(st.x[2], 48u, memSize)) {
+                std::memcpy(&rw, mem + st.x[2] + 24u, 8);
+                std::memcpy(&rh, mem + st.x[2] + 32u, 8);
+                std::memcpy(&rd, mem + st.x[2] + 40u, 8);
+            }
+            const bool hasSlice = (selStr.find("slice:") != std::string::npos);
+            const uint64_t mip = st.x[3];
+            const uint64_t slice = hasSlice ? st.x[4] : 0ULL;
+            const uint64_t pxPtr = hasSlice ? st.x[5] : st.x[4];
+            const uint64_t bpr = hasSlice ? st.x[6] : st.x[5];
+
+            std::string upTag = "SKIP";
+            if (ctx.graphics != nullptr && mip == 0ULL && tw > 0ULL && th > 0ULL &&
+                (rw == 0ULL || rw == tw) && (rh == 0ULL || rh == th) && pxPtr != 0ULL) {
+                uint32_t bw = 1u, bh = 1u, bpb = 4u;
+                bool knownFmt = true;
+                switch (fmt) {
+                    case 70u: case 71u: case 80u: case 81u: bw = 1u; bh = 1u; bpb = 4u; break;
+                    case 186u: case 204u: bw = 4u; bh = 4u; bpb = 16u; break;
+                    case 192u: case 210u: bw = 8u; bh = 5u; bpb = 16u; break;
+                    case 193u: case 211u: bw = 8u; bh = 6u; bpb = 16u; break;
+                    case 194u: case 212u: bw = 8u; bh = 8u; bpb = 16u; break;
+                    case 195u: case 213u: bw = 10u; bh = 5u; bpb = 16u; break;
+                    default: knownFmt = false; break;
                 }
-                const bool hasSlice = (selStr.find("slice:") != std::string::npos);
-                const uint64_t mip = st.x[3];
-                const uint64_t slice = hasSlice ? st.x[4] : 0ULL;
-                const uint64_t pxPtr = hasSlice ? st.x[5] : st.x[4];
-                const uint64_t bpr = hasSlice ? st.x[6] : st.x[5];
+                if (knownFmt) {
+                    const uint64_t blocksX = (tw + bw - 1u) / bw;
+                    const uint64_t blocksY = (th + bh - 1u) / bh;
+                    const uint64_t rowBytes = (bpr > 0ULL) ? bpr : (blocksX * bpb);
+                    const uint64_t totalBytes = blocksY * rowBytes;
+                    if (totalBytes > 0ULL && totalBytes <= 64ULL * 1024ULL * 1024ULL &&
+                        inGuestRange(pxPtr, static_cast<size_t>(totalBytes), memSize)) {
+                        std::string terr;
+                        if (ctx.graphics->uploadTexture2D(
+                                rx, static_cast<uint32_t>(tw), static_cast<uint32_t>(th),
+                                static_cast<uint32_t>(fmt), 0u,
+                                mem + pxPtr, static_cast<size_t>(totalBytes),
+                                static_cast<uint32_t>(rowBytes), terr)) {
+                            ctx.mtlVkTexUploadOkCount++;
+                            upTag = "VK_OK(" + std::to_string(totalBytes) + "B)";
+                        } else {
+                            ctx.mtlVkTexUploadFailCount++;
+                            upTag = "VK_FAIL(" + terr + ")";
+                        }
+                    } else {
+                        upTag = "BAD_RANGE";
+                    }
+                } else {
+                    upTag = "UNSUP_FMT";
+                }
+            }
+
+            if (ctx.mtlTextureUploadCount <= 12u) {
                 std::ostringstream ts;
                 ts << "HLE [MTLTexture replaceRegion tex=" << tw << "x" << th
                    << " fmt=" << fmt << " reg=" << rw << "x" << rh << "x" << rd
-                   << " mip=" << mip << " sl=" << slice << " bpr=" << bpr << "]";
-                if (pxPtr != 0ULL && inGuestRange(pxPtr, 16u, memSize)) {
-                    ts << " px=" << formatHexOnly(mem + pxPtr, 16u, 16u);
-                }
+                   << " mip=" << mip << " sl=" << slice << " bpr=" << bpr
+                   << " -> " << upTag << "]";
                 logHle(ctx, ts.str());
             }
             ctx.cpu.resumeFromShim(0);
@@ -11249,10 +11417,20 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.runtime.setObjProp(tv, "textureType", ttype);
                 ctx.runtime.setObjProp(tv, "mipmapLevelCount", mips);
                 ctx.runtime.setObjProp(tv, "sampleCount", sc);
+                ctx.runtime.setObjProp(tv, "parentTex", rx);
+                std::string viewTag = "";
+                if (ctx.graphics != nullptr && rx != ctx.cachedDrawableTexHandle) {
+                    std::string verr;
+                    if (ctx.graphics->createTextureView(tv, rx, static_cast<uint32_t>(reqFmt), verr)) {
+                        viewTag = " (vkView=OK)";
+                    } else {
+                        viewTag = " (vkView=" + verr + ")";
+                    }
+                }
                 ctx.mtlTextureViewCount++;
-                if (ctx.mtlTextureViewCount <= 6u) {
+                if (ctx.mtlTextureViewCount <= 8u) {
                     logHle(ctx, "HLE [MTLTexture " + selStr + " fmt=" + std::to_string(reqFmt) +
-                           " " + std::to_string(w) + "x" + std::to_string(h) + "] -> MTLTexture view");
+                           " " + std::to_string(w) + "x" + std::to_string(h) + "] -> MTLTexture view" + viewTag);
                 }
                 ctx.cpu.resumeFromShim(tv);
                 return true;

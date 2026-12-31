@@ -411,6 +411,26 @@ struct HleDispatchContext {
     size_t mtlTextureViewCount = 0;
     size_t mtlTextureAllocCount = 0;
     size_t mtlTextureUploadCount = 0;
+    size_t mtlVkTexUploadOkCount = 0;
+    size_t mtlVkTexUploadFailCount = 0;
+    size_t mtlVkPsoOkCount = 0;
+    size_t mtlVkPsoFailCount = 0;
+    size_t mtlVkDrawOkCount = 0;
+    size_t mtlVkDrawFailCount = 0;
+    size_t mtlVkDrawPresentOkCount = 0;
+    size_t mtlVkShaderLoweredCount = 0;
+    uint64_t mtlActiveTex0 = 0;
+    uint64_t mtlActiveTex1 = 0;
+    bool mtlLastHasViewport = false;
+    float mtlLastVpX = 0.0f;
+    float mtlLastVpY = 0.0f;
+    float mtlLastVpW = 0.0f;
+    float mtlLastVpH = 0.0f;
+    bool mtlHasClearColor = false;
+    float mtlClearR = 0.04f;
+    float mtlClearG = 0.05f;
+    float mtlClearB = 0.08f;
+    float mtlClearA = 1.0f;
     size_t nsLogSuppressedCount = 0;
     size_t mtlHandlersInvoked = 0;
     size_t mtlHandlersDropped = 0;
@@ -642,6 +662,58 @@ std::vector<MetalLibrarySummary> scanBundleMetalLibraries(const std::string& bun
 std::vector<uint32_t> buildSpirvPassThroughVertexModule();
 std::vector<uint32_t> buildSpirvSolidColorFragmentModule();
 
+struct MtlVertexAttrDesc {
+    uint32_t location = 0;
+    uint32_t mtlFormat = 0;
+    uint32_t offset = 0;
+    uint32_t bufferIndex = 0;
+};
+
+struct MtlVertexLayoutDesc {
+    uint32_t bufferIndex = 0;
+    uint32_t stride = 0;
+    uint32_t stepFunction = 1;
+    uint32_t stepRate = 0;
+};
+
+struct MtlPipelineCreateDesc {
+    uint64_t psoHandle = 0;
+    std::vector<uint32_t> vsSpirv;
+    std::vector<uint32_t> fsSpirv;
+    bool blendEnabled = false;
+    uint32_t srcRgb = 1;
+    uint32_t dstRgb = 0;
+    uint32_t opRgb = 0;
+    uint32_t srcA = 1;
+    uint32_t dstA = 0;
+    uint32_t opA = 0;
+    uint32_t writeMask = 15;
+    std::vector<MtlVertexAttrDesc> attrs;
+    std::vector<MtlVertexLayoutDesc> layouts;
+};
+
+struct MtlDrawPacket {
+    uint64_t psoHandle = 0;
+    uint32_t primType = 3; // MTLPrimitiveTypeTriangle
+    uint32_t vertexStart = 0;
+    uint32_t vertexCount = 0;
+    std::vector<uint8_t> vb20;
+    std::vector<uint8_t> vb10;
+    std::vector<uint8_t> vb11;
+    std::vector<uint8_t> vb12;
+    std::vector<uint8_t> vb13;
+    std::vector<uint8_t> fb12;
+    uint64_t tex0Handle = 0;
+    uint64_t tex1Handle = 0;
+    bool hasViewport = false;
+    float vpX = 0.0f;
+    float vpY = 0.0f;
+    float vpW = 0.0f;
+    float vpH = 0.0f;
+    float logicalW = 2168.0f;
+    float logicalH = 1080.0f;
+};
+
 struct VulkanSwapchainState {
     bool hasSurface = false;
     bool hasSwapchain = false;
@@ -650,6 +722,8 @@ struct VulkanSwapchainState {
     uint32_t vkFormat = 0;
     uint32_t imageCount = 0;
     uint64_t presentCount = 0;
+    uint64_t drawPresentCount = 0;
+    uint64_t queuedDrawCount = 0;
     std::string status = "No ANativeWindow surface attached yet";
 };
 
@@ -661,6 +735,35 @@ public:
     bool attachNativeWindow(void* nativeWindow, std::string& outReport);
     void detachNativeWindow();
     bool presentClearFrame(float r, float g, float b, float a, std::string& outError);
+    bool uploadTexture2D(
+        uint64_t texHandle,
+        uint32_t width,
+        uint32_t height,
+        uint32_t mtlFormat,
+        uint32_t mipLevel,
+        const uint8_t* pixels,
+        size_t dataBytes,
+        uint32_t bytesPerRow,
+        std::string& outError
+    );
+    bool createTextureView(
+        uint64_t viewHandle,
+        uint64_t parentHandle,
+        uint32_t mtlFormat,
+        std::string& outError
+    );
+    bool createPipelineState(const MtlPipelineCreateDesc& desc, std::string& outError);
+    void queueDrawCall(MtlDrawPacket&& pkt);
+    bool hasQueuedDraws() const;
+    bool presentFrameWithDraws(
+        float clearR,
+        float clearG,
+        float clearB,
+        float clearA,
+        uint32_t& outDrawsExecuted,
+        uint32_t& outDrawsFailed,
+        std::string& outError
+    );
     bool validateSpirvModule(const std::vector<uint32_t>& words, std::string& outError);
     VulkanSwapchainState swapchainState() const;
     void shutdown();
@@ -672,6 +775,7 @@ private:
     bool initialized_ = false;
     VulkanSwapchainState swapState_{};
     void* vkState_ = nullptr;
+    std::vector<MtlDrawPacket> pendingDraws_;
 };
 
 // E. AAudio Game Audio Engine
