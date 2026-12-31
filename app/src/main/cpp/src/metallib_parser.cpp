@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
@@ -525,6 +526,184 @@ void collectAirTokens(const std::string& raw, std::vector<std::string>& outToken
     flush();
 }
 
+int64_t decodeSignRotatedValue(uint64_t v) {
+    if ((v & 1ULL) == 0ULL) {
+        return static_cast<int64_t>(v >> 1);
+    }
+    if (v != 1ULL) {
+        return -static_cast<int64_t>(v >> 1);
+    }
+    return static_cast<int64_t>(1ULL << 63);
+}
+
+float halfBitsToFloat(uint16_t h) {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    const uint32_t exp = static_cast<uint32_t>((h >> 10) & 0x1Fu);
+    const uint32_t mant = static_cast<uint32_t>(h & 0x03FFu);
+    uint32_t bits = 0u;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            bits = sign;
+        } else {
+            uint32_t m = mant;
+            uint32_t e = 127u - 14u;
+            while ((m & 0x0400u) == 0u) {
+                m <<= 1;
+                e--;
+            }
+            m &= 0x03FFu;
+            bits = sign | (e << 23) | (m << 13);
+        }
+    } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127u - 15u)) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+std::string formatFloatConst(uint64_t raw, const std::string& tyName) {
+    char buf[48];
+    if (tyName == "f32") {
+        const uint32_t u = static_cast<uint32_t>(raw);
+        float f = 0.0f;
+        std::memcpy(&f, &u, sizeof(f));
+        std::snprintf(buf, sizeof(buf), "%.5g", static_cast<double>(f));
+        return std::string(buf);
+    }
+    if (tyName == "f64") {
+        double d = 0.0;
+        std::memcpy(&d, &raw, sizeof(d));
+        std::snprintf(buf, sizeof(buf), "%.6g", d);
+        return std::string(buf);
+    }
+    if (tyName == "f16") {
+        const float f = halfBitsToFloat(static_cast<uint16_t>(raw & 0xFFFFu));
+        std::snprintf(buf, sizeof(buf), "%.4g", static_cast<double>(f));
+        return std::string(buf);
+    }
+    std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(raw));
+    return std::string(buf);
+}
+
+std::string sanitizeAsciiShort(const std::string& s, size_t maxLen) {
+    std::string out;
+    const size_t lim = std::min(s.size(), maxLen);
+    out.reserve(lim);
+    for (size_t i = 0u; i < lim; ++i) {
+        const unsigned char uc = static_cast<unsigned char>(s[i]);
+        if (uc >= 32u && uc <= 126u && uc != '"') {
+            out.push_back(static_cast<char>(uc));
+        } else if (uc == '"') {
+            out.push_back('\'');
+        } else {
+            out.push_back('.');
+        }
+    }
+    return out;
+}
+
+struct RawTypeRec {
+    uint32_t code = 0u;
+    std::string name;
+    std::vector<uint64_t> ops;
+};
+
+struct RawFnDeclRec {
+    std::vector<uint64_t> ops;
+};
+
+struct RawConstRec {
+    bool inFunction = false;
+    uint32_t tyId = 0u;
+    uint32_t code = 0u;
+    std::vector<uint64_t> ops;
+};
+
+struct RawMdRec {
+    uint32_t slot = 0u;
+    bool hasSlot = false;
+    uint32_t code = 0u;
+    std::vector<uint64_t> ops;
+};
+
+std::string formatRawTypeName(const RawTypeRec& r, const std::vector<std::string>& baseNames) {
+    auto tyAt = [&](uint64_t id) -> std::string {
+        if (id < baseNames.size() && !baseNames[id].empty()) return baseNames[static_cast<size_t>(id)];
+        return "t" + std::to_string(id);
+    };
+    switch (r.code) {
+        case 2u: return "v";
+        case 3u: return "f32";
+        case 4u: return "f64";
+        case 5u: return "lbl";
+        case 6u: return "opq";
+        case 7u: return "i" + (r.ops.empty() ? "?" : std::to_string(r.ops[0]));
+        case 8u: {
+            const std::string p = r.ops.empty() ? "?" : tyAt(r.ops[0]);
+            const uint64_t as = (r.ops.size() >= 2u) ? r.ops[1] : 0ULL;
+            return (as != 0ULL) ? ("p" + std::to_string(as) + "(" + p + ")") : ("p(" + p + ")");
+        }
+        case 10u: return "f16";
+        case 11u: {
+            if (r.ops.size() >= 2u) {
+                return "[" + std::to_string(r.ops[0]) + "x" + tyAt(r.ops[1]) + "]";
+            }
+            return "arr?";
+        }
+        case 12u: {
+            if (r.ops.size() >= 2u) {
+                return "<" + std::to_string(r.ops[0]) + "x" + tyAt(r.ops[1]) + ">";
+            }
+            return "vec?";
+        }
+        case 16u: return "md";
+        case 18u: {
+            std::string s = "{";
+            const size_t lim = std::min<size_t>(r.ops.size(), 9u);
+            for (size_t i = 1u; i < lim; ++i) {
+                if (i > 1u) s.push_back(',');
+                s += tyAt(r.ops[i]);
+            }
+            if (r.ops.size() > lim) s += "..";
+            s.push_back('}');
+            return s;
+        }
+        case 20u: {
+            std::string s = r.name.empty() ? "S" : r.name;
+            s.push_back('{');
+            const size_t lim = std::min<size_t>(r.ops.size(), 9u);
+            for (size_t i = 1u; i < lim; ++i) {
+                if (i > 1u) s.push_back(',');
+                s += tyAt(r.ops[i]);
+            }
+            if (r.ops.size() > lim) s += "..";
+            s.push_back('}');
+            return s;
+        }
+        case 21u: {
+            std::string s = "fn(";
+            s += (r.ops.size() >= 2u) ? tyAt(r.ops[1]) : "?";
+            s.push_back(';');
+            const size_t lim = std::min<size_t>(r.ops.size(), 12u);
+            for (size_t i = 2u; i < lim; ++i) {
+                if (i > 2u) s.push_back(',');
+                s += tyAt(r.ops[i]);
+            }
+            if (r.ops.size() > lim) s += "..";
+            if (!r.ops.empty() && r.ops[0] != 0ULL) s += ",...";
+            s.push_back(')');
+            return s;
+        }
+        case 22u: return "tok";
+        case 23u: return "bf16";
+        case 25u: return "ptr(" + (r.ops.empty() ? "0" : std::to_string(r.ops[0])) + ")";
+        default: return "tc" + std::to_string(r.code);
+    }
+}
+
 } // namespace
 
 AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
@@ -574,16 +753,29 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
     std::vector<std::string> vstList;
     std::vector<std::string> airTokList;
     std::unordered_set<std::string> airTokSeen;
+    std::vector<uint8_t> strtabBytes;
+    std::vector<RawTypeRec> rawTypes;
+    std::string pendingStructName;
+    std::vector<RawFnDeclRec> rawFnDecls;
+    std::vector<RawConstRec> rawConsts;
+    uint32_t curConstTyId = 0u;
+    std::vector<RawMdRec> rawMds;
+    uint32_t mdSlotCounter = 0u;
+    std::vector<std::string> fnBodyItems;
+    size_t fnBodyChars = 0u;
 
     constexpr uint32_t kMaxDepth = 12u;
     constexpr uint32_t kMaxIters = 200000u;
     constexpr size_t kMaxAbbrevsPerBlock = 256u;
     constexpr size_t kMaxRecordOps = 4096u;
     constexpr size_t kMaxBlobKeep = 65536u;
+    constexpr size_t kMaxFnBodyItems = 160u;
+    constexpr size_t kMaxFnBodyChars = 2800u;
 
     auto processRecord = [&](uint32_t blockId, uint32_t code,
                              const std::vector<uint64_t>& ops,
-                             const std::vector<uint8_t>& blob, bool hasBlob) {
+                             const std::vector<uint8_t>& blob, bool hasBlob,
+                             bool insideFunction) {
         out.totalRecords++;
         if (blockId == 0u) { // BLOCKINFO
             if (code == 1u && !ops.empty()) {
@@ -600,12 +792,43 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                 out.globalVarRecords++;
             } else if (code == 8u) {
                 out.funcDeclRecords++;
+                if (rawFnDecls.size() < 32u) {
+                    RawFnDeclRec fr;
+                    const size_t lim = std::min<size_t>(ops.size(), 12u);
+                    fr.ops.assign(ops.begin(), ops.begin() + static_cast<std::ptrdiff_t>(lim));
+                    rawFnDecls.push_back(std::move(fr));
+                }
             }
         } else if (blockId == 11u) { // CONSTANTS
             out.constRecords++;
+            if (code == 1u) { // CST_CODE_SETTYPE
+                curConstTyId = !ops.empty() ? static_cast<uint32_t>(ops[0]) : 0u;
+            } else if (rawConsts.size() < 128u) {
+                RawConstRec cr;
+                cr.inFunction = insideFunction;
+                cr.tyId = curConstTyId;
+                cr.code = code;
+                const size_t lim = std::min<size_t>(ops.size(), 12u);
+                cr.ops.assign(ops.begin(), ops.begin() + static_cast<std::ptrdiff_t>(lim));
+                rawConsts.push_back(std::move(cr));
+            }
         } else if (blockId == 12u) { // FUNCTION
             out.fnInstRecords++;
             fnOpCounts[code]++;
+            if (fnBodyItems.size() < kMaxFnBodyItems && fnBodyChars < kMaxFnBodyChars) {
+                std::ostringstream rs;
+                rs << code << "(";
+                const size_t lim = std::min<size_t>(ops.size(), 16u);
+                for (size_t i = 0u; i < lim; ++i) {
+                    if (i > 0u) rs << ",";
+                    rs << ops[i];
+                }
+                if (ops.size() > lim) rs << "..";
+                rs << ")";
+                std::string tok = rs.str();
+                fnBodyChars += tok.size() + 1u;
+                fnBodyItems.push_back(std::move(tok));
+            }
         } else if (blockId == 14u) { // VALUE_SYMTAB
             if (code == 1u && ops.size() >= 2u) {
                 const std::string sym = opsToAscii(ops, 1u, 64u);
@@ -633,9 +856,39 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                     collectAirTokens(peek, airTokList, airTokSeen, 32u);
                 }
             }
+            if (rawMds.size() < 128u) {
+                RawMdRec mr;
+                mr.code = code;
+                const bool allocatesSlot = (code == 1u || code == 2u || code == 3u ||
+                                            code == 5u || code == 7u || code == 12u);
+                if (allocatesSlot) {
+                    mr.hasSlot = true;
+                    mr.slot = mdSlotCounter++;
+                }
+                const size_t maxKeep = (code == 1u || code == 4u) ? 96u : 16u;
+                const size_t lim = std::min<size_t>(ops.size(), maxKeep);
+                mr.ops.assign(ops.begin(), ops.begin() + static_cast<std::ptrdiff_t>(lim));
+                rawMds.push_back(std::move(mr));
+            }
         } else if (blockId == 17u) { // TYPE
             out.typeRecords++;
+            if (code == 19u) { // STRUCT_NAME
+                pendingStructName = opsToAscii(ops, 0u, 64u);
+            } else if (code != 1u && rawTypes.size() < 128u) { // skip NUMENTRY
+                RawTypeRec tr;
+                tr.code = code;
+                if (code == 20u) { // STRUCT_NAMED
+                    tr.name = pendingStructName;
+                    pendingStructName.clear();
+                }
+                const size_t lim = std::min<size_t>(ops.size(), 24u);
+                tr.ops.assign(ops.begin(), ops.begin() + static_cast<std::ptrdiff_t>(lim));
+                rawTypes.push_back(std::move(tr));
+            }
         } else if (blockId == 23u && code == 1u && hasBlob) { // STRTAB_BLOB
+            if (strtabBytes.empty()) {
+                strtabBytes = blob;
+            }
             const std::string peek = bytesToAsciiPeek(blob.data(), blob.size(), 180u);
             if (out.strtabPeek.empty()) out.strtabPeek = peek;
             collectAirTokens(std::string(reinterpret_cast<const char*>(blob.data()), blob.size()),
@@ -763,7 +1016,11 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
                 out.error = "EOF in UNABBREV_RECORD";
                 break;
             }
-            processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, false);
+            bool inFn = false;
+            for (const BlockFrame& bf : stack) {
+                if (bf.blockId == 12u) { inFn = true; break; }
+            }
+            processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, false, inFn);
             continue;
         }
 
@@ -815,7 +1072,11 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
             out.error = "EOF decoding abbrev record in blk " + std::to_string(cur.blockId);
             break;
         }
-        processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, hasBlob);
+        bool inFn = false;
+        for (const BlockFrame& bf : stack) {
+            if (bf.blockId == 12u) { inFn = true; break; }
+        }
+        processRecord(cur.blockId, static_cast<uint32_t>(code64), recOps, recBlob, hasBlob, inFn);
     }
 
     out.bitsConsumed = br.bitPos();
@@ -865,6 +1126,162 @@ AirBitcodeSummary inspectAirBitcodeBuffer(const uint8_t* data, size_t size) {
             as << airTokList[i];
         }
         out.airStrings = as.str();
+    }
+
+    // Resolve TYPE table (two passes so forward-referenced named structs format cleanly).
+    std::vector<std::string> baseTypeNames(rawTypes.size());
+    for (size_t i = 0u; i < rawTypes.size(); ++i) {
+        if (rawTypes[i].code == 20u && !rawTypes[i].name.empty()) {
+            baseTypeNames[i] = rawTypes[i].name;
+        }
+    }
+    for (size_t i = 0u; i < rawTypes.size(); ++i) {
+        if (baseTypeNames[i].empty()) {
+            baseTypeNames[i] = formatRawTypeName(rawTypes[i], baseTypeNames);
+        }
+    }
+    std::vector<std::string> typeNames(rawTypes.size());
+    for (size_t i = 0u; i < rawTypes.size(); ++i) {
+        typeNames[i] = formatRawTypeName(rawTypes[i], baseTypeNames);
+    }
+    {
+        std::ostringstream ts;
+        for (size_t i = 0u; i < typeNames.size(); ++i) {
+            const std::string entry = std::to_string(i) + "=" + typeNames[i];
+            if (ts.tellp() > 0 && static_cast<size_t>(ts.tellp()) + entry.size() > 1400u) {
+                ts << ";..";
+                break;
+            }
+            if (i > 0u) ts << ";";
+            ts << entry;
+        }
+        out.typesDump = ts.str();
+    }
+    {
+        std::ostringstream ds;
+        for (size_t i = 0u; i < rawFnDecls.size(); ++i) {
+            if (i > 0u) ds << ";";
+            const auto& ops = rawFnDecls[i].ops;
+            ds << i << ":";
+            bool resolved = false;
+            if (ops.size() >= 3u && !strtabBytes.empty()) {
+                const uint64_t off = ops[0];
+                const uint64_t len = ops[1];
+                if (len > 0ULL && len <= 160ULL && off < strtabBytes.size() &&
+                    len <= static_cast<uint64_t>(strtabBytes.size() - off)) {
+                    const std::string nm(reinterpret_cast<const char*>(strtabBytes.data() + off),
+                                         static_cast<size_t>(len));
+                    ds << sanitizeAsciiShort(nm, 64u) << "@t" << ops[2];
+                    if (ops.size() >= 4u) ds << "/cc" << ops[3];
+                    if (ops.size() >= 5u) ds << "/p" << ops[4];
+                    resolved = true;
+                }
+            }
+            if (!resolved) {
+                ds << "[";
+                for (size_t j = 0u; j < ops.size(); ++j) {
+                    if (j > 0u) ds << ",";
+                    ds << ops[j];
+                }
+                ds << "]";
+            }
+        }
+        out.fnDeclsDump = ds.str();
+    }
+    {
+        std::ostringstream cs;
+        for (size_t i = 0u; i < rawConsts.size(); ++i) {
+            const RawConstRec& cr = rawConsts[i];
+            std::ostringstream es;
+            const std::string tyName = (cr.tyId < typeNames.size()) ? typeNames[cr.tyId] : ("t" + std::to_string(cr.tyId));
+            es << (cr.inFunction ? "F" : "M") << ":t" << cr.tyId << "=";
+            if (cr.code == 2u) {
+                es << "null";
+            } else if (cr.code == 3u) {
+                es << "undef";
+            } else if (cr.code == 4u && !cr.ops.empty()) {
+                es << decodeSignRotatedValue(cr.ops[0]);
+            } else if (cr.code == 6u && !cr.ops.empty()) {
+                es << formatFloatConst(cr.ops[0], tyName);
+            } else if (cr.code == 7u) {
+                es << "agg[";
+                for (size_t j = 0u; j < cr.ops.size(); ++j) {
+                    if (j > 0u) es << ",";
+                    es << cr.ops[j];
+                }
+                es << "]";
+            } else if (cr.code == 25u) {
+                es << "poison";
+            } else {
+                es << "c" << cr.code << "[";
+                for (size_t j = 0u; j < cr.ops.size(); ++j) {
+                    if (j > 0u) es << ",";
+                    es << cr.ops[j];
+                }
+                es << "]";
+            }
+            const std::string entry = es.str();
+            if (cs.tellp() > 0 && static_cast<size_t>(cs.tellp()) + entry.size() > 1600u) {
+                cs << ";..";
+                break;
+            }
+            if (i > 0u) cs << ";";
+            cs << entry;
+        }
+        out.constDump = cs.str();
+    }
+    {
+        std::ostringstream ms;
+        for (size_t i = 0u; i < rawMds.size(); ++i) {
+            const RawMdRec& mr = rawMds[i];
+            std::ostringstream es;
+            if (mr.hasSlot) es << "#" << mr.slot << "=";
+            if (mr.code == 1u) {
+                es << "s\"" << sanitizeAsciiShort(opsToAscii(mr.ops, 0u, 80u), 80u) << "\"";
+            } else if (mr.code == 4u) {
+                es << "N\"" << sanitizeAsciiShort(opsToAscii(mr.ops, 0u, 64u), 64u) << "\"";
+            } else if (mr.code == 2u && mr.ops.size() >= 2u) {
+                es << "v(t" << mr.ops[0] << ":" << mr.ops[1] << ")";
+            } else if (mr.code == 3u || mr.code == 5u) {
+                es << (mr.code == 5u ? "d[" : "n[");
+                for (size_t j = 0u; j < mr.ops.size(); ++j) {
+                    if (j > 0u) es << ",";
+                    if (mr.ops[j] == 0ULL) es << "-";
+                    else es << (mr.ops[j] - 1ULL);
+                }
+                es << "]";
+            } else if (mr.code == 10u) {
+                es << "nn[";
+                for (size_t j = 0u; j < mr.ops.size(); ++j) {
+                    if (j > 0u) es << ",";
+                    es << mr.ops[j];
+                }
+                es << "]";
+            } else {
+                es << "c" << mr.code << "[";
+                for (size_t j = 0u; j < mr.ops.size(); ++j) {
+                    if (j > 0u) es << ",";
+                    es << mr.ops[j];
+                }
+                es << "]";
+            }
+            const std::string entry = es.str();
+            if (ms.tellp() > 0 && static_cast<size_t>(ms.tellp()) + entry.size() > 2400u) {
+                ms << ";..";
+                break;
+            }
+            if (i > 0u) ms << ";";
+            ms << entry;
+        }
+        out.mdDump = ms.str();
+    }
+    {
+        std::ostringstream bs;
+        for (size_t i = 0u; i < fnBodyItems.size(); ++i) {
+            if (i > 0u) bs << ";";
+            bs << fnBodyItems[i];
+        }
+        out.fnBodyDump = bs.str();
     }
     return out;
 }

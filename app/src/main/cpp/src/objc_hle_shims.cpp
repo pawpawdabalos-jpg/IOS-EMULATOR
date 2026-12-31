@@ -10124,6 +10124,34 @@ bool tryHandleExtendedObjcMsgSend(
                                                " mdstr(" + std::to_string(air.metaStrBlobCount) + "/" +
                                                std::to_string(air.metaStrBlobBytes) + "B)=" + air.metaStrPeek);
                                     }
+                                    auto logAirChunked = [&](const char* tag, const std::string& val) {
+                                        if (val.empty()) return;
+                                        const size_t kChunk = 1200u;
+                                        const std::string pfx = "HLE AIR#" + std::to_string(gShaderHexDumpLogs) + " " + tag;
+                                        if (val.size() <= kChunk) {
+                                            logHle(ctx, pfx + "=" + val);
+                                            return;
+                                        }
+                                        size_t off = 0u;
+                                        size_t part = 1u;
+                                        while (off < val.size() && part <= 4u) {
+                                            size_t len = std::min(kChunk, val.size() - off);
+                                            if (off + len < val.size()) {
+                                                const size_t sep = val.rfind(';', off + len);
+                                                if (sep != std::string::npos && sep > off + 200u) {
+                                                    len = (sep - off) + 1u;
+                                                }
+                                            }
+                                            logHle(ctx, pfx + "[" + std::to_string(part) + "]=" + val.substr(off, len));
+                                            off += len;
+                                            part++;
+                                        }
+                                    };
+                                    logAirChunked("types", air.typesDump);
+                                    logAirChunked("fns", air.fnDeclsDump);
+                                    logAirChunked("cst", air.constDump);
+                                    logAirChunked("md", air.mdDump);
+                                    logAirChunked("ir", air.fnBodyDump);
                                 }
                                 if (gShaderDumpFilesSaved < 4u && nBytes <= 1024u * 1024u) {
                                     const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);

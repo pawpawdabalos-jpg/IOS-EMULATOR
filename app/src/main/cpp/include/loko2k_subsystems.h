@@ -588,6 +588,11 @@ struct AirBitcodeSummary {
     std::string vstSymbols;
     std::string metaStrPeek;
     std::string airStrings;
+    std::string typesDump;
+    std::string fnDeclsDump;
+    std::string constDump;
+    std::string mdDump;
+    std::string fnBodyDump;
     std::string error;
 };
 

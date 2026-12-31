@@ -2241,6 +2241,104 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
+        // 51. NEON Across-Lanes Reductions: SADDLV, UADDLV, ADDV, SMAXV, UMAXV, SMINV, UMINV (hot 0x4e71b802 = 747K hits)
+        if ((insn & 0x9F3FFC00u) == 0x0E303800u || (insn & 0x9F3FFC00u) == 0x0E30A800u ||
+            (insn & 0x9F3FFC00u) == 0x0E31A800u || (insn & 0x9F3FFC00u) == 0x0E31B800u) {
+            const bool isQ = (insn & 0x40000000u) != 0;
+            const bool isU = (insn & 0x20000000u) != 0;
+            const uint32_t size = (insn >> 22) & 0x3u;
+            const uint32_t opc = (insn >> 12) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const bool validLayout = (size == 0u || size == 1u || (size == 2u && isQ));
+            if (validLayout && !(opc == 0x1Bu && isU)) {
+                const size_t eb = size_t{1} << size;
+                const size_t totalBytes = isQ ? 16u : 8u;
+                uint8_t src[16]{};
+                std::memcpy(src, &v[rn].lo, 8);
+                std::memcpy(src + 8, &v[rn].hi, 8);
+                uint64_t outLo = 0ULL;
+                if (opc == 0x03u || opc == 0x1Bu) {
+                    if (isU && opc == 0x03u) {
+                        uint64_t sum = 0ULL;
+                        for (size_t off = 0u; off < totalBytes; off += eb) {
+                            uint64_t u = 0ULL;
+                            std::memcpy(&u, src + off, eb);
+                            sum += u;
+                        }
+                        std::memcpy(&outLo, &sum, eb * 2u);
+                    } else {
+                        int64_t ssum = 0;
+                        uint64_t usum = 0ULL;
+                        for (size_t off = 0u; off < totalBytes; off += eb) {
+                            if (eb == 1u) { int8_t t = 0; std::memcpy(&t, src + off, 1); ssum += t; usum += static_cast<uint8_t>(t); }
+                            else if (eb == 2u) { int16_t t = 0; std::memcpy(&t, src + off, 2); ssum += t; usum += static_cast<uint16_t>(t); }
+                            else { int32_t t = 0; std::memcpy(&t, src + off, 4); ssum += t; usum += static_cast<uint32_t>(t); }
+                        }
+                        if (opc == 0x03u) {
+                            const uint64_t w = static_cast<uint64_t>(ssum);
+                            std::memcpy(&outLo, &w, eb * 2u);
+                        } else {
+                            std::memcpy(&outLo, &usum, eb);
+                        }
+                    }
+                } else {
+                    const bool isMin = (opc == 0x1Au);
+                    if (isU) {
+                        uint64_t best = 0ULL;
+                        for (size_t off = 0u; off < totalBytes; off += eb) {
+                            uint64_t u = 0ULL;
+                            std::memcpy(&u, src + off, eb);
+                            if (off == 0u || (isMin ? (u < best) : (u > best))) best = u;
+                        }
+                        std::memcpy(&outLo, &best, eb);
+                    } else {
+                        int64_t best = 0;
+                        for (size_t off = 0u; off < totalBytes; off += eb) {
+                            int64_t s = 0;
+                            if (eb == 1u) { int8_t t = 0; std::memcpy(&t, src + off, 1); s = t; }
+                            else if (eb == 2u) { int16_t t = 0; std::memcpy(&t, src + off, 2); s = t; }
+                            else { int32_t t = 0; std::memcpy(&t, src + off, 4); s = t; }
+                            if (off == 0u || (isMin ? (s < best) : (s > best))) best = s;
+                        }
+                        const uint64_t bu = static_cast<uint64_t>(best);
+                        std::memcpy(&outLo, &bu, eb);
+                    }
+                }
+                v[rd].lo = outLo;
+                v[rd].hi = 0ULL;
+                neonFastOps_++;
+                pc += 4u;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 52. FCVT (scalar S <-> D, matching fallback verbatim; hot 0x1e624108)
+        if ((insn & 0xFFFFFC00u) == 0x1E22C000u || (insn & 0xFFFFFC00u) == 0x1E624000u) {
+            const bool sToD = (insn & 0x00400000u) == 0;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            v[rd].hi = 0ULL;
+            if (sToD) {
+                float fv = 0.0f;
+                const uint32_t fl = static_cast<uint32_t>(v[rn].lo);
+                std::memcpy(&fv, &fl, 4);
+                const double dv = static_cast<double>(fv);
+                std::memcpy(&v[rd].lo, &dv, 8);
+            } else {
+                double dv = 0.0;
+                std::memcpy(&dv, &v[rn].lo, 8);
+                const float fv = static_cast<float>(dv);
+                uint32_t fl = 0u;
+                std::memcpy(&fl, &fv, 4);
+                v[rd].lo = fl;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {
