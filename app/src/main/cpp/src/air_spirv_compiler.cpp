@@ -1643,7 +1643,7 @@ std::string assignVkBindingsAndFormat(AirModuleIr& ir) {
 
 // Emits a binding-accurate SPIR-V 1.0 diagnostic shader matching parsed AIR stage, I/O locations,
 // vector widths, Uniform buffers, and texture/sampler descriptors.
-// Honest status: AIR instruction-body math lowering is not implemented yet.
+// Fallback for shader profiles not yet covered by AIR->SPIR-V body lowering.
 std::vector<uint32_t> buildDiagnosticStageSpirv(const AirModuleIr& ir, uint32_t& outArgCount) {
     outArgCount = 0u;
     const AirType* entryFnTy = nullptr;

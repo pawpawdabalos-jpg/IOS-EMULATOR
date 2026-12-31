@@ -1903,12 +1903,21 @@ uint32_t Arm64Engine::runFastSlice(
             continue;
         }
 
-        // 38. BLR Xn (mapped target only; unresolved targets fall through to trap cleanly)
+        // 38. BLR Xn / BR Xn (mapped targets only; unresolved targets fall through to trap cleanly)
         if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u) {
             const uint32_t rn = (insn >> 5) & 0x1Fu;
             const uint64_t target = (rn < 31u) ? x[rn] : 0ULL;
             if (__builtin_expect(target != 0ULL && target <= memSize && memSize - target >= 4u, 1)) {
                 x[30] = pc + 4u;
+                pc = target;
+                execCount++;
+                continue;
+            }
+        }
+        if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u) {
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint64_t target = (rn < 31u) ? x[rn] : 0ULL;
+            if (__builtin_expect(target != 0ULL && target <= memSize && memSize - target >= 4u, 1)) {
                 pc = target;
                 execCount++;
                 continue;

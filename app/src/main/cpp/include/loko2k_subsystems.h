@@ -418,6 +418,10 @@ struct HleDispatchContext {
     size_t mtlVkDrawOkCount = 0;
     size_t mtlVkDrawFailCount = 0;
     size_t mtlVkDrawPresentOkCount = 0;
+    size_t mtlDrawSkipPrimCount = 0;
+    size_t mtlDrawSkipNoPsoCount = 0;
+    size_t mtlDrawSkipCountRangeCount = 0;
+    size_t mtlDrawSkipNoVboCount = 0;
     size_t mtlVkShaderLoweredCount = 0;
     uint64_t mtlActiveTex0 = 0;
     uint64_t mtlActiveTex1 = 0;
@@ -781,6 +785,9 @@ private:
     std::vector<MtlDrawPacket> pendingDraws_;
     uint32_t drawExecLogged_ = 0u;
     uint32_t drawFailLogged_ = 0u;
+    uint32_t drawPresentSeq_ = 0u;
+    uint64_t lastLoggedPso_ = 0ULL;
+    uint64_t lastLoggedTex0_ = 0ULL;
 };
 
 // E. AAudio Game Audio Engine

@@ -10297,7 +10297,7 @@ bool tryHandleExtendedObjcMsgSend(
                     if (shouldLogLib) {
                         logHle(ctx, "HLE [MTLDevice " + selStr +
                                (detail.empty() ? "" : " \"" + detail + "\"") +
-                               "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+                               "]" + libAudit + " -> nil (shader profile pending AIR->SPIR-V lowering)");
                     }
                     ctx.cpu.resumeFromShim(0);
                     return true;
@@ -10305,7 +10305,7 @@ bool tryHandleExtendedObjcMsgSend(
                 if (ctx.mtlNewLibraryCount <= 16u) {
                     logHle(ctx, "HLE [MTLDevice " + selStr +
                            (detail.empty() ? "" : " \"" + detail + "\"") +
-                           "]" + libAudit + " -> nil (AIR->SPIR-V shader compiler not implemented yet)");
+                           "]" + libAudit + " -> nil (shader profile pending AIR->SPIR-V lowering)");
                 }
             } else {
                 ctx.mtlNewPipelineCount++;
@@ -10453,7 +10453,7 @@ bool tryHandleExtendedObjcMsgSend(
                 if (ctx.mtlNewPipelineCount <= 12u) {
                     logHle(ctx, "HLE [MTLDevice " + selStr +
                            (detail.empty() ? "" : " \"" + detail + "\"") +
-                           "]" + libAudit + " -> nil (PSO compiler not implemented yet)");
+                           "]" + libAudit + " -> nil (PSO variant not yet supported)");
                 }
             }
             ctx.cpu.resumeFromShim(0);
@@ -11018,7 +11018,7 @@ bool tryHandleExtendedObjcMsgSend(
                        " type=" + std::to_string(idxType) +
                        " ibLen=" + std::to_string(bLen) +
                        " ibOff=" + std::to_string(idxOff) +
-                       "] (DIAG; Vulkan draw pending AIR math)");
+                       "] (pending indexed Vulkan draw)");
             }
             ctx.cpu.resumeFromShim(0);
             return true;
@@ -11047,7 +11047,13 @@ bool tryHandleExtendedObjcMsgSend(
             };
 
             bool queued = false;
-            if (psoOk != 0ULL && ctx.graphics != nullptr && prim == 3ULL && vCount > 0ULL && vCount <= 65536ULL) {
+            if (psoOk == 0ULL || ctx.graphics == nullptr) {
+                ctx.mtlDrawSkipNoPsoCount++;
+            } else if (prim != 3ULL) {
+                ctx.mtlDrawSkipPrimCount++;
+            } else if (vCount == 0ULL || vCount > 65536ULL) {
+                ctx.mtlDrawSkipCountRangeCount++;
+            } else {
                 MtlDrawPacket pkt{};
                 pkt.psoHandle = pso;
                 pkt.primType = static_cast<uint32_t>(prim);
@@ -11111,6 +11117,8 @@ bool tryHandleExtendedObjcMsgSend(
                 if (!pkt.vb20.empty()) {
                     ctx.graphics->queueDrawCall(std::move(pkt));
                     queued = true;
+                } else {
+                    ctx.mtlDrawSkipNoVboCount++;
                 }
             }
 
@@ -11530,7 +11538,7 @@ bool tryHandleExtendedObjcMsgSend(
         if (selStr == "code") { uint64_t c = 0; ctx.runtime.getObjProp(rx, "code", c); ctx.cpu.resumeFromShim(c); return true; }
         if (selStr == "domain") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "domain", d); ctx.cpu.resumeFromShim(d); return true; }
         if (selStr == "localizedDescription") {
-            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("Metal AIR -> SPIR-V shader translation not yet implemented."));
+            ctx.cpu.resumeFromShim(ctx.runtime.createStringObject("Metal AIR shader profile not yet lowered to SPIR-V."));
             return true;
         }
         ctx.cpu.resumeFromShim(0);

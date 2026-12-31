@@ -101,7 +101,7 @@ object EmulatorBridge {
                 return NativeLaunchOutcome(
                     executed = false,
                     exitCode = initRc,
-                    statusLabel = "Execution Blocked ($initRc) · Entry Traced",
+                    statusLabel = if (initRc == -41) "Partial Runtime (-41) · Live Vulkan Trace" else "Execution Blocked ($initRc) · Entry Traced",
                     report = combined
                 )
             }

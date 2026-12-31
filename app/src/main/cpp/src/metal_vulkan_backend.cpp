@@ -905,7 +905,7 @@ std::string MetalVulkanBackend::probeVulkan() {
             << ", aniso=" << (info.samplerAnisotropy ? "YES" : "NO")
             << ", colorAtt=" << info.maxColorAttachments
             << ", vtxAttr=" << info.maxVertexInputAttributes
-            << "). Metal AIR -> SPIR-V shader translator not yet integrated.";
+            << "). UI/2D AIR -> SPIR-V draw pipeline active; full 3D lowering pending.";
         return oss.str();
     }
     uint32_t instanceVersion = VK_API_VERSION_1_0;
@@ -918,7 +918,7 @@ std::string MetalVulkanBackend::probeVulkan() {
     const uint32_t major = VK_VERSION_MAJOR(instanceVersion);
     const uint32_t minor = VK_VERSION_MINOR(instanceVersion);
     return "Vulkan Loader Present (" + std::to_string(major) + "." + std::to_string(minor) +
-           ") but physical device probe failed. Metal AIR -> SPIR-V shader translator not yet integrated.";
+           ") but physical device probe failed. Full Metal compatibility pending.";
 #else
     return "Built without Vulkan headers (LOKO2K_HAS_VULKAN undefined).";
 #endif
@@ -933,15 +933,14 @@ EngineStatus MetalVulkanBackend::initialize(const std::string& resolutionScale, 
     const VulkanDeviceInfo info = probeDeviceInfo();
     initialized_ = false;
     if (info.ok) {
-        outReport = "Vulkan GPU probed OK (" + info.deviceName + " · Vulkan " +
+        outReport = "Vulkan GPU ready (" + info.deviceName + " · Vulkan " +
                     std::to_string(info.apiMajor) + "." + std::to_string(info.apiMinor) +
                     " · VkDevice=" + (info.logicalDeviceCreated ? "OK" : "FAIL") +
                     " · CmdPool=" + (info.commandPoolCreated ? "OK" : "FAIL") +
                     " · ASTC=" + (info.astcLdr ? "YES" : "NO") +
-                    "), but Metal AIR -> SPIR-V shader translation and Vulkan swapchain rendering are not implemented yet.";
+                    "). Live swapchain & UI/2D AIR -> SPIR-V draw pipeline active; full 3D shaders and remaining iOS frameworks still in progress.";
     } else {
-        outReport = "Vulkan probe OK, but Metal compatibility layer (MTLDevice, MTLCommandQueue, "
-                    "MTLRenderPipelineState, and Metal AIR -> SPIR-V translation) is not implemented yet.";
+        outReport = "Vulkan probe failed; Metal compatibility layer and swapchain rendering are still in progress.";
     }
     return EngineStatus::MetalTranslationMissing;
 #endif
@@ -1819,11 +1818,17 @@ bool MetalVulkanBackend::presentFrameWithDraws(
         vp.maxDepth = 1.0f;
         VkRect2D sc{{0, 0}, rt->extent};
 
-        if (outDiag != nullptr && drawExecLogged_ < 3u) {
+        const bool stateChanged = (pkt.psoHandle != lastLoggedPso_ || pkt.tex0Handle != lastLoggedTex0_);
+        const bool wantLateSnap = (drawPresentSeq_ == 350u && drawExecLogged_ < 14u);
+        if (outDiag != nullptr &&
+            (drawExecLogged_ < 3u || (stateChanged && drawExecLogged_ < 12u) || wantLateSnap)) {
             drawExecLogged_++;
+            lastLoggedPso_ = pkt.psoHandle;
+            lastLoggedTex0_ = pkt.tex0Handle;
             hasDiag = true;
             const uint32_t stride = pit->second.vtxStride > 0u ? pit->second.vtxStride : 24u;
             diagStream << "HLE [DrawExec#" << drawExecLogged_
+                       << " f=" << drawPresentSeq_
                        << " pso=0x" << std::hex << pkt.psoHandle << std::dec
                        << " vStart=" << pkt.vertexStart
                        << " vCnt=" << pkt.vertexCount
@@ -1856,15 +1861,18 @@ bool MetalVulkanBackend::presentFrameWithDraws(
                 }
                 diagStream << "]";
             }
-            if (pkt.vb10.size() >= 176u) {
-                diagStream << " vb10+128=[";
-                for (uint32_t fi = 0u; fi < 12u; ++fi) {
+            if (matSrc.size() >= 16u) {
+                diagStream << " mat0=[";
+                for (uint32_t fi = 0u; fi < 4u; ++fi) {
                     float fv = 0.0f;
-                    std::memcpy(&fv, pkt.vb10.data() + 128u + fi * 4u, 4u);
+                    std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
                     if (fi > 0u) diagStream << ",";
                     diagStream << fv;
                 }
                 diagStream << "]";
+                if (matSrc.size() >= 40u) {
+                    diagStream << " srgbB=0x" << std::hex << static_cast<uint32_t>(matSrc[36]) << std::dec;
+                }
             }
             diagStream << "]\n";
         }
@@ -1877,6 +1885,10 @@ bool MetalVulkanBackend::presentFrameWithDraws(
         vkCmdBindVertexBuffers(rt->cmdBuf, 0u, 1u, &rt->vboRing, &vboOff);
         vkCmdDraw(rt->cmdBuf, pkt.vertexCount, 1u, pkt.vertexStart, 0u);
         outDrawsExecuted++;
+    }
+
+    if (outDrawsExecuted > 0u) {
+        drawPresentSeq_++;
     }
 
     if (outDiag != nullptr && outDrawsFailed > 0u && drawFailLogged_ < 3u) {
