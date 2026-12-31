@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -326,14 +327,38 @@ struct AirInst {
     std::vector<uint64_t> ops;
 };
 
+struct MdEntry {
+    enum class Kind { String, Value, Node, Other };
+    Kind kind = Kind::Other;
+    std::string str;
+    uint32_t tyId = 0u;
+    uint32_t valId = 0u;
+    std::vector<uint64_t> ops;
+};
+
+struct AirBindingInfo {
+    std::string kind;     // pos, vout, rt, vin, fin, buf, tex, samp
+    std::string name;
+    std::string typeName;
+    int32_t argIdx = -1;
+    int32_t loc = -1;
+    uint32_t vecWidth = 4u;
+    uint32_t vkBinding = 0u;
+    bool hasLoc = false;
+};
+
 struct AirModuleIr {
     bool parsedOk = false;
     std::string error;
     std::vector<AirType> types;
     std::vector<AirFnDecl> fns;
     std::vector<AirConst> globalConsts;
+    uint32_t globalVarCount = 0u;
     std::vector<AirInst> fnInsts;
     std::vector<std::string> mdStrings;
+    std::vector<MdEntry> mdTable;
+    std::unordered_map<std::string, std::vector<uint64_t>> namedMds;
+    std::vector<AirBindingInfo> bindings;
     uint32_t mdBlobBytes = 0u;
     uint32_t declaredBlocks = 0u;
     std::string stage;
@@ -384,6 +409,7 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
     std::string pendingStructName;
     uint32_t curConstTyId = 0u;
     std::vector<std::string> vstFnNames;
+    std::string pendingNamedMd;
     bool inFunctionBody = false;
 
     auto handleRecord = [&](uint32_t blockId, uint32_t code,
@@ -448,6 +474,8 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
                     break;
             }
             ir.types.push_back(std::move(t));
+        } else if (blockId == 8u && code == 7u) { // MODULE_CODE_GLOBALVAR
+            ir.globalVarCount++;
         } else if (blockId == 8u && code == 8u) { // MODULE_CODE_FUNCTION (defer STRTAB resolution until after parse)
             AirFnDecl fn;
             fn.rawOps = ops;
@@ -494,46 +522,96 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
                 inst.ops = ops;
                 ir.fnInsts.push_back(std::move(inst));
             }
-        } else if (blockId == 15u && hasBlob && !blob.empty()) { // METADATA strings / blobs
-            ir.mdBlobBytes += static_cast<uint32_t>(blob.size());
-            if ((code == 35u || code == 22u) && ops.size() >= 2u) {
-                std::vector<std::string> decoded;
-                if (decodeMetadataStringsVbr6(blob, ops, decoded)) {
-                    for (auto& s : decoded) {
-                        if (ir.mdStrings.size() >= 256u) break;
-                        if (!s.empty()) ir.mdStrings.push_back(std::move(s));
-                    }
-                    return;
-                }
+        } else if (blockId == 15u) { // Unified METADATA_BLOCK table (LLVM 9+ / Apple Metal)
+            if (code == 4u) { // METADATA_NAME (does not allocate mdTable slot)
+                pendingNamedMd = opsToAscii(ops, 0u, 128u);
+                return;
             }
-            size_t start = 0u;
-            for (size_t i = 0u; i < blob.size(); ++i) {
-                const unsigned char ch = blob[i];
-                if (ch == 0u) {
-                    if (i > start) {
-                        std::string tok;
-                        bool printable = true;
-                        for (size_t j = start; j < i; ++j) {
-                            const unsigned char c = blob[j];
-                            if (c < 0x20u || c > 0x7Eu) { printable = false; break; }
-                            tok.push_back(static_cast<char>(c));
-                        }
-                        if (printable && tok.size() >= 2u && ir.mdStrings.size() < 256u) {
-                            ir.mdStrings.push_back(std::move(tok));
-                        }
-                    }
-                    start = i + 1u;
+            if (code == 10u) { // METADATA_NAMED_NODE (indices directly into mdTable, no -1)
+                if (!pendingNamedMd.empty()) {
+                    ir.namedMds[pendingNamedMd] = ops;
+                    pendingNamedMd.clear();
                 }
+                return;
             }
-            if (blob.size() > start && ir.mdStrings.size() < 256u) {
-                std::string tok;
-                bool printable = true;
-                for (size_t j = start; j < blob.size(); ++j) {
-                    const unsigned char c = blob[j];
-                    if (c < 0x20u || c > 0x7Eu) { printable = false; break; }
-                    tok.push_back(static_cast<char>(c));
+            if (code == 38u || code == 39u || code == 6u || code == 11u || code == 14u) {
+                // INDEX_OFFSET, INDEX, KIND, ATTACHMENT, GLOBAL_DECL_ATTACHMENT do not allocate slots
+                return;
+            }
+            if (hasBlob && !blob.empty()) {
+                ir.mdBlobBytes += static_cast<uint32_t>(blob.size());
+                if ((code == 35u || code == 22u) && ops.size() >= 2u) {
+                    std::vector<std::string> decoded;
+                    if (decodeMetadataStringsVbr6(blob, ops, decoded)) {
+                        for (auto& s : decoded) {
+                            if (ir.mdTable.size() < 8192u) {
+                                MdEntry me;
+                                me.kind = MdEntry::Kind::String;
+                                me.str = s;
+                                ir.mdTable.push_back(std::move(me));
+                            }
+                            if (!s.empty() && ir.mdStrings.size() < 256u) {
+                                ir.mdStrings.push_back(std::move(s));
+                            }
+                        }
+                        return;
+                    }
                 }
-                if (printable && tok.size() >= 2u) ir.mdStrings.push_back(std::move(tok));
+                size_t start = 0u;
+                for (size_t i = 0u; i < blob.size(); ++i) {
+                    const unsigned char ch = blob[i];
+                    if (ch == 0u) {
+                        if (i > start) {
+                            std::string tok;
+                            bool printable = true;
+                            for (size_t j = start; j < i; ++j) {
+                                const unsigned char c = blob[j];
+                                if (c < 0x20u || c > 0x7Eu) { printable = false; break; }
+                                tok.push_back(static_cast<char>(c));
+                            }
+                            if (printable && tok.size() >= 2u && ir.mdStrings.size() < 256u) {
+                                ir.mdStrings.push_back(std::move(tok));
+                            }
+                        }
+                        start = i + 1u;
+                    }
+                }
+                if (blob.size() > start && ir.mdStrings.size() < 256u) {
+                    std::string tok;
+                    bool printable = true;
+                    for (size_t j = start; j < blob.size(); ++j) {
+                        const unsigned char c = blob[j];
+                        if (c < 0x20u || c > 0x7Eu) { printable = false; break; }
+                        tok.push_back(static_cast<char>(c));
+                    }
+                    if (printable && tok.size() >= 2u) ir.mdStrings.push_back(std::move(tok));
+                }
+                return;
+            }
+            if (ir.mdTable.size() >= 8192u) return;
+            if (code == 1u) { // METADATA_STRING_OLD
+                MdEntry me;
+                me.kind = MdEntry::Kind::String;
+                me.str = opsToAscii(ops, 0u, 256u);
+                if (!me.str.empty() && ir.mdStrings.size() < 256u) ir.mdStrings.push_back(me.str);
+                ir.mdTable.push_back(std::move(me));
+            } else if (code == 2u) { // METADATA_VALUE [tyId, valId]
+                MdEntry me;
+                me.kind = MdEntry::Kind::Value;
+                if (ops.size() >= 2u) {
+                    me.tyId = static_cast<uint32_t>(ops[0]);
+                    me.valId = static_cast<uint32_t>(ops[1]);
+                }
+                ir.mdTable.push_back(std::move(me));
+            } else if (code == 3u || code == 5u) { // METADATA_NODE / METADATA_DISTINCT_NODE
+                MdEntry me;
+                me.kind = MdEntry::Kind::Node;
+                me.ops = ops;
+                ir.mdTable.push_back(std::move(me));
+            } else if (code == 7u || code == 12u) { // Slot-allocating placeholder records
+                MdEntry me;
+                me.kind = MdEntry::Kind::Other;
+                ir.mdTable.push_back(std::move(me));
             }
         } else if (blockId == 23u && code == 1u && hasBlob) { // STRTAB
             if (strtab.empty()) strtab = blob;
@@ -684,11 +762,17 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
         }
     }
 
-    // Detect stage & entry name
-    for (const auto& s : ir.mdStrings) {
-        if (s == "air.vertex") { ir.stage = "vertex"; break; }
-        if (s == "air.fragment") { ir.stage = "fragment"; break; }
-        if (s == "air.kernel") { ir.stage = "kernel"; break; }
+    // Detect stage & entry name from namedMds first (exact LLVM/Metal linkage)
+    if (ir.namedMds.count("air.vertex")) ir.stage = "vertex";
+    else if (ir.namedMds.count("air.fragment")) ir.stage = "fragment";
+    else if (ir.namedMds.count("air.kernel")) ir.stage = "kernel";
+
+    if (ir.stage.empty()) {
+        for (const auto& s : ir.mdStrings) {
+            if (s == "air.vertex") { ir.stage = "vertex"; break; }
+            if (s == "air.fragment") { ir.stage = "fragment"; break; }
+            if (s == "air.kernel") { ir.stage = "kernel"; break; }
+        }
     }
     if (ir.stage.empty()) {
         for (const auto& s : ir.mdStrings) {
@@ -697,7 +781,6 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
         }
     }
     if (ir.stage.empty()) {
-        // Fallback stage detection from first defined function return type (struct with multiple outputs or single vec4)
         for (const auto& fn : ir.fns) {
             if (!fn.isDeclaration && fn.tyId < ir.types.size()) {
                 const auto& ft = ir.types[fn.tyId];
@@ -711,6 +794,142 @@ AirModuleIr parseAirModuleIr(const uint8_t* data, size_t size, const std::string
             }
         }
     }
+
+    // Extract exact AIR bindings from unified mdTable + namedMds + globalConsts
+    auto resolveMd = [&](uint64_t ref) -> const MdEntry* {
+        if (ref == 0ULL) return nullptr;
+        const size_t idx = static_cast<size_t>(ref - 1ULL);
+        return (idx < ir.mdTable.size()) ? &ir.mdTable[idx] : nullptr;
+    };
+    auto resolveMdStr = [&](uint64_t ref, std::string& out) -> bool {
+        const MdEntry* e = resolveMd(ref);
+        if (!e || e->kind != MdEntry::Kind::String) return false;
+        out = e->str;
+        return true;
+    };
+    const size_t valBase = static_cast<size_t>(ir.globalVarCount) + ir.fns.size();
+    auto resolveMdInt = [&](uint64_t ref, int32_t& out) -> bool {
+        const MdEntry* e = resolveMd(ref);
+        if (!e || e->kind != MdEntry::Kind::Value) return false;
+        if (e->valId < valBase) return false;
+        const size_t cstIdx = static_cast<size_t>(e->valId) - valBase;
+        if (cstIdx >= ir.globalConsts.size()) return false;
+        const AirConst& c = ir.globalConsts[cstIdx];
+        if (c.kind == AirConst::Kind::Int) {
+            out = static_cast<int32_t>(c.intVal);
+            return true;
+        }
+        if (c.kind == AirConst::Kind::Null) {
+            out = 0;
+            return true;
+        }
+        return false;
+    };
+    auto vecWidthFromTypeName = [](const std::string& tn) -> uint32_t {
+        if (tn.find("4") != std::string::npos) return 4u;
+        if (tn.find("3") != std::string::npos) return 3u;
+        if (tn.find("2") != std::string::npos) return 2u;
+        return 1u;
+    };
+    auto parseBindingList = [&](const MdEntry* listNode, bool isOutput) {
+        if (!listNode || listNode->kind != MdEntry::Kind::Node) return;
+        for (uint64_t itemRef : listNode->ops) {
+            const MdEntry* item = resolveMd(itemRef);
+            if (!item || item->kind != MdEntry::Kind::Node || item->ops.empty()) continue;
+            AirBindingInfo bi;
+            size_t i = 0u;
+            // Inputs commonly start with Value(argIdx)
+            int32_t firstInt = -1;
+            if (!isOutput && resolveMdInt(item->ops[0], firstInt)) {
+                bi.argIdx = firstInt;
+                i = 1u;
+            }
+            for (; i < item->ops.size(); ++i) {
+                std::string tok;
+                if (!resolveMdStr(item->ops[i], tok)) continue;
+                if (tok == "air.position") {
+                    bi.kind = "pos";
+                } else if (tok == "air.vertex_output") {
+                    bi.kind = "vout";
+                } else if (tok == "air.render_target" || tok == "air.color") {
+                    bi.kind = "rt";
+                } else if (tok == "air.vertex_input") {
+                    bi.kind = "vin";
+                } else if (tok == "air.fragment_input") {
+                    bi.kind = "fin";
+                } else if (tok == "air.buffer") {
+                    bi.kind = "buf";
+                } else if (tok == "air.texture") {
+                    bi.kind = "tex";
+                } else if (tok == "air.sampler") {
+                    bi.kind = "samp";
+                } else if (tok == "air.location_index" || tok == "air.render_target_index" ||
+                           tok == "air.buffer_index" || tok == "air.texture_index" ||
+                           tok == "air.sampler_index") {
+                    int32_t v = -1;
+                    if (i + 1u < item->ops.size() && resolveMdInt(item->ops[i + 1u], v)) {
+                        bi.loc = v;
+                        bi.hasLoc = true;
+                        i++;
+                    }
+                } else if (tok == "air.arg_index") {
+                    int32_t v = -1;
+                    if (i + 1u < item->ops.size() && resolveMdInt(item->ops[i + 1u], v)) {
+                        bi.argIdx = v;
+                        i++;
+                    }
+                } else if (tok == "air.arg_type_name") {
+                    std::string tn;
+                    if (i + 1u < item->ops.size() && resolveMdStr(item->ops[i + 1u], tn)) {
+                        bi.typeName = std::move(tn);
+                        i++;
+                    }
+                } else if (tok == "air.arg_name") {
+                    std::string nm;
+                    if (i + 1u < item->ops.size() && resolveMdStr(item->ops[i + 1u], nm)) {
+                        bi.name = std::move(nm);
+                        i++;
+                    }
+                }
+            }
+            if (!bi.kind.empty()) {
+                bi.vecWidth = vecWidthFromTypeName(bi.typeName);
+                if (bi.kind == "pos") {
+                    bi.vecWidth = 4u;
+                    if (!bi.hasLoc) { bi.loc = 0; bi.hasLoc = true; }
+                } else if (bi.kind == "rt") {
+                    bi.vecWidth = 4u;
+                    if (!bi.hasLoc) { bi.loc = 0; bi.hasLoc = true; }
+                }
+                ir.bindings.push_back(std::move(bi));
+            }
+        }
+    };
+
+    const std::string stageKey = (ir.stage == "vertex") ? "air.vertex"
+                               : (ir.stage == "fragment") ? "air.fragment"
+                               : (ir.stage == "kernel") ? "air.kernel" : "";
+    if (!stageKey.empty()) {
+        auto nit = ir.namedMds.find(stageKey);
+        if (nit != ir.namedMds.end() && !nit->second.empty()) {
+            const uint64_t entryIdx = static_cast<uint64_t>(nit->second[0]);
+            if (entryIdx < ir.mdTable.size() && ir.mdTable[static_cast<size_t>(entryIdx)].kind == MdEntry::Kind::Node) {
+                const auto& entryOps = ir.mdTable[static_cast<size_t>(entryIdx)].ops;
+                if (!entryOps.empty()) {
+                    const MdEntry* fnRef = resolveMd(entryOps[0]);
+                    if (fnRef && fnRef->kind == MdEntry::Kind::Value &&
+                        fnRef->valId >= ir.globalVarCount &&
+                        (fnRef->valId - ir.globalVarCount) < ir.fns.size()) {
+                        const auto& fn = ir.fns[fnRef->valId - ir.globalVarCount];
+                        if (!fn.name.empty()) ir.entryName = fn.name;
+                    }
+                }
+                if (entryOps.size() >= 2u) parseBindingList(resolveMd(entryOps[1]), true);
+                if (entryOps.size() >= 3u) parseBindingList(resolveMd(entryOps[2]), false);
+            }
+        }
+    }
+
     if (ir.entryName.empty()) {
         for (const auto& fn : ir.fns) {
             if (!fn.isDeclaration && !fn.name.empty()) { ir.entryName = fn.name; break; }
@@ -772,14 +991,13 @@ public:
         return id;
     }
 
-    uint32_t constI32(int32_t v) {
-        const uint32_t bits = static_cast<uint32_t>(v);
-        auto it = constI32_.find(bits);
-        if (it != constI32_.end()) return it->second;
-        const uint32_t i32 = typeInt(32u, 1u);
+    uint32_t constU32(uint32_t v) {
+        auto it = constU32_.find(v);
+        if (it != constU32_.end()) return it->second;
+        const uint32_t u32 = typeInt(32u, 0u);
         const uint32_t id = nextId();
-        emit(types_, 43u, {i32, id, bits}); // OpConstant
-        constI32_[bits] = id;
+        emit(types_, 43u, {u32, id, v}); // OpConstant
+        constU32_[v] = id;
         return id;
     }
 
@@ -799,6 +1017,42 @@ public:
         const uint32_t id = nextId();
         emit(types_, 23u, {id, compTy, count}); // OpTypeVector
         vecTys_[key] = id;
+        return id;
+    }
+
+    uint32_t typeArray(uint32_t elemTy, uint32_t lenConstId) {
+        const uint64_t key = (static_cast<uint64_t>(elemTy) << 32) | lenConstId;
+        auto it = arrTys_.find(key);
+        if (it != arrTys_.end()) return it->second;
+        const uint32_t id = nextId();
+        emit(types_, 28u, {id, elemTy, lenConstId}); // OpTypeArray
+        arrTys_[key] = id;
+        return id;
+    }
+
+    uint32_t typeImage2D(uint32_t sampledTy) {
+        if (img2DTy_ == 0u) {
+            img2DTy_ = nextId();
+            // OpTypeImage sampledTy Dim=2D(1) Depth=0 Arrayed=0 MS=0 Sampled=1 Format=Unknown(0)
+            emit(types_, 25u, {img2DTy_, sampledTy, 1u, 0u, 0u, 0u, 1u, 0u});
+        }
+        return img2DTy_;
+    }
+
+    uint32_t typeSampler() {
+        if (samplerTy_ == 0u) {
+            samplerTy_ = nextId();
+            emit(types_, 26u, {samplerTy_}); // OpTypeSampler
+        }
+        return samplerTy_;
+    }
+
+    uint32_t typeSampledImage(uint32_t imgTy) {
+        auto it = sampledImgTys_.find(imgTy);
+        if (it != sampledImgTys_.end()) return it->second;
+        const uint32_t id = nextId();
+        emit(types_, 27u, {id, imgTy}); // OpTypeSampledImage
+        sampledImgTys_[imgTy] = id;
         return id;
     }
 
@@ -839,11 +1093,18 @@ public:
         return id;
     }
 
+    uint32_t constVec(uint32_t count, float x, float y, float z, float w) {
+        if (count == 1u) return constF32(x);
+        const uint32_t vt = typeVec(typeFloat(32u), count);
+        std::vector<uint32_t> args = {vt, nextId(), constF32(x), constF32(y)};
+        if (count >= 3u) args.push_back(constF32(z));
+        if (count >= 4u) args.push_back(constF32(w));
+        emit(types_, 44u, args); // OpConstantComposite
+        return args[1];
+    }
+
     uint32_t constVec4(float x, float y, float z, float w) {
-        const uint32_t v4 = typeVec(typeFloat(32u), 4u);
-        const uint32_t id = nextId();
-        emit(types_, 44u, {v4, id, constF32(x), constF32(y), constF32(z), constF32(w)}); // OpConstantComposite
-        return id;
+        return constVec(4u, x, y, z, w);
     }
 
     uint32_t variable(uint32_t ptrTy, uint32_t storageClass) {
@@ -885,7 +1146,7 @@ public:
 
     std::vector<uint32_t> finalize() {
         std::vector<uint32_t> out;
-        out.reserve(64u + annotations_.size() + types_.size() + body_.size());
+        out.reserve(96u + annotations_.size() + types_.size() + body_.size());
         // Header: SPIR-V 1.0
         out.push_back(0x07230203u);
         out.push_back(0x00010000u);
@@ -918,11 +1179,15 @@ public:
 private:
     uint32_t bound_ = 1u;
     uint32_t voidTy_ = 0u;
+    uint32_t img2DTy_ = 0u;
+    uint32_t samplerTy_ = 0u;
     uint32_t extImportId_ = 0u;
     std::map<uint64_t, uint32_t> intTys_;
-    std::map<uint32_t, uint32_t> constI32_;
+    std::map<uint32_t, uint32_t> constU32_;
     std::map<uint32_t, uint32_t> floatTys_;
     std::map<uint64_t, uint32_t> vecTys_;
+    std::map<uint64_t, uint32_t> arrTys_;
+    std::map<uint32_t, uint32_t> sampledImgTys_;
     std::map<uint64_t, uint32_t> ptrTys_;
     std::map<uint32_t, uint32_t> constF32_;
     std::vector<uint32_t> extImports_;
@@ -934,8 +1199,60 @@ private:
     std::vector<uint32_t> body_;
 };
 
-// Emits a driver-validatable SPIR-V 1.0 diagnostic shader matching the parsed stage & I/O signature
-// (provisional descriptor/location slots until r70 confirms exact c35 AIR binding metadata).
+// Assign deterministic collision-free Vulkan DescriptorSet 0 binding slots matching Metal indices where possible
+std::string assignVkBindingsAndFormat(AirModuleIr& ir) {
+    std::set<uint32_t> usedBindings;
+    auto claimBinding = [&](uint32_t preferred) -> uint32_t {
+        uint32_t b = preferred;
+        while (usedBindings.count(b) != 0u) b++;
+        usedBindings.insert(b);
+        return b;
+    };
+    for (auto& bi : ir.bindings) {
+        if (bi.kind == "buf") {
+            bi.vkBinding = claimBinding(bi.loc >= 0 ? static_cast<uint32_t>(bi.loc) : 10u);
+        }
+    }
+    for (auto& bi : ir.bindings) {
+        if (bi.kind == "tex") {
+            bi.vkBinding = claimBinding(bi.loc >= 0 ? static_cast<uint32_t>(bi.loc) : 0u);
+        }
+    }
+    for (auto& bi : ir.bindings) {
+        if (bi.kind == "samp") {
+            const uint32_t pref = (bi.loc >= 0 ? static_cast<uint32_t>(bi.loc) : 0u) + 16u;
+            bi.vkBinding = claimBinding(pref);
+        }
+    }
+
+    std::ostringstream ss;
+    bool first = true;
+    uint32_t nextInLoc = 0u;
+    uint32_t nextOutLoc = 0u;
+    for (auto& bi : ir.bindings) {
+        if (bi.kind == "vin" || bi.kind == "fin") {
+            if (!bi.hasLoc) { bi.loc = static_cast<int32_t>(nextInLoc); bi.hasLoc = true; }
+            nextInLoc = std::max(nextInLoc, static_cast<uint32_t>(bi.loc) + 1u);
+        } else if (bi.kind == "vout") {
+            if (!bi.hasLoc) { bi.loc = static_cast<int32_t>(nextOutLoc); bi.hasLoc = true; }
+            nextOutLoc = std::max(nextOutLoc, static_cast<uint32_t>(bi.loc) + 1u);
+        }
+        if (!first) ss << ",";
+        first = false;
+        ss << bi.kind;
+        if (bi.kind == "buf" || bi.kind == "tex" || bi.kind == "samp") {
+            ss << "(mtl=" << bi.loc << "->vk=" << bi.vkBinding << ")";
+        } else if (bi.kind == "vin" || bi.kind == "fin" || bi.kind == "vout" || bi.kind == "rt") {
+            ss << "(loc=" << bi.loc << ",f" << bi.vecWidth << ")";
+        }
+        if (!bi.name.empty()) ss << ":" << bi.name;
+    }
+    return ss.str();
+}
+
+// Emits a binding-accurate SPIR-V 1.0 diagnostic shader matching parsed AIR stage, I/O locations,
+// vector widths, Uniform buffers, and texture/sampler descriptors.
+// Honest status: AIR instruction-body math lowering is not implemented yet.
 std::vector<uint32_t> buildDiagnosticStageSpirv(const AirModuleIr& ir, uint32_t& outArgCount) {
     outArgCount = 0u;
     const AirType* entryFnTy = nullptr;
@@ -951,65 +1268,300 @@ std::vector<uint32_t> buildDiagnosticStageSpirv(const AirModuleIr& ir, uint32_t&
     SpirvBuilder spv;
     const uint32_t tVoid = spv.typeVoid();
     const uint32_t tF32 = spv.typeFloat(32u);
+    const uint32_t tV2 = spv.typeVec(tF32, 2u);
     const uint32_t tV4 = spv.typeVec(tF32, 4u);
     const uint32_t tFn = spv.typeFn(tVoid);
     const uint32_t fnMain = spv.nextId();
     spv.addName(fnMain, "main");
 
-    std::vector<uint32_t> iface;
+    auto spvTypeForWidth = [&](uint32_t w) -> uint32_t {
+        if (w <= 1u) return tF32;
+        if (w == 2u) return tV2;
+        if (w == 3u) return spv.typeVec(tF32, 3u);
+        return tV4;
+    };
+
+    auto expandToVec4 = [&](std::vector<uint32_t>& b, uint32_t valId, uint32_t width) -> uint32_t {
+        if (width >= 4u) return valId;
+        const uint32_t c0 = spv.constF32(0.0f);
+        const uint32_t c1 = spv.constF32(1.0f);
+        if (width == 1u) {
+            const uint32_t r = spv.nextId();
+            spv.emit(b, 80u, {tV4, r, valId, c0, c0, c1}); // OpCompositeConstruct
+            return r;
+        }
+        const uint32_t e0 = spv.nextId();
+        const uint32_t e1 = spv.nextId();
+        spv.emit(b, 81u, {tF32, e0, valId, 0u}); // OpCompositeExtract
+        spv.emit(b, 81u, {tF32, e1, valId, 1u});
+        uint32_t e2 = c0;
+        if (width == 3u) {
+            e2 = spv.nextId();
+            spv.emit(b, 81u, {tF32, e2, valId, 2u});
+        }
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 80u, {tV4, r, e0, e1, e2, c1});
+        return r;
+    };
+
+    auto narrowFromVec4 = [&](std::vector<uint32_t>& b, uint32_t v4Id, uint32_t width) -> uint32_t {
+        if (width >= 4u) return v4Id;
+        if (width == 1u) {
+            const uint32_t r = spv.nextId();
+            spv.emit(b, 81u, {tF32, r, v4Id, 0u});
+            return r;
+        }
+        if (width == 2u) {
+            const uint32_t r = spv.nextId();
+            spv.emit(b, 79u, {tV2, r, v4Id, v4Id, 0u, 1u}); // OpVectorShuffle
+            return r;
+        }
+        const uint32_t r = spv.nextId();
+        spv.emit(b, 79u, {spv.typeVec(tF32, 3u), r, v4Id, v4Id, 0u, 1u, 2u});
+        return r;
+    };
+
+    // Shared Uniform buffer block type (fixed vec4[16] for strict PowerVR Vulkan 1.0/1.1 compatibility)
+    uint32_t uboStructTy = 0u;
+    uint32_t ptrUniformStruct = 0u;
+    uint32_t ptrUniformV4 = 0u;
+    auto ensureUboTypes = [&]() {
+        if (uboStructTy != 0u) return;
+        const uint32_t arrLen = spv.constU32(16u);
+        const uint32_t arrTy = spv.typeArray(tV4, arrLen);
+        spv.decorate(arrTy, 6u, 16u); // ArrayStride 16
+        uboStructTy = spv.typeStruct({arrTy});
+        spv.decorateNoArg(uboStructTy, 2u); // Block
+        spv.memberDecorate(uboStructTy, 0u, 35u, 0u); // Offset 0
+        ptrUniformStruct = spv.typePtr(2u, uboStructTy); // Uniform
+        ptrUniformV4 = spv.typePtr(2u, tV4);
+    };
+
+    std::vector<uint32_t> iface; // SPIR-V 1.0: ONLY Input (1) and Output (3) variables!
+    std::vector<uint32_t> uboVars;
+    for (const auto& bi : ir.bindings) {
+        if (bi.kind == "buf") {
+            ensureUboTypes();
+            const uint32_t bv = spv.variable(ptrUniformStruct, 2u);
+            spv.decorate(bv, 34u, 0u);           // DescriptorSet 0
+            spv.decorate(bv, 33u, bi.vkBinding); // Binding
+            if (!bi.name.empty()) spv.addName(bv, bi.name);
+            uboVars.push_back(bv);
+        }
+    }
+
     if (ir.stage == "vertex") {
         // Strict Vulkan spec gl_PerVertex { vec4 gl_Position; }
         const uint32_t stPerVtx = spv.typeStruct({tV4});
-        spv.decorateNoArg(stPerVtx, 2u);          // Block
+        spv.decorateNoArg(stPerVtx, 2u);           // Block
         spv.memberDecorate(stPerVtx, 0u, 11u, 0u); // BuiltIn Position
         const uint32_t ptrOutStruct = spv.typePtr(3u, stPerVtx); // Output
         const uint32_t ptrOutV4 = spv.typePtr(3u, tV4);          // Output vec4
-        const uint32_t varOut = spv.variable(ptrOutStruct, 3u);
-        const uint32_t inPos = spv.variable(spv.typePtr(1u, tV4), 1u); // Input vec4
-        spv.decorate(inPos, 30u, 0u); // Location 0
-        const uint32_t cZero = spv.constI32(0);
-        iface.push_back(varOut);
-        iface.push_back(inPos);
+        const uint32_t varPerVtx = spv.variable(ptrOutStruct, 3u);
+        iface.push_back(varPerVtx);
+
+        struct StageVar { uint32_t varId; uint32_t width; int32_t loc; std::string name; };
+        std::vector<StageVar> inVars;
+        std::vector<StageVar> outVars;
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == "vin") {
+                const uint32_t vt = spvTypeForWidth(bi.vecWidth);
+                const uint32_t iv = spv.variable(spv.typePtr(1u, vt), 1u);
+                spv.decorate(iv, 30u, static_cast<uint32_t>(std::max(0, bi.loc))); // Location
+                if (!bi.name.empty()) spv.addName(iv, "in_" + bi.name);
+                iface.push_back(iv);
+                inVars.push_back({iv, bi.vecWidth, bi.loc, bi.name});
+            } else if (bi.kind == "vout") {
+                const uint32_t vt = spvTypeForWidth(bi.vecWidth);
+                const uint32_t ov = spv.variable(spv.typePtr(3u, vt), 3u);
+                spv.decorate(ov, 30u, static_cast<uint32_t>(std::max(0, bi.loc))); // Location
+                if (!bi.name.empty()) spv.addName(ov, "out_" + bi.name);
+                iface.push_back(ov);
+                outVars.push_back({ov, bi.vecWidth, bi.loc, bi.name});
+            }
+        }
+        // Fallback minimal input if metadata had no explicit vin nodes
+        if (inVars.empty()) {
+            const uint32_t iv = spv.variable(spv.typePtr(1u, tV4), 1u);
+            spv.decorate(iv, 30u, 0u);
+            iface.push_back(iv);
+            inVars.push_back({iv, 4u, 0, "POSITION0"});
+        }
+
+        const uint32_t cZeroI = spv.constU32(0u);
+        const uint32_t cZeroV4 = spv.constVec4(0.0f, 0.0f, 0.0f, 0.0f);
         spv.addEntryPoint(0u, fnMain, "main", iface); // Vertex
 
         auto& b = spv.body();
         spv.emit(b, 54u, {tVoid, fnMain, 0u, tFn}); // OpFunction
         const uint32_t lbl = spv.nextId();
         spv.emit(b, 248u, {lbl});                   // OpLabel
-        const uint32_t loaded = spv.nextId();
-        spv.emit(b, 61u, {tV4, loaded, inPos});     // OpLoad
+
+        // Pick position input (first named POSITION* or loc=0)
+        size_t posIdx = 0u;
+        for (size_t i = 0u; i < inVars.size(); ++i) {
+            if (inVars[i].name.find("POSITION") != std::string::npos || inVars[i].loc == 0) {
+                posIdx = i;
+                break;
+            }
+        }
+        std::vector<uint32_t> loadedInV4(inVars.size(), cZeroV4);
+        for (size_t i = 0u; i < inVars.size(); ++i) {
+            const uint32_t ld = spv.nextId();
+            spv.emit(b, 61u, {spvTypeForWidth(inVars[i].width), ld, inVars[i].varId}); // OpLoad
+            loadedInV4[i] = expandToVec4(b, ld, inVars[i].width);
+        }
+
+        uint32_t outPos = loadedInV4[posIdx];
+        // Reference every uniform buffer slot cleanly with * 0.0 so PowerVR validates layouts
+        for (uint32_t bv : uboVars) {
+            const uint32_t bp = spv.nextId();
+            spv.emit(b, 65u, {ptrUniformV4, bp, bv, cZeroI, cZeroI}); // OpAccessChain
+            const uint32_t bvVal = spv.nextId();
+            spv.emit(b, 61u, {tV4, bvVal, bp});
+            const uint32_t z = spv.nextId();
+            spv.emit(b, 133u, {tV4, z, bvVal, cZeroV4}); // OpFMul
+            const uint32_t acc = spv.nextId();
+            spv.emit(b, 129u, {tV4, acc, outPos, z});    // OpFAdd
+            outPos = acc;
+        }
         const uint32_t posPtr = spv.nextId();
-        spv.emit(b, 65u, {ptrOutV4, posPtr, varOut, cZero}); // OpAccessChain
-        spv.emit(b, 62u, {posPtr, loaded});         // OpStore
-        spv.emit(b, 253u, {});                      // OpReturn
-        spv.emit(b, 56u, {});                       // OpFunctionEnd
+        spv.emit(b, 65u, {ptrOutV4, posPtr, varPerVtx, cZeroI});
+        spv.emit(b, 62u, {posPtr, outPos});
+
+        // Write matching varyings from matching-named input (or fallback zero)
+        for (const auto& ov : outVars) {
+            uint32_t srcV4 = cZeroV4;
+            for (size_t i = 0u; i < inVars.size(); ++i) {
+                if (!ov.name.empty() && inVars[i].name == ov.name) {
+                    srcV4 = loadedInV4[i];
+                    break;
+                }
+            }
+            const uint32_t narrowed = narrowFromVec4(b, srcV4, ov.width);
+            spv.emit(b, 62u, {ov.varId, narrowed});
+        }
+
+        spv.emit(b, 253u, {}); // OpReturn
+        spv.emit(b, 56u, {});  // OpFunctionEnd
         return spv.finalize();
     }
 
     if (ir.stage == "fragment") {
         const uint32_t glslExt = spv.importGlslStd450();
-        const uint32_t ptrOutV4 = spv.typePtr(3u, tV4); // Output
-        const uint32_t outColor = spv.variable(ptrOutV4, 3u);
-        spv.decorate(outColor, 30u, 0u); // Location 0
+        const uint32_t outColor = spv.variable(spv.typePtr(3u, tV4), 3u);
+        spv.decorate(outColor, 30u, 0u); // Location 0 (SV_TARGET0)
+        spv.addName(outColor, "out_SV_TARGET0");
         iface.push_back(outColor);
-        const uint32_t inColor = spv.variable(spv.typePtr(1u, tV4), 1u);
-        spv.decorate(inColor, 30u, 0u); // Location 0
-        iface.push_back(inColor);
-        const uint32_t cAbsConst = spv.constVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+        struct FragInVar { uint32_t varId; uint32_t width; std::string name; };
+        std::vector<FragInVar> inVars;
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == "fin") {
+                const uint32_t vt = spvTypeForWidth(bi.vecWidth);
+                const uint32_t iv = spv.variable(spv.typePtr(1u, vt), 1u);
+                spv.decorate(iv, 30u, static_cast<uint32_t>(std::max(0, bi.loc)));
+                if (!bi.name.empty()) spv.addName(iv, "in_" + bi.name);
+                iface.push_back(iv);
+                inVars.push_back({iv, bi.vecWidth, bi.name});
+            }
+        }
+        if (inVars.empty()) {
+            const uint32_t iv = spv.variable(spv.typePtr(1u, tV4), 1u);
+            spv.decorate(iv, 30u, 0u);
+            iface.push_back(iv);
+            inVars.push_back({iv, 4u, "COLOR0"});
+        }
+
+        std::vector<uint32_t> texVars;
+        std::vector<uint32_t> sampVars;
+        uint32_t img2DTy = 0u, samplerTy = 0u, sampledImgTy = 0u;
+        uint32_t ptrImg = 0u, ptrSamp = 0u;
+        for (const auto& bi : ir.bindings) {
+            if (bi.kind == "tex") {
+                if (img2DTy == 0u) {
+                    img2DTy = spv.typeImage2D(tF32);
+                    ptrImg = spv.typePtr(0u, img2DTy); // UniformConstant
+                }
+                const uint32_t tv = spv.variable(ptrImg, 0u);
+                spv.decorate(tv, 34u, 0u);
+                spv.decorate(tv, 33u, bi.vkBinding);
+                if (!bi.name.empty()) spv.addName(tv, bi.name);
+                texVars.push_back(tv);
+            } else if (bi.kind == "samp") {
+                if (samplerTy == 0u) {
+                    samplerTy = spv.typeSampler();
+                    ptrSamp = spv.typePtr(0u, samplerTy); // UniformConstant
+                }
+                const uint32_t sv = spv.variable(ptrSamp, 0u);
+                spv.decorate(sv, 34u, 0u);
+                spv.decorate(sv, 33u, bi.vkBinding);
+                if (!bi.name.empty()) spv.addName(sv, bi.name);
+                sampVars.push_back(sv);
+            }
+        }
+        if (!texVars.empty() && !sampVars.empty()) {
+            sampledImgTy = spv.typeSampledImage(img2DTy);
+        }
+
+        const uint32_t cZeroI = spv.constU32(0u);
+        const uint32_t cZeroV4 = spv.constVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        const uint32_t cZeroV2 = spv.constVec(2u, 0.0f, 0.0f, 0.0f, 0.0f);
         spv.addEntryPoint(4u, fnMain, "main", iface); // Fragment
         spv.addExecutionMode(fnMain, 7u);             // OriginUpperLeft
+
         auto& b = spv.body();
         spv.emit(b, 54u, {tVoid, fnMain, 0u, tFn});
         const uint32_t lbl = spv.nextId();
         spv.emit(b, 248u, {lbl});
-        const uint32_t ldCol = spv.nextId();
-        spv.emit(b, 61u, {tV4, ldCol, inColor});
-        const uint32_t absCol = spv.nextId();
-        // GLSL.std.450 FAbs = 4
-        spv.emit(b, 12u, {tV4, absCol, glslExt, 4u, ldCol});
-        const uint32_t mulCol = spv.nextId();
-        spv.emit(b, 133u, {tV4, mulCol, absCol, cAbsConst}); // OpFMul
-        spv.emit(b, 62u, {outColor, mulCol});
+
+        uint32_t accCol = cZeroV4;
+        uint32_t uvForSample = cZeroV2;
+        bool gotUv = false;
+        for (const auto& iv : inVars) {
+            const uint32_t ld = spv.nextId();
+            spv.emit(b, 61u, {spvTypeForWidth(iv.width), ld, iv.varId});
+            if (!gotUv && iv.width == 2u) {
+                uvForSample = ld;
+                gotUv = true;
+            }
+            const uint32_t asV4 = expandToVec4(b, ld, iv.width);
+            const uint32_t absV = spv.nextId();
+            spv.emit(b, 12u, {tV4, absV, glslExt, 4u, asV4}); // GLSL.std.450 FAbs
+            const uint32_t addV = spv.nextId();
+            spv.emit(b, 129u, {tV4, addV, accCol, absV});
+            accCol = addV;
+        }
+        for (uint32_t bv : uboVars) {
+            const uint32_t bp = spv.nextId();
+            spv.emit(b, 65u, {ptrUniformV4, bp, bv, cZeroI, cZeroI});
+            const uint32_t bvVal = spv.nextId();
+            spv.emit(b, 61u, {tV4, bvVal, bp});
+            const uint32_t z = spv.nextId();
+            spv.emit(b, 133u, {tV4, z, bvVal, cZeroV4});
+            const uint32_t addV = spv.nextId();
+            spv.emit(b, 129u, {tV4, addV, accCol, z});
+            accCol = addV;
+        }
+        if (sampledImgTy != 0u) {
+            for (size_t i = 0u; i < texVars.size(); ++i) {
+                const uint32_t sv = sampVars[std::min(i, sampVars.size() - 1u)];
+                const uint32_t ldImg = spv.nextId();
+                const uint32_t ldSamp = spv.nextId();
+                const uint32_t combined = spv.nextId();
+                const uint32_t sampled = spv.nextId();
+                spv.emit(b, 61u, {img2DTy, ldImg, texVars[i]});
+                spv.emit(b, 61u, {samplerTy, ldSamp, sv});
+                spv.emit(b, 86u, {sampledImgTy, combined, ldImg, ldSamp}); // OpSampledImage
+                spv.emit(b, 87u, {tV4, sampled, combined, uvForSample});   // OpImageSampleImplicitLod
+                const uint32_t z = spv.nextId();
+                spv.emit(b, 133u, {tV4, z, sampled, cZeroV4});
+                const uint32_t addV = spv.nextId();
+                spv.emit(b, 129u, {tV4, addV, accCol, z});
+                accCol = addV;
+            }
+        }
+        spv.emit(b, 62u, {outColor, accCol});
         spv.emit(b, 253u, {});
         spv.emit(b, 56u, {});
         return spv.finalize();
@@ -1026,7 +1578,7 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
     const std::string& entryHint
 ) {
     AirSpirvCompileResult res;
-    const AirModuleIr ir = parseAirModuleIr(bitcodeData, bitcodeSize, entryHint);
+    AirModuleIr ir = parseAirModuleIr(bitcodeData, bitcodeSize, entryHint);
     res.parsedOk = ir.parsedOk;
     res.stage = ir.stage.empty() ? "unknown" : ir.stage;
     res.entryName = ir.entryName;
@@ -1039,6 +1591,11 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
         if (fn.isDeclaration && fn.name.rfind("air.", 0u) == 0u) {
             res.intrinsicCount++;
         }
+    }
+
+    // Assign collision-free Vulkan DescriptorSet 0 bindings and format compact summary
+    if (!ir.bindings.empty()) {
+        res.bindSummary = assignVkBindingsAndFormat(ir);
     }
 
     // Build compact sample of binding-relevant decoded metadata strings
@@ -1074,14 +1631,15 @@ AirSpirvCompileResult compileAirToSpirvDiagnostic(
         res.spirvWords = buildDiagnosticStageSpirv(ir, res.argCount);
     }
 
-    // Honest flag: provisional diagnostic SPIR-V validates Vulkan pipeline path on GPU,
-    // while full binding-accurate lowering waits for exact c35 metadata binding slots from r71 trace.
-    res.bindingsProvisional = true;
+    // Honest status: exact AIR metadata bindings extracted and emitted into SPIR-V,
+    // while AIR instruction-body math lowering (fnInsts -> SPIR-V math ops) is still pending.
+    res.bindingsProvisional = ir.bindings.empty();
+    res.bodyLowered = false;
     res.compiledOk = false;
     if (res.spirvWords.empty()) {
-        res.error = "unsupported AIR stage (" + res.stage + ") for diagnostic SPIR-V emit";
+        res.error = "unsupported AIR stage (" + res.stage + ") for binding-accurate SPIR-V emit";
     } else {
-        res.error = "awaiting c35 binding slot confirmation before live MTLLibrary bind";
+        res.error = "binding-accurate SPIR-V emitted; AIR body math lowering pending";
     }
     return res;
 }

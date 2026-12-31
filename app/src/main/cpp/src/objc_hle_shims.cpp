@@ -615,6 +615,7 @@ uint64_t gShaderDumpFilesSaved = 0;
 uint64_t gShaderHexDumpLogs = 0;
 std::unordered_set<uint64_t> gSeenDispatchDataHashes;
 std::unordered_set<uint64_t> gSeenMtlLibHashes;
+std::unordered_map<uint64_t, uint64_t> gCachedDiagMtlLibs;
 std::unordered_map<std::string, uint64_t> gNsLogRepeatCounts;
 
 uint64_t fnv1aHashBytes(const uint8_t* ptr, size_t size) {
@@ -866,6 +867,7 @@ void resetGuestVfs() {
     gShaderHexDumpLogs = 0;
     gSeenDispatchDataHashes.clear();
     gSeenMtlLibHashes.clear();
+    gCachedDiagMtlLibs.clear();
     gNsLogRepeatCounts.clear();
 }
 
@@ -6288,6 +6290,10 @@ bool isExtendedHleInstanceSelector(const std::string& clsName, const std::string
         clsName == "MTLVertexBufferLayoutDescriptor" ||
         clsName == "MTLCompileOptions" || clsName == "MTLCaptureManager" ||
         clsName == "MTLDepthStencilState" || clsName == "MTLSamplerState" ||
+        clsName == "MTLLibrary" || clsName == "MTLFunction" ||
+        clsName == "MTLRenderPipelineState" || clsName == "MTLComputePipelineState" ||
+        clsName == "MTLRenderCommandEncoder" || clsName == "MTLBlitCommandEncoder" ||
+        clsName == "MTLComputeCommandEncoder" || clsName == "MTLParallelRenderCommandEncoder" ||
         clsName == "NSError") {
         return true;
     }
@@ -9679,7 +9685,7 @@ bool tryHandleExtendedObjcMsgSend(
         auto sit = ctx.mtlSelectorCounts.find(key);
         if (sit != ctx.mtlSelectorCounts.end()) {
             sit->second++;
-        } else if (ctx.mtlSelectorCounts.size() < 128u) {
+        } else if (ctx.mtlSelectorCounts.size() < 256u) {
             ctx.mtlSelectorCounts.emplace(key, 1u);
         }
     }
@@ -10043,6 +10049,15 @@ bool tryHandleExtendedObjcMsgSend(
                         const uint8_t* ptr = mem + dataPtr;
                         const size_t nBytes = static_cast<size_t>(len);
                         const uint64_t lHash = fnv1aHashBytes(ptr, nBytes);
+                        auto cachedIt = gCachedDiagMtlLibs.find(lHash);
+                        if (cachedIt != gCachedDiagMtlLibs.end() && cachedIt->second != 0ULL) {
+                            if (st.x[3] != 0ULL && inGuestRange(st.x[3], 8ULL, memSize)) {
+                                const uint64_t zeroErr = 0ULL;
+                                std::memcpy(mem + st.x[3], &zeroErr, 8);
+                            }
+                            ctx.cpu.resumeFromShim(cachedIt->second);
+                            return true;
+                        }
                         const bool isUniq = gSeenMtlLibHashes.insert(lHash).second;
                         const MetalLibrarySummary lib = inspectMetalLibraryBuffer(ptr, nBytes, "newLibraryWithData");
                         if (isUniq) {
@@ -10052,10 +10067,12 @@ bool tryHandleExtendedObjcMsgSend(
                         } else {
                             shouldLogLib = false;
                         }
+                        uint64_t diagLibObj = 0ULL;
                         if (lib.valid) {
                             gCacheMtlbHits++;
                             libAudit = formatMetalLibSummary(lib);
-                            if (isUniq && gShaderHexDumpLogs < 6u) {
+                            const bool doFullDump = (isUniq && gShaderHexDumpLogs < 6u);
+                            if (doFullDump) {
                                 gShaderHexDumpLogs++;
                                 std::ostringstream hd;
                                 hd << "HLE MTLB#" << gShaderHexDumpLogs
@@ -10077,8 +10094,10 @@ bool tryHandleExtendedObjcMsgSend(
                                        << ": " << formatHexOnly(ptr + lib.bitcodeOffset, nBytes - static_cast<size_t>(lib.bitcodeOffset), 32u);
                                     logHle(ctx, bc.str());
                                 }
-                                if (lib.bitcodeOffset < nBytes && lib.bitcodeSizeBytes > 0ULL &&
-                                    nBytes - static_cast<size_t>(lib.bitcodeOffset) >= static_cast<size_t>(lib.bitcodeSizeBytes)) {
+                            }
+                            if (lib.bitcodeOffset < nBytes && lib.bitcodeSizeBytes > 0ULL &&
+                                nBytes - static_cast<size_t>(lib.bitcodeOffset) >= static_cast<size_t>(lib.bitcodeSizeBytes)) {
+                                if (doFullDump) {
                                     const AirBitcodeSummary air = inspectAirBitcodeBuffer(
                                         ptr + lib.bitcodeOffset,
                                         static_cast<size_t>(lib.bitcodeSizeBytes)
@@ -10135,15 +10154,15 @@ bool tryHandleExtendedObjcMsgSend(
                                         size_t off = 0u;
                                         size_t part = 1u;
                                         while (off < val.size() && part <= 4u) {
-                                            size_t len = std::min(kChunk, val.size() - off);
-                                            if (off + len < val.size()) {
-                                                const size_t sep = val.rfind(';', off + len);
+                                            size_t lenChunk = std::min(kChunk, val.size() - off);
+                                            if (off + lenChunk < val.size()) {
+                                                const size_t sep = val.rfind(';', off + lenChunk);
                                                 if (sep != std::string::npos && sep > off + 200u) {
-                                                    len = (sep - off) + 1u;
+                                                    lenChunk = (sep - off) + 1u;
                                                 }
                                             }
-                                            logHle(ctx, pfx + "[" + std::to_string(part) + "]=" + val.substr(off, len));
-                                            off += len;
+                                            logHle(ctx, pfx + "[" + std::to_string(part) + "]=" + val.substr(off, lenChunk));
+                                            off += lenChunk;
                                             part++;
                                         }
                                     };
@@ -10152,18 +10171,22 @@ bool tryHandleExtendedObjcMsgSend(
                                     logAirChunked("cst", air.constDump);
                                     logAirChunked("md", air.mdDump);
                                     logAirChunked("ir", air.fnBodyDump);
+                                }
 
+                                if (isUniq && ctx.mtlUniqLibraryCount <= 32u) {
                                     const std::string entryHint = lib.sampleFunctions.empty() ? "" : lib.sampleFunctions[0];
                                     const AirSpirvCompileResult spvRes = compileAirToSpirvDiagnostic(
                                         ptr + lib.bitcodeOffset,
                                         static_cast<size_t>(lib.bitcodeSizeBytes),
                                         entryHint
                                     );
+                                    bool vkModOk = false;
                                     std::string vkStatus = "SKIP";
                                     if (!spvRes.spirvWords.empty()) {
                                         if (ctx.graphics != nullptr) {
                                             std::string vkErr;
                                             if (ctx.graphics->validateSpirvModule(spvRes.spirvWords, vkErr)) {
+                                                vkModOk = true;
                                                 vkStatus = "OK(" + std::to_string(spvRes.spirvWords.size() * 4u) + "B)";
                                             } else {
                                                 vkStatus = "FAIL(" + vkErr + ")";
@@ -10173,7 +10196,7 @@ bool tryHandleExtendedObjcMsgSend(
                                         }
                                     }
                                     std::ostringstream spvLog;
-                                    spvLog << "HLE AIR#" << gShaderHexDumpLogs
+                                    spvLog << "HLE AIR#" << ctx.mtlUniqLibraryCount
                                            << " spirv=" << (spvRes.spirvWords.empty() ? "NONE" : ("DIAG(" + std::to_string(spvRes.spirvWords.size()) + "w)"))
                                            << " parse=" << (spvRes.parsedOk ? 1 : 0)
                                            << " stage=" << spvRes.stage
@@ -10183,29 +10206,55 @@ bool tryHandleExtendedObjcMsgSend(
                                            << " inst=" << spvRes.instCount
                                            << " intr=" << spvRes.intrinsicCount
                                            << " mdStr=" << spvRes.mdStringCount
+                                           << " prov=" << (spvRes.bindingsProvisional ? 1 : 0)
+                                           << " bodyLowered=" << (spvRes.bodyLowered ? 1 : 0)
                                            << " vkMod=" << vkStatus;
-                                    if (!spvRes.mdSample.empty()) spvLog << " md=[" << spvRes.mdSample << "]";
+                                    if (!spvRes.bindSummary.empty()) spvLog << " bind=[" << spvRes.bindSummary << "]";
                                     if (!spvRes.error.empty()) spvLog << " note=" << spvRes.error;
                                     logHle(ctx, spvLog.str());
+
+                                    if (vkModOk) {
+                                        diagLibObj = ctx.runtime.createObjectInstance("MTLLibrary", 0);
+                                        ctx.runtime.setObjProp(diagLibObj, "device", rx);
+                                        ctx.runtime.setObjStrProp(diagLibObj, "entryName", spvRes.entryName.empty() ? "Main" : spvRes.entryName);
+                                        ctx.runtime.setObjStrProp(diagLibObj, "stage", spvRes.stage);
+                                        ctx.runtime.setObjStrProp(diagLibObj, "bindSummary", spvRes.bindSummary);
+                                        ctx.runtime.setObjProp(diagLibObj, "diagBacked", 1ULL);
+                                        ctx.runtime.setObjProp(diagLibObj, "vkModOk", 1ULL);
+                                        gCachedDiagMtlLibs[lHash] = diagLibObj;
+                                    }
                                 }
-                                if (gShaderDumpFilesSaved < 6u && nBytes <= 1024u * 1024u) {
-                                    const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
-                                    if (!tmpDir.empty()) {
-                                        const std::string outPath = tmpDir + "shader_dump_" + std::to_string(gShaderDumpFilesSaved + 1u) + ".metallib";
-                                        FILE* fp = std::fopen(outPath.c_str(), "wb");
-                                        if (fp) {
-                                            const size_t written = std::fwrite(ptr, 1u, nBytes, fp);
-                                            std::fclose(fp);
-                                            if (written == nBytes) {
-                                                gShaderDumpFilesSaved++;
-                                                logHle(ctx, "HLE MTLB saved -> " + outPath + " (" + std::to_string(nBytes) + "B)");
-                                            }
+                            }
+                            if (doFullDump && gShaderDumpFilesSaved < 6u && nBytes <= 1024u * 1024u) {
+                                const std::string tmpDir = ensureSandboxSubdir(ctx, "tmp", true);
+                                if (!tmpDir.empty()) {
+                                    const std::string outPath = tmpDir + "shader_dump_" + std::to_string(gShaderDumpFilesSaved + 1u) + ".metallib";
+                                    FILE* fp = std::fopen(outPath.c_str(), "wb");
+                                    if (fp) {
+                                        const size_t written = std::fwrite(ptr, 1u, nBytes, fp);
+                                        std::fclose(fp);
+                                        if (written == nBytes) {
+                                            gShaderDumpFilesSaved++;
+                                            logHle(ctx, "HLE MTLB saved -> " + outPath + " (" + std::to_string(nBytes) + "B)");
                                         }
                                     }
                                 }
                             }
                         } else {
                             libAudit = " [non-MTLB: " + formatBytePeek(ptr, nBytes, 32u) + "]";
+                        }
+                        if (diagLibObj != 0ULL) {
+                            if (st.x[3] != 0ULL && inGuestRange(st.x[3], 8ULL, memSize)) {
+                                const uint64_t zeroErr = 0ULL;
+                                std::memcpy(mem + st.x[3], &zeroErr, 8);
+                            }
+                            if (shouldLogLib) {
+                                logHle(ctx, "HLE [MTLDevice " + selStr +
+                                       (detail.empty() ? "" : " \"" + detail + "\"") +
+                                       "]" + libAudit + " -> MTLLibrary(DIAG/vkMod=OK; AIR body math lowering pending)");
+                            }
+                            ctx.cpu.resumeFromShim(diagLibObj);
+                            return true;
                         }
                     }
                     if (shouldLogLib) {
@@ -10223,6 +10272,35 @@ bool tryHandleExtendedObjcMsgSend(
                 }
             } else {
                 ctx.mtlNewPipelineCount++;
+                if (selStr == "newRenderPipelineStateWithDescriptor:error:" ||
+                    selStr == "newRenderPipelineStateWithDescriptor:options:reflection:error:") {
+                    uint64_t vFn = 0ULL, fFn = 0ULL;
+                    if (st.x[2] != 0ULL) {
+                        ctx.runtime.getObjProp(st.x[2], "vertexFunction", vFn);
+                        ctx.runtime.getObjProp(st.x[2], "fragmentFunction", fFn);
+                    }
+                    if (vFn != 0ULL || fFn != 0ULL) {
+                        const uint64_t pso = ctx.runtime.createObjectInstance("MTLRenderPipelineState", 0);
+                        ctx.runtime.setObjProp(pso, "device", rx);
+                        ctx.runtime.setObjProp(pso, "vertexFunction", vFn);
+                        ctx.runtime.setObjProp(pso, "fragmentFunction", fFn);
+                        ctx.runtime.setObjProp(pso, "diagBacked", 1ULL);
+                        std::string vName = "?", fName = "?";
+                        if (vFn != 0ULL) ctx.runtime.getObjStrProp(vFn, "name", vName);
+                        if (fFn != 0ULL) ctx.runtime.getObjStrProp(fFn, "name", fName);
+                        const uint64_t errOutPtr = (selStr.find("options:") != std::string::npos) ? st.x[5] : st.x[3];
+                        if (errOutPtr != 0ULL && inGuestRange(errOutPtr, 8ULL, memSize)) {
+                            const uint64_t zeroErr = 0ULL;
+                            std::memcpy(mem + errOutPtr, &zeroErr, 8);
+                        }
+                        if (ctx.mtlNewPipelineCount <= 12u) {
+                            logHle(ctx, "HLE [MTLDevice " + selStr + " vs=" + vName + " fs=" + fName +
+                                   "] -> MTLRenderPipelineState(DIAG; AIR body math pending)");
+                        }
+                        ctx.cpu.resumeFromShim(pso);
+                        return true;
+                    }
+                }
                 if (ctx.mtlNewPipelineCount <= 12u) {
                     logHle(ctx, "HLE [MTLDevice " + selStr +
                            (detail.empty() ? "" : " \"" + detail + "\"") +
@@ -10435,12 +10513,274 @@ bool tryHandleExtendedObjcMsgSend(
             selStr == "computeCommandEncoder" || selStr == "computeCommandEncoderWithDispatchType:" ||
             selStr == "computeCommandEncoderWithDescriptor:") {
             ctx.mtlRenderEncoderCount++;
+            uint64_t dev = 0ULL;
+            ctx.runtime.getObjProp(rx, "device", dev);
+            const char* encClass = (selStr.find("blit") != std::string::npos) ? "MTLBlitCommandEncoder"
+                                 : (selStr.find("compute") != std::string::npos) ? "MTLComputeCommandEncoder"
+                                 : "MTLRenderCommandEncoder";
+            const uint64_t enc = ctx.runtime.createObjectInstance(encClass, 0);
+            ctx.runtime.setObjProp(enc, "device", dev);
+            ctx.runtime.setObjProp(enc, "commandBuffer", rx);
+            ctx.runtime.setObjProp(enc, "diagBacked", 1ULL);
             if (ctx.mtlRenderEncoderCount <= 12u) {
-                logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] -> nil (Vulkan command encoding pending; AIR->SPIR-V needed)");
+                logHle(ctx, std::string("HLE [MTLCommandBuffer ") + selStr +
+                       "] -> " + encClass + "(DIAG X-ray; AIR body math lowering pending)");
+            }
+            ctx.cpu.resumeFromShim(enc);
+            return true;
+        }
+    }
+
+    if (instCls == "MTLLibrary") {
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "functionNames") {
+            const uint64_t arr = ctx.runtime.createObjectInstance("NSArray", 0);
+            std::string en;
+            ctx.runtime.getObjStrProp(rx, "entryName", en);
+            if (!en.empty()) {
+                ctx.runtime.setObjProp(arr, "count", 1ULL);
+                ctx.runtime.setObjProp(arr, "e0", ctx.runtime.createStringObject(en));
+            }
+            ctx.cpu.resumeFromShim(arr);
+            return true;
+        }
+        if (selStr == "newFunctionWithName:" || selStr == "newFunctionWithName:constantValues:error:") {
+            std::string reqName;
+            readObjcStrOrCFStr(ctx, st.x[2], reqName);
+            if (reqName.empty()) ctx.runtime.getObjStrProp(rx, "entryName", reqName);
+            if (selStr == "newFunctionWithName:constantValues:error:" && st.x[4] != 0ULL && inGuestRange(st.x[4], 8ULL, memSize)) {
+                const uint64_t zeroErr = 0ULL;
+                std::memcpy(mem + st.x[4], &zeroErr, 8);
+            }
+            const std::string cacheKey = "fn_" + reqName;
+            uint64_t fnObj = 0ULL;
+            if (!ctx.runtime.getObjProp(rx, cacheKey, fnObj) || fnObj == 0ULL) {
+                fnObj = ctx.runtime.createObjectInstance("MTLFunction", 0);
+                uint64_t dev = 0ULL;
+                ctx.runtime.getObjProp(rx, "device", dev);
+                std::string stage;
+                ctx.runtime.getObjStrProp(rx, "stage", stage);
+                const uint64_t fnType = (stage == "vertex") ? 1ULL : (stage == "fragment") ? 2ULL : (stage == "kernel") ? 3ULL : 0ULL;
+                ctx.runtime.setObjProp(fnObj, "device", dev);
+                ctx.runtime.setObjProp(fnObj, "library", rx);
+                ctx.runtime.setObjProp(fnObj, "functionType", fnType);
+                ctx.runtime.setObjProp(fnObj, "diagBacked", 1ULL);
+                ctx.runtime.setObjStrProp(fnObj, "name", reqName);
+                ctx.runtime.setObjProp(rx, cacheKey, fnObj);
+                ctx.mtlNewFunctionCount++;
+                if (ctx.mtlNewFunctionCount <= 12u) {
+                    logHle(ctx, "HLE [MTLLibrary " + selStr + " \"" + reqName +
+                           "\" stage=" + stage + "] -> MTLFunction(DIAG)");
+                }
+            }
+            ctx.cpu.resumeFromShim(fnObj);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLFunction") {
+        if (selStr == "name") { std::string s; ctx.runtime.getObjStrProp(rx, "name", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "functionType") { uint64_t t = 0; ctx.runtime.getObjProp(rx, "functionType", t); ctx.cpu.resumeFromShim(t); return true; }
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "vertexAttributes" || selStr == "stageInputAttributes") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSArray", 0)); return true;
+        }
+        if (selStr == "functionConstantsDictionary") {
+            ctx.cpu.resumeFromShim(ctx.runtime.createObjectInstance("NSDictionary", 0)); return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLRenderPipelineState" || instCls == "MTLComputePipelineState") {
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "label") { std::string s; ctx.runtime.getObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(ctx.runtime.createStringObject(s)); return true; }
+        if (selStr == "setLabel:") { std::string s; readObjcStrOrCFStr(ctx, st.x[2], s); ctx.runtime.setObjStrProp(rx, "label", s); ctx.cpu.resumeFromShim(0); return true; }
+        if (selStr == "maxTotalThreadsPerThreadgroup") { ctx.cpu.resumeFromShim(256ULL); return true; }
+        if (selStr == "threadExecutionWidth") { ctx.cpu.resumeFromShim(32ULL); return true; }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLRenderCommandEncoder" || instCls == "MTLParallelRenderCommandEncoder") {
+        if (selStr == "device") { uint64_t d = 0; ctx.runtime.getObjProp(rx, "device", d); ctx.cpu.resumeFromShim(d); return true; }
+        if (selStr == "setRenderPipelineState:") {
+            ctx.runtime.setObjProp(rx, "pso", st.x[2]);
+            if (ctx.mtlDrawLogCount < 24u && st.x[2] != 0ULL) {
+                uint64_t vFn = 0ULL, fFn = 0ULL;
+                ctx.runtime.getObjProp(st.x[2], "vertexFunction", vFn);
+                ctx.runtime.getObjProp(st.x[2], "fragmentFunction", fFn);
+                std::string vn = "?", fn = "?";
+                if (vFn != 0ULL) ctx.runtime.getObjStrProp(vFn, "name", vn);
+                if (fFn != 0ULL) ctx.runtime.getObjStrProp(fFn, "name", fn);
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setPSO vs=" + vn + " fs=" + fn + "]");
             }
             ctx.cpu.resumeFromShim(0);
             return true;
         }
+        if (selStr == "setVertexBuffer:offset:atIndex:" || selStr == "setVertexBuffers:offsets:withRange:") {
+            ctx.mtlBindVtxBufCount++;
+            if (ctx.mtlDrawLogCount < 24u && selStr == "setVertexBuffer:offset:atIndex:") {
+                uint64_t bPtr = 0ULL, bLen = 0ULL;
+                if (st.x[2] != 0ULL) {
+                    ctx.runtime.getObjProp(st.x[2], "ptr", bPtr);
+                    ctx.runtime.getObjProp(st.x[2], "len", bLen);
+                }
+                ctx.mtlDrawLogCount++;
+                std::ostringstream bs;
+                bs << "HLE [REnc setVtxBuf idx=" << st.x[4] << " off=" << st.x[3]
+                   << " len=" << bLen << " ptr=0x" << std::hex << bPtr << "]";
+                logHle(ctx, bs.str());
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setVertexBytes:length:atIndex:") {
+            ctx.mtlBindVtxBufCount++;
+            if (ctx.mtlDrawLogCount < 24u) {
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setVtxBytes idx=" + std::to_string(st.x[4]) +
+                       " len=" + std::to_string(st.x[3]) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFragmentBuffer:offset:atIndex:") {
+            ctx.mtlBindFragBufCount++;
+            if (ctx.mtlDrawLogCount < 24u) {
+                uint64_t bLen = 0ULL;
+                if (st.x[2] != 0ULL) ctx.runtime.getObjProp(st.x[2], "len", bLen);
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setFragBuf idx=" + std::to_string(st.x[4]) +
+                       " off=" + std::to_string(st.x[3]) + " len=" + std::to_string(bLen) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFragmentBytes:length:atIndex:") {
+            ctx.mtlBindFragBufCount++;
+            if (ctx.mtlDrawLogCount < 24u) {
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setFragBytes idx=" + std::to_string(st.x[4]) +
+                       " len=" + std::to_string(st.x[3]) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFragmentTexture:atIndex:") {
+            ctx.mtlBindFragTexCount++;
+            if (ctx.mtlDrawLogCount < 24u) {
+                uint64_t tw = 0ULL, th = 0ULL, tf = 0ULL;
+                if (st.x[2] != 0ULL) {
+                    ctx.runtime.getObjProp(st.x[2], "width", tw);
+                    ctx.runtime.getObjProp(st.x[2], "height", th);
+                    ctx.runtime.getObjProp(st.x[2], "pixelFormat", tf);
+                }
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setFragTex idx=" + std::to_string(st.x[3]) +
+                       " " + std::to_string(tw) + "x" + std::to_string(th) +
+                       " fmt=" + std::to_string(tf) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setFragmentSamplerState:atIndex:") {
+            ctx.mtlBindSampCount++;
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setViewport:" && st.x[2] != 0ULL && inGuestRange(st.x[2], 48ULL, memSize)) {
+            if (ctx.mtlDrawLogCount < 24u) {
+                double ox = 0.0, oy = 0.0, w = 0.0, h = 0.0;
+                std::memcpy(&ox, mem + st.x[2], 8);
+                std::memcpy(&oy, mem + st.x[2] + 8u, 8);
+                std::memcpy(&w, mem + st.x[2] + 16u, 8);
+                std::memcpy(&h, mem + st.x[2] + 24u, 8);
+                ctx.mtlDrawLogCount++;
+                std::ostringstream vs;
+                vs << "HLE [REnc setViewport " << ox << "," << oy << " " << w << "x" << h << "]";
+                logHle(ctx, vs.str());
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr == "setScissorRect:" && st.x[2] != 0ULL && inGuestRange(st.x[2], 32ULL, memSize)) {
+            if (ctx.mtlDrawLogCount < 24u) {
+                uint64_t sx = 0ULL, sy = 0ULL, sw = 0ULL, sh = 0ULL;
+                std::memcpy(&sx, mem + st.x[2], 8);
+                std::memcpy(&sy, mem + st.x[2] + 8u, 8);
+                std::memcpy(&sw, mem + st.x[2] + 16u, 8);
+                std::memcpy(&sh, mem + st.x[2] + 24u, 8);
+                ctx.mtlDrawLogCount++;
+                logHle(ctx, "HLE [REnc setScissor " + std::to_string(sx) + "," + std::to_string(sy) +
+                       " " + std::to_string(sw) + "x" + std::to_string(sh) + "]");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr.rfind("drawIndexedPrimitives:", 0) == 0) {
+            ctx.mtlDrawCallCount++;
+            ctx.mtlDrawIndexedCount++;
+            const uint64_t prim = st.x[2];
+            const uint64_t idxCount = st.x[3];
+            const uint64_t idxType = st.x[4];
+            const uint64_t idxBuf = st.x[5];
+            const uint64_t idxOff = st.x[6];
+            ctx.mtlTotalPrimsOrIndices += idxCount;
+            if (ctx.mtlDrawIndexedCount <= 20u) {
+                uint64_t bLen = 0ULL;
+                if (idxBuf != 0ULL) ctx.runtime.getObjProp(idxBuf, "len", bLen);
+                logHle(ctx, "HLE [REnc drawIndexed prim=" + std::to_string(prim) +
+                       " count=" + std::to_string(idxCount) +
+                       " type=" + std::to_string(idxType) +
+                       " ibLen=" + std::to_string(bLen) +
+                       " ibOff=" + std::to_string(idxOff) +
+                       "] (DIAG; Vulkan draw pending AIR math)");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        if (selStr.rfind("drawPrimitives:", 0) == 0) {
+            ctx.mtlDrawCallCount++;
+            const uint64_t prim = st.x[2];
+            const uint64_t vStart = st.x[3];
+            const uint64_t vCount = st.x[4];
+            ctx.mtlTotalPrimsOrIndices += vCount;
+            if (ctx.mtlDrawCallCount <= 20u) {
+                logHle(ctx, "HLE [REnc drawPrimitives prim=" + std::to_string(prim) +
+                       " start=" + std::to_string(vStart) +
+                       " count=" + std::to_string(vCount) +
+                       "] (DIAG; Vulkan draw pending AIR math)");
+            }
+            ctx.cpu.resumeFromShim(0);
+            return true;
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLBlitCommandEncoder") {
+        if (selStr.rfind("copyFrom", 0) == 0 || selStr.rfind("fillBuffer", 0) == 0 ||
+            selStr == "generateMipmapsForTexture:") {
+            ctx.mtlBlitCopyCount++;
+            if (ctx.mtlBlitCopyCount <= 8u) {
+                logHle(ctx, "HLE [Blit " + selStr + "] (DIAG X-ray)");
+            }
+        }
+        ctx.cpu.resumeFromShim(0);
+        return true;
+    }
+
+    if (instCls == "MTLComputeCommandEncoder") {
+        ctx.cpu.resumeFromShim(0);
+        return true;
     }
 
     if (instCls == "MTLBuffer") {

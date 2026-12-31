@@ -394,7 +394,17 @@ struct HleDispatchContext {
     size_t mtlNewLibraryCount = 0;
     size_t mtlUniqLibraryCount = 0;
     uint64_t mtlUniqLibraryBytes = 0;
+    size_t mtlNewFunctionCount = 0;
     size_t mtlNewPipelineCount = 0;
+    size_t mtlDrawCallCount = 0;
+    size_t mtlDrawIndexedCount = 0;
+    uint64_t mtlTotalPrimsOrIndices = 0;
+    size_t mtlBindVtxBufCount = 0;
+    size_t mtlBindFragBufCount = 0;
+    size_t mtlBindFragTexCount = 0;
+    size_t mtlBindSampCount = 0;
+    size_t mtlBlitCopyCount = 0;
+    size_t mtlDrawLogCount = 0;
     size_t mtlTextureViewCount = 0;
     size_t mtlTextureAllocCount = 0;
     size_t mtlTextureUploadCount = 0;
@@ -600,6 +610,7 @@ struct AirSpirvCompileResult {
     bool parsedOk = false;
     bool compiledOk = false;
     bool bindingsProvisional = true;
+    bool bodyLowered = false;
     std::string stage;
     std::string entryName;
     std::string error;
@@ -609,6 +620,7 @@ struct AirSpirvCompileResult {
     uint32_t intrinsicCount = 0;
     uint32_t mdStringCount = 0;
     std::string mdSample;
+    std::string bindSummary;
     std::vector<uint32_t> spirvWords;
 };
 

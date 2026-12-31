@@ -2672,6 +2672,105 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
+        // 61. FMADD / FMSUB / FNMADD / FNMSUB scalar S/D (hot 0x1f400442)
+        if ((insn & 0xFF800000u) == 0x1F000000u) {
+            const bool isD = (insn & 0x00400000u) != 0;
+            const bool o1 = (insn & 0x00200000u) != 0;
+            const bool o0 = (insn & 0x00008000u) != 0;
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t ra = (insn >> 10) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            auto evalFma = [o1, o0](double a, double n, double m) -> double {
+                if (!o1 && !o0) return a + n * m;
+                if (!o1 && o0)  return a - n * m;
+                if (o1 && !o0)  return -a - n * m;
+                return -a + n * m;
+            };
+            if (isD) {
+                double a = 0.0, n = 0.0, m = 0.0;
+                std::memcpy(&a, &v[ra].lo, 8);
+                std::memcpy(&n, &v[rn].lo, 8);
+                std::memcpy(&m, &v[rm].lo, 8);
+                const double r = evalFma(a, n, m);
+                v[rd].hi = 0;
+                std::memcpy(&v[rd].lo, &r, 8);
+            } else {
+                float a = 0.0f, n = 0.0f, m = 0.0f;
+                const uint32_t al = static_cast<uint32_t>(v[ra].lo);
+                const uint32_t nl = static_cast<uint32_t>(v[rn].lo);
+                const uint32_t ml = static_cast<uint32_t>(v[rm].lo);
+                std::memcpy(&a, &al, 4);
+                std::memcpy(&n, &nl, 4);
+                std::memcpy(&m, &ml, 4);
+                const float r = static_cast<float>(evalFma(a, n, m));
+                uint32_t rl = 0;
+                std::memcpy(&rl, &r, 4);
+                v[rd].hi = 0;
+                v[rd].lo = rl;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 62. UMULH unsigned 64x64 -> high 64 bits (hot 0x9bc97d08)
+        if ((insn & 0xFFE0FC00u) == 0x9BC07C00u) {
+            const uint32_t rm = (insn >> 16) & 0x1Fu;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rd = insn & 0x1Fu;
+            const uint64_t vn = (rn < 31u) ? x[rn] : 0ULL;
+            const uint64_t vm = (rm < 31u) ? x[rm] : 0ULL;
+            uint64_t hi = 0ULL;
+#if defined(__SIZEOF_INT128__)
+            const unsigned __int128 prod = static_cast<unsigned __int128>(vn) * static_cast<unsigned __int128>(vm);
+            hi = static_cast<uint64_t>(prod >> 64);
+#else
+            const uint64_t aLo = vn & 0xFFFFFFFFULL, aHi = vn >> 32;
+            const uint64_t bLo = vm & 0xFFFFFFFFULL, bHi = vm >> 32;
+            const uint64_t p0 = aLo * bLo;
+            const uint64_t p1 = aLo * bHi;
+            const uint64_t p2 = aHi * bLo;
+            const uint64_t p3 = aHi * bHi;
+            const uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+            hi = p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+#endif
+            if (rd < 31u) x[rd] = hi;
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
+        // 63. LDXR / LDAXR / STXR / STLXR (hot 0x885ffd09 / 0x880afd09; single-threaded coop always succeeds)
+        if ((insn & 0x3FA07C00u) == 0x08007C00u) {
+            const uint32_t size = (insn >> 30) & 0x3u;
+            const bool isLoad = (insn & 0x00400000u) != 0;
+            const uint32_t rs = (insn >> 16) & 0x1Fu;
+            const size_t width = size_t{1} << size;
+            const uint32_t rn = (insn >> 5) & 0x1Fu;
+            const uint32_t rt = insn & 0x1Fu;
+            const uint64_t addr = (rn == 31u) ? state_.sp : x[rn];
+            if (addr > memSize || memSize - addr < width) {
+                goto fallback_step;
+            }
+            if (isLoad) {
+                uint64_t val = 0ULL;
+                std::memcpy(&val, mem + addr, width);
+                if (rt < 31u) x[rt] = val;
+            } else {
+                const uint64_t val = (rt < 31u) ? x[rt] : 0ULL;
+                if (__builtin_expect(addr < 0x1000ULL, 0)) {
+                    recordNullWrite(pc, addr, val);
+                } else {
+                    std::memcpy(mem + addr, &val, width);
+                }
+                if (rs < 31u) x[rs] = 0ULL;
+            }
+            pc += 4u;
+            execCount++;
+            continue;
+        }
+
     fallback_step:
         fallbackSteps_++;
         {
