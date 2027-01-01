@@ -1936,7 +1936,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         ctx.runtime.setObjProp(dev, "maxTex2D", vk.maxImageDimension2D);
         logHle(ctx, "HLE _MTLCreateSystemDefaultDevice() -> MTLDevice(\"" + vk.deviceName +
                "\", Vulkan " + std::to_string(vk.apiMajor) + "." + std::to_string(vk.apiMinor) +
-               ", VRAM " + std::to_string(vk.deviceLocalMemBytes / (1024ULL * 1024ULL)) + " MB; AIR->SPIR-V unimplemented)");
+               ", VRAM " + std::to_string(vk.deviceLocalMemBytes / (1024ULL * 1024ULL)) + " MB; UI/2D AIR->SPIR-V active, 3D pending)");
         ctx.cpu.resumeFromShim(dev);
         return true;
     }
@@ -10442,6 +10442,24 @@ bool tryHandleExtendedObjcMsgSend(
                                        << " blend=" << (pdesc.blendEnabled ? 1 : 0)
                                        << " attrs=" << pdesc.attrs.size()
                                        << " lays=" << pdesc.layouts.size();
+                                if (!pdesc.attrs.empty()) {
+                                    psoLog << " attr=[";
+                                    for (size_t ai = 0; ai < pdesc.attrs.size(); ++ai) {
+                                        const auto& a = pdesc.attrs[ai];
+                                        if (ai > 0u) psoLog << ",";
+                                        psoLog << "a" << a.location << "=f" << a.mtlFormat << "@" << a.offset << "/b" << a.bufferIndex;
+                                    }
+                                    psoLog << "]";
+                                }
+                                if (!pdesc.layouts.empty()) {
+                                    psoLog << " lay=[";
+                                    for (size_t li = 0; li < pdesc.layouts.size(); ++li) {
+                                        const auto& l = pdesc.layouts[li];
+                                        if (li > 0u) psoLog << ",";
+                                        psoLog << "l" << l.bufferIndex << "=s" << l.stride;
+                                    }
+                                    psoLog << "]";
+                                }
                             }
                             psoLog << "] -> " << (vkPsoOk ? "MTLRenderPipelineState(REAL)" : "MTLRenderPipelineState(DIAG)");
                             logHle(ctx, psoLog.str());
@@ -10637,7 +10655,7 @@ bool tryHandleExtendedObjcMsgSend(
         }
         if (selStr == "commit" || selStr == "waitUntilCompleted" || selStr == "waitUntilScheduled" ||
             selStr == "enqueue") {
-            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (no-op; AIR->SPIR-V unimplemented)");
+            logHle(ctx, "HLE [MTLCommandBuffer " + selStr + "] (live Vulkan commit when draws queued)");
             if (selStr != "enqueue") {
                 std::vector<PendingMtlHandler> scheduledList;
                 std::vector<PendingMtlHandler> completedList;
@@ -10707,7 +10725,7 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.runtime.setObjProp(enc, "diagBacked", 1ULL);
             if (ctx.mtlRenderEncoderCount <= 12u) {
                 logHle(ctx, std::string("HLE [MTLCommandBuffer ") + selStr +
-                       "] -> " + encClass + "(DIAG X-ray; AIR body math lowering pending)");
+                       "] -> " + encClass + "(live Vulkan UI/2D pipeline; 3D shaders pending)");
             }
             if (selStr == "renderCommandEncoderWithDescriptor:" && st.x[2] != 0ULL) {
                 uint64_t cArr = 0ULL;
@@ -11047,21 +11065,30 @@ bool tryHandleExtendedObjcMsgSend(
             };
 
             bool queued = false;
+            std::string skipReason;
+            uint64_t vtxStrideDbg = 24ULL;
+            if (pso != 0ULL) ctx.runtime.getObjProp(pso, "vtxStride", vtxStrideDbg);
+            if (vtxStrideDbg == 0ULL) vtxStrideDbg = 24ULL;
+
+            const bool isTriList = (prim == 3ULL);
+            const bool isTriStrip = (prim == 4ULL);
             if (psoOk == 0ULL || ctx.graphics == nullptr) {
                 ctx.mtlDrawSkipNoPsoCount++;
-            } else if (prim != 3ULL) {
+                skipReason = "no-pso";
+            } else if (!isTriList && !isTriStrip) {
                 ctx.mtlDrawSkipPrimCount++;
-            } else if (vCount == 0ULL || vCount > 65536ULL) {
+                ctx.mtlDrawSkipPrimHist[prim < 5ULL ? prim : 5ULL]++;
+                skipReason = "prim=" + std::to_string(prim);
+            } else if (vCount == 0ULL || vCount > 65536ULL || (isTriStrip && (vCount < 3ULL || vCount > 21845ULL))) {
                 ctx.mtlDrawSkipCountRangeCount++;
+                skipReason = "cnt=" + std::to_string(vCount);
             } else {
                 MtlDrawPacket pkt{};
                 pkt.psoHandle = pso;
-                pkt.primType = static_cast<uint32_t>(prim);
+                pkt.primType = 3u; // normalized to VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
                 pkt.vertexStart = static_cast<uint32_t>(vStart);
                 pkt.vertexCount = static_cast<uint32_t>(vCount);
-                uint64_t vtxStride = 24ULL;
-                ctx.runtime.getObjProp(pso, "vtxStride", vtxStride);
-                if (vtxStride == 0ULL) vtxStride = 24ULL;
+                const uint64_t vtxStride = vtxStrideDbg;
                 uint64_t vbPtr = 0ULL, vbOff = 0ULL, vbLen = 0ULL;
                 ctx.runtime.getObjProp(rx, "vb20_ptr", vbPtr);
                 ctx.runtime.getObjProp(rx, "vb20_off", vbOff);
@@ -11070,13 +11097,40 @@ bool tryHandleExtendedObjcMsgSend(
                     const uint64_t avail = vbLen - vbOff;
                     const uint64_t needStart = vStart * vtxStride;
                     const uint64_t needBytes = vCount * vtxStride;
-                    if (needStart < avail && needBytes > 0ULL) {
-                        const size_t copyBytes = static_cast<size_t>(
-                            std::min<uint64_t>(avail - needStart, std::min<uint64_t>(needBytes, 512u * 1024u)));
+                    if (needStart < avail && needBytes > 0ULL && needBytes <= avail - needStart) {
                         const uint64_t addr = vbPtr + vbOff + needStart;
-                        if (copyBytes > 0u && inGuestRange(addr, copyBytes, memSize)) {
-                            pkt.vb20.assign(mem + addr, mem + addr + copyBytes);
-                            pkt.vertexStart = 0u;
+                        if (isTriList) {
+                            const size_t copyBytes = static_cast<size_t>(
+                                std::min<uint64_t>(needBytes, 512u * 1024u));
+                            if (copyBytes > 0u && inGuestRange(addr, copyBytes, memSize)) {
+                                pkt.vb20.assign(mem + addr, mem + addr + copyBytes);
+                                pkt.vertexStart = 0u;
+                            }
+                        } else {
+                            const uint64_t triCount = vCount - 2ULL;
+                            const uint64_t outVerts = triCount * 3ULL;
+                            const uint64_t outBytes = outVerts * vtxStride;
+                            if (outBytes > 0ULL && outBytes <= 512u * 1024u && inGuestRange(addr, needBytes, memSize)) {
+                                pkt.vb20.resize(static_cast<size_t>(outBytes));
+                                uint8_t* dst = pkt.vb20.data();
+                                const uint8_t* src = mem + addr;
+                                const size_t ssz = static_cast<size_t>(vtxStride);
+                                for (uint64_t ti = 0ULL; ti < triCount; ++ti) {
+                                    const uint64_t i0 = (ti & 1ULL) == 0ULL ? ti : (ti + 1ULL);
+                                    const uint64_t i1 = (ti & 1ULL) == 0ULL ? (ti + 1ULL) : ti;
+                                    const uint64_t i2 = ti + 2ULL;
+                                    std::memcpy(dst + (ti * 3ULL + 0ULL) * ssz, src + i0 * ssz, ssz);
+                                    std::memcpy(dst + (ti * 3ULL + 1ULL) * ssz, src + i1 * ssz, ssz);
+                                    std::memcpy(dst + (ti * 3ULL + 2ULL) * ssz, src + i2 * ssz, ssz);
+                                }
+                                pkt.vertexStart = 0u;
+                                pkt.vertexCount = static_cast<uint32_t>(outVerts);
+                                ctx.mtlDrawStripExpandedCount++;
+                            } else {
+                                ctx.mtlDrawSkipPrimCount++;
+                                ctx.mtlDrawSkipPrimHist[4]++;
+                                skipReason = "strip-oob";
+                            }
                         }
                     }
                 }
@@ -11117,16 +11171,18 @@ bool tryHandleExtendedObjcMsgSend(
                 if (!pkt.vb20.empty()) {
                     ctx.graphics->queueDrawCall(std::move(pkt));
                     queued = true;
-                } else {
+                } else if (skipReason.empty()) {
                     ctx.mtlDrawSkipNoVboCount++;
+                    skipReason = "no-vbo";
                 }
             }
 
-            if (ctx.mtlDrawCallCount <= 20u) {
+            if (ctx.mtlDrawCallCount <= 20u || (!queued && ctx.mtlDrawSkipPrimCount <= 8u && !isTriList && !isTriStrip)) {
                 logHle(ctx, "HLE [REnc drawPrimitives prim=" + std::to_string(prim) +
                        " start=" + std::to_string(vStart) +
                        " count=" + std::to_string(vCount) +
-                       "] -> " + (queued ? "QUEUED_VK_DRAW" : "SKIP(no-real-pso/vbo)"));
+                       " stride=" + std::to_string(vtxStrideDbg) +
+                       "] -> " + (queued ? (isTriStrip ? "QUEUED_VK_STRIP" : "QUEUED_VK_DRAW") : ("SKIP(" + skipReason + ")")));
             }
             if (ctx.mtlDrawPeekCount < 3u) {
                 ctx.mtlDrawPeekCount++;

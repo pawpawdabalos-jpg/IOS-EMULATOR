@@ -570,7 +570,7 @@ fun LaunchDiagnosticsOverlayScreen(
                             }
                             if (tracedRealEntry && !outcome.executed) {
                                 Text(
-                                    "Real ARM64 code executed up to the first unresolved iOS dyld import. Game cannot open yet until dyld linking, Apple framework shims, and Metal→Vulkan are implemented.",
+                                    "Live Vulkan 1.1 UI/2D draw pipeline is active on real ARM64 code. Full 3D shaders and remaining iOS framework shims are still in progress.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CyanTelemetry
                                 )

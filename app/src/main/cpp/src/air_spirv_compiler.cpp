@@ -2529,9 +2529,10 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
             spv.emit(b, 249u, {lblAfter});
             spv.emit(b, 248u, {lblAfter});
 
+            const uint32_t mat0 = loadUboConst(b, uMat, 0u);
             const uint32_t fTex = sample2D(tex0Var, samp0Var, uv0);
             const uint32_t pTex = sample2D(tex1Var, samp1Var, uv0);
-            const uint32_t d = extF(b, fTex, 3u);
+            const uint32_t d = fDot(b, fTex, in2);
             const uint32_t d2 = fMul(b, tF32, d, spv.constF32(2.0f));
             const uint32_t tVal = spv.nextId();
             spv.emit(b, 12u, {tF32, tVal, glslExt, 43u, d2, spv.constF32(0.0f), spv.constF32(1.0f)}); // FClamp
@@ -2539,13 +2540,13 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
             const uint32_t twoT = fMul(b, tF32, tVal, spv.constF32(2.0f));
             const uint32_t threeMinus2T = fSub(b, tF32, spv.constF32(3.0f), twoT);
             const uint32_t smAlpha = fMul(b, tF32, tSq, threeMinus2T);
-            const uint32_t outR = fMul(b, tF32, extF(b, in2, 0u), extF(b, pTex, 0u));
-            const uint32_t outG = fMul(b, tF32, extF(b, in2, 1u), extF(b, pTex, 1u));
-            const uint32_t outB = fMul(b, tF32, extF(b, in2, 2u), extF(b, pTex, 2u));
-            const uint32_t outA = fMul(b, tF32, extF(b, in2, 3u), smAlpha);
+            const uint32_t outR = fMul(b, tF32, extF(b, mat0, 0u), extF(b, pTex, 0u));
+            const uint32_t outG = fMul(b, tF32, extF(b, mat0, 1u), extF(b, pTex, 1u));
+            const uint32_t outB = fMul(b, tF32, extF(b, mat0, 2u), extF(b, pTex, 2u));
+            const uint32_t outA = fMul(b, tF32, fMul(b, tF32, extF(b, mat0, 3u), extF(b, pTex, 3u)), smAlpha);
             const uint32_t finalCol = makeVec4(b, outR, outG, outB, outA);
             spv.emit(b, 62u, {outColor, finalCol});
-            outLoweredOps += 2u;
+            outLoweredOps += 3u;
         }
 
         spv.emit(b, 253u, {});

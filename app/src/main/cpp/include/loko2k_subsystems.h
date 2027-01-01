@@ -422,6 +422,8 @@ struct HleDispatchContext {
     size_t mtlDrawSkipNoPsoCount = 0;
     size_t mtlDrawSkipCountRangeCount = 0;
     size_t mtlDrawSkipNoVboCount = 0;
+    size_t mtlDrawStripExpandedCount = 0;
+    size_t mtlDrawSkipPrimHist[6] = {0, 0, 0, 0, 0, 0};
     size_t mtlVkShaderLoweredCount = 0;
     uint64_t mtlActiveTex0 = 0;
     uint64_t mtlActiveTex1 = 0;

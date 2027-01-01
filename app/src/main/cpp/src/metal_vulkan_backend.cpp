@@ -67,22 +67,29 @@ bool isVkFormatSrgb(VkFormat fmt) {
 
 VkFormat mapMtlVertexFormat(uint32_t mtlFmt) {
     switch (mtlFmt) {
-        case 1u:  return VK_FORMAT_R8G8_UNORM;
-        case 3u:  return VK_FORMAT_R8G8_UINT;
-        case 5u:  return VK_FORMAT_R8G8_SINT;
-        case 9u:  return VK_FORMAT_R8G8B8A8_UNORM;
-        case 10u: return VK_FORMAT_R8G8B8A8_SNORM;
-        case 11u: return VK_FORMAT_R8G8B8A8_UINT;
-        case 19u: return VK_FORMAT_R16G16_UNORM;
-        case 20u: return VK_FORMAT_R16G16_SNORM;
-        case 22u: return VK_FORMAT_R16G16B16A16_UNORM;
-        case 23u: return VK_FORMAT_R16G16B16A16_SNORM;
-        case 25u: return VK_FORMAT_R16G16_SFLOAT;
-        case 26u: return VK_FORMAT_R16G16B16A16_SFLOAT;
-        case 28u: return VK_FORMAT_R32_SFLOAT;
-        case 29u: return VK_FORMAT_R32G32_SFLOAT;
-        case 30u: return VK_FORMAT_R32G32B32_SFLOAT;
-        case 31u: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case 1u:  return VK_FORMAT_R8G8_UINT;            // UChar2
+        case 3u:  return VK_FORMAT_R8G8B8A8_UINT;        // UChar4
+        case 4u:  return VK_FORMAT_R8G8_SINT;            // Char2
+        case 6u:  return VK_FORMAT_R8G8B8A8_SINT;        // Char4
+        case 7u:  return VK_FORMAT_R8G8_UNORM;           // UChar2Normalized
+        case 9u:  return VK_FORMAT_R8G8B8A8_UNORM;       // UChar4Normalized
+        case 10u: return VK_FORMAT_R8G8_SNORM;           // Char2Normalized
+        case 12u: return VK_FORMAT_R8G8B8A8_SNORM;       // Char4Normalized
+        case 13u: return VK_FORMAT_R16G16_UINT;          // UShort2
+        case 15u: return VK_FORMAT_R16G16B16A16_UINT;    // UShort4
+        case 16u: return VK_FORMAT_R16G16_SINT;          // Short2
+        case 18u: return VK_FORMAT_R16G16B16A16_SINT;    // Short4
+        case 19u: return VK_FORMAT_R16G16_UNORM;         // UShort2Normalized
+        case 21u: return VK_FORMAT_R16G16B16A16_UNORM;   // UShort4Normalized
+        case 22u: return VK_FORMAT_R16G16_SNORM;         // Short2Normalized
+        case 24u: return VK_FORMAT_R16G16B16A16_SNORM;   // Short4Normalized
+        case 25u: return VK_FORMAT_R16G16_SFLOAT;        // Half2
+        case 27u: return VK_FORMAT_R16G16B16A16_SFLOAT;  // Half4
+        case 28u: return VK_FORMAT_R32_SFLOAT;           // Float
+        case 29u: return VK_FORMAT_R32G32_SFLOAT;        // Float2
+        case 30u: return VK_FORMAT_R32G32B32_SFLOAT;     // Float3
+        case 31u: return VK_FORMAT_R32G32B32A32_SFLOAT;  // Float4
+        case 42u: return VK_FORMAT_B8G8R8A8_UNORM;       // UChar4Normalized_BGRA
         default:  return VK_FORMAT_UNDEFINED;
     }
 }
@@ -1872,6 +1879,44 @@ bool MetalVulkanBackend::presentFrameWithDraws(
                 diagStream << "]";
                 if (matSrc.size() >= 40u) {
                     diagStream << " srgbB=0x" << std::hex << static_cast<uint32_t>(matSrc[36]) << std::dec;
+                }
+            }
+            if (stride != 24u) {
+                const size_t base0 = static_cast<size_t>(pkt.vertexStart) * stride;
+                const uint32_t nWords = std::min<uint32_t>(stride / 4u, 6u);
+                if (base0 + nWords * 4u <= pkt.vb20.size()) {
+                    diagStream << " v0h=[";
+                    for (uint32_t wi = 0u; wi < nWords; ++wi) {
+                        uint32_t wv = 0u;
+                        std::memcpy(&wv, pkt.vb20.data() + base0 + wi * 4u, 4u);
+                        if (wi > 0u) diagStream << ",";
+                        diagStream << "0x" << std::hex << wv << std::dec;
+                    }
+                    diagStream << "]";
+                }
+                if (matSrc.size() >= 112u) {
+                    diagStream << " mat4=[";
+                    for (uint32_t fi = 16u; fi < 20u; ++fi) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
+                        if (fi > 16u) diagStream << ",";
+                        diagStream << fv;
+                    }
+                    diagStream << "] mat5=[";
+                    for (uint32_t fi = 20u; fi < 24u; ++fi) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
+                        if (fi > 20u) diagStream << ",";
+                        diagStream << fv;
+                    }
+                    diagStream << "] mat6=[";
+                    for (uint32_t fi = 24u; fi < 28u; ++fi) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
+                        if (fi > 24u) diagStream << ",";
+                        diagStream << fv;
+                    }
+                    diagStream << "]";
                 }
             }
             diagStream << "]\n";
