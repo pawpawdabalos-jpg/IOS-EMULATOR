@@ -17,17 +17,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,12 +54,18 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.launch
 import com.example.BuildConfig
 import com.example.core.model.CheckStatus
 import com.example.core.model.DeviceTelemetry
@@ -496,24 +516,44 @@ fun LaunchDiagnosticsOverlayScreen(
             onBack = onBack,
             trailing = {
                 state.outcome?.let { outcome ->
-                    IconButton(
-                        onClick = {
-                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(android.content.Intent.EXTRA_SUBJECT, "LOKO2K Trace: ${state.game?.title ?: "Game"}")
-                                putExtra(android.content.Intent.EXTRA_TEXT, outcome.report)
-                            }
-                            context.startActivity(
-                                android.content.Intent.createChooser(sendIntent, "Share Execution Trace")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clip = ClipData.newPlainText(
+                                    "LOKO2K Trace: ${state.game?.title ?: "Game"}",
+                                    outcome.report
+                                )
+                                clipboard.setPrimaryClip(clip)
+                                Toast.makeText(context, "Execution report copied", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("copy_diagnostics_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = "Copy trace report",
+                                tint = CyanTelemetry
                             )
-                        },
-                        modifier = Modifier.testTag("share_diagnostics_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Share,
-                            contentDescription = "Share trace report",
-                            tint = ElectricBlueBright
-                        )
+                        }
+                        IconButton(
+                            onClick = {
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, "LOKO2K Trace: ${state.game?.title ?: "Game"}")
+                                    putExtra(android.content.Intent.EXTRA_TEXT, outcome.report)
+                                }
+                                context.startActivity(
+                                    android.content.Intent.createChooser(sendIntent, "Share Execution Trace")
+                                )
+                            },
+                            modifier = Modifier.testTag("share_diagnostics_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Share trace report",
+                                tint = ElectricBlueBright
+                            )
+                        }
                     }
                 }
             }
@@ -857,7 +897,7 @@ private fun LiveVulkanViewportCard(
                                 width: Int,
                                 height: Int
                             ) {
-                                val res = EmulatorBridge.attachSurfaceSafe(holder.surface, ownerId)
+                                val res = EmulatorBridge.attachSurfaceSafe(holder.surface, ownerId, width, height)
                                 surfaceStatus = res
                                 surfaceReady = res.contains("READY")
                             }
@@ -884,6 +924,151 @@ private fun LiveVulkanViewportCard(
             )
         }
     }
+}
+
+@Composable
+fun FullscreenLaunchViewport(
+    gameTitle: String,
+    onClose: () -> Unit
+) {
+    BackHandler(onBack = onClose)
+
+    val context = LocalContext.current
+    val view = LocalView.current
+    var surfaceReady by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+
+    DisposableEffect(Unit) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else {
+            0
+        }
+
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (window != null) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+
+        onDispose {
+            EmulatorBridge.detachSurfaceSafe("launch_fullscreen")
+            if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val attrs = window.attributes
+                    attrs.layoutInDisplayCutoutMode = prevCutoutMode
+                    window.attributes = attrs
+                }
+                WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+            activity?.requestedOrientation = prevOrientation
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("fullscreen_launch_container")
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int
+                        ) {
+                            val res = EmulatorBridge.attachSurfaceSafe(
+                                surface = holder.surface,
+                                ownerId = "launch_fullscreen",
+                                width = width,
+                                height = height
+                            )
+                            surfaceReady = res.contains("READY")
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            EmulatorBridge.detachSurfaceSafe("launch_fullscreen")
+                            surfaceReady = false
+                        }
+                    })
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("fullscreen_vulkan_surface")
+        )
+
+        Surface(
+            color = Color(0x880B0C10),
+            shape = CircleShape,
+            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.8.dp,
+                    color = if (surfaceReady) StatusPass else CyanTelemetry
+                )
+                Text(
+                    text = if (surfaceReady) "$gameTitle • LIVE" else "Preparing landscape viewport…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        Surface(
+            color = Color(0x7A0B0C10),
+            shape = CircleShape,
+            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.testTag("exit_fullscreen_launch_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Exit fullscreen launch",
+                    tint = Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

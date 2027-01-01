@@ -180,21 +180,40 @@ object EmulatorBridge {
         private set
 
     @Volatile
+    var surfaceWidth: Int = 0
+        private set
+
+    @Volatile
+    var surfaceHeight: Int = 0
+        private set
+
+    @Volatile
     private var activeSurfaceOwner: String? = null
 
-    fun attachSurfaceSafe(surface: android.view.Surface, ownerId: String = "default"): String {
+    fun attachSurfaceSafe(
+        surface: android.view.Surface,
+        ownerId: String = "default",
+        width: Int = 0,
+        height: Int = 0
+    ): String {
         if (!isNativeLoaded) {
             isSurfaceReady = false
+            surfaceWidth = 0
+            surfaceHeight = 0
             return "Native engine not loaded"
         }
         return try {
             val res = nativeAttachSurface(surface)
             val ready = res.contains("READY")
             isSurfaceReady = ready
+            surfaceWidth = if (ready) width else 0
+            surfaceHeight = if (ready) height else 0
             activeSurfaceOwner = if (ready) ownerId else null
             res
         } catch (e: Throwable) {
             isSurfaceReady = false
+            surfaceWidth = 0
+            surfaceHeight = 0
             activeSurfaceOwner = null
             "Surface attach error: ${e.message ?: e.javaClass.simpleName}"
         }
@@ -205,6 +224,8 @@ object EmulatorBridge {
             return
         }
         isSurfaceReady = false
+        surfaceWidth = 0
+        surfaceHeight = 0
         activeSurfaceOwner = null
         if (isNativeLoaded) {
             try {

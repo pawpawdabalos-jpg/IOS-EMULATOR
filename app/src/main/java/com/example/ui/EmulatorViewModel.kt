@@ -395,10 +395,13 @@ class EmulatorViewModel(
         viewModelScope.launch {
             _launchState.value = LaunchSessionUiState(isLaunching = true, game = game)
             var waitedMs = 0
-            while (com.example.nativebridge.EmulatorBridge.isNativeLoaded &&
-                !com.example.nativebridge.EmulatorBridge.isSurfaceReady &&
-                waitedMs < 650
-            ) {
+            while (com.example.nativebridge.EmulatorBridge.isNativeLoaded && waitedMs < 2500) {
+                val ready = com.example.nativebridge.EmulatorBridge.isSurfaceReady
+                val landscape = com.example.nativebridge.EmulatorBridge.surfaceWidth >
+                    com.example.nativebridge.EmulatorBridge.surfaceHeight
+                if (ready && (landscape || waitedMs >= 1000)) {
+                    break
+                }
                 kotlinx.coroutines.delay(25)
                 waitedMs += 25
             }

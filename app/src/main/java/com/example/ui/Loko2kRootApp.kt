@@ -68,6 +68,7 @@ import com.example.core.model.NetworkMode
 import com.example.core.model.OverlayScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DataManagerScreen
+import com.example.ui.screens.FullscreenLaunchViewport
 import com.example.ui.screens.GameDetailOverlayScreen
 import com.example.ui.screens.InstallIpaOverlayScreen
 import com.example.ui.screens.IpswImportScreen
@@ -114,6 +115,15 @@ fun Loko2kRootApp(viewModel: EmulatorViewModel) {
     val currentOverlay = overlayStack.lastOrNull()
     val nbaSteps = remember(telemetry) { viewModel.getNbaTargetSteps() }
     val activeNetworkMode = remember(config.networkMode) { NetworkMode.fromStored(config.networkMode) }
+    val isFullscreenLaunch = currentOverlay is OverlayScreen.LaunchDiagnostics && launchState.isLaunching
+
+    if (isFullscreenLaunch) {
+        FullscreenLaunchViewport(
+            gameTitle = launchState.game?.title ?: "LOKO2K",
+            onClose = viewModel::popOverlay
+        )
+        return
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
