@@ -1016,39 +1016,34 @@ fun FullscreenLaunchViewport(
                 .testTag("fullscreen_vulkan_surface")
         )
 
-        Surface(
-            color = Color(0x880B0C10),
-            shape = CircleShape,
-            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
+        if (!surfaceReady) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.8.dp,
-                    color = if (surfaceReady) StatusPass else CyanTelemetry
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = CyanTelemetry
                 )
                 Text(
-                    text = if (surfaceReady) "$gameTitle • LIVE" else "Preparing landscape viewport…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.85f)
+                    text = gameTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.80f)
                 )
             }
         }
 
         Surface(
-            color = Color(0x7A0B0C10),
+            color = Color(0x380B0C10),
             shape = CircleShape,
-            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             IconButton(
                 onClick = onClose,
@@ -1057,8 +1052,8 @@ fun FullscreenLaunchViewport(
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "Exit fullscreen launch",
-                    tint = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.size(20.dp)
+                    tint = Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

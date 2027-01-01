@@ -1084,14 +1084,30 @@ bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& out
     }
     rt->format = chosenFmt.format;
 
-    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0 && caps.currentExtent.height > 0) {
-        rt->extent = caps.currentExtent;
-    } else {
-        const uint32_t w = static_cast<uint32_t>(std::max(1, ANativeWindow_getWidth(win)));
-        const uint32_t h = static_cast<uint32_t>(std::max(1, ANativeWindow_getHeight(win)));
-        rt->extent.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, w));
-        rt->extent.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, h));
-    }
+    const uint32_t winW = static_cast<uint32_t>(std::max(1, ANativeWindow_getWidth(win)));
+    const uint32_t winH = static_cast<uint32_t>(std::max(1, ANativeWindow_getHeight(win)));
+    const bool identitySupported =
+        (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0 ||
+        caps.supportedTransforms == 0;
+    const VkSurfaceTransformFlagBitsKHR desiredTransform =
+        identitySupported
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : ((caps.currentTransform != 0) ? caps.currentTransform : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+
+    auto pickExtentFor = [&](VkSurfaceTransformFlagBitsKHR xform) -> VkExtent2D {
+        const bool wantWinSpace = (xform == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+        const bool curExtValid =
+            (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0 && caps.currentExtent.height > 0);
+        const bool sameOrient =
+            curExtValid && ((caps.currentExtent.width >= caps.currentExtent.height) == (winW >= winH));
+        if (curExtValid && (!wantWinSpace || sameOrient)) {
+            return caps.currentExtent;
+        }
+        VkExtent2D e{};
+        e.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, winW));
+        e.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, winH));
+        return e;
+    };
 
     uint32_t desiredImages = caps.minImageCount + 1u;
     if (caps.maxImageCount > 0 && desiredImages > caps.maxImageCount) {
@@ -1101,6 +1117,9 @@ bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& out
     if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) == 0) {
         alphaMode = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     }
+
+    VkSurfaceTransformFlagBitsKHR chosenTransform = desiredTransform;
+    rt->extent = pickExtentFor(chosenTransform);
 
     VkSwapchainCreateInfoKHR swci{};
     swci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -1112,18 +1131,30 @@ bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& out
     swci.imageArrayLayers = 1;
     swci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     swci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    swci.preTransform = (caps.currentTransform != 0) ? caps.currentTransform : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    swci.preTransform = chosenTransform;
     swci.compositeAlpha = alphaMode;
     swci.presentMode = VK_PRESENT_MODE_FIFO_KHR; // Universal PowerVR/Mali stability
     swci.clipped = VK_TRUE;
-    if (vkCreateSwapchainKHR(rt->device, &swci, nullptr, &rt->swapchain) != VK_SUCCESS ||
-        rt->swapchain == VK_NULL_HANDLE) {
+
+    VkResult swRes = vkCreateSwapchainKHR(rt->device, &swci, nullptr, &rt->swapchain);
+    if ((swRes != VK_SUCCESS || rt->swapchain == VK_NULL_HANDLE) &&
+        chosenTransform != caps.currentTransform && caps.currentTransform != 0) {
+        // Fallback if the driver rejects IDENTITY on a rotated surface.
+        chosenTransform = caps.currentTransform;
+        rt->extent = pickExtentFor(chosenTransform);
+        swci.preTransform = chosenTransform;
+        swci.imageExtent = rt->extent;
+        swRes = vkCreateSwapchainKHR(rt->device, &swci, nullptr, &rt->swapchain);
+    }
+    if (swRes != VK_SUCCESS || rt->swapchain == VK_NULL_HANDLE) {
         rt->destroyAll();
         delete rt;
-        outReport = "vkCreateSwapchainKHR failed";
+        outReport = "vkCreateSwapchainKHR failed (" + std::to_string(static_cast<int>(swRes)) + ")";
         swapState_.status = outReport;
         return false;
     }
+    const uint32_t chosenPreTransformBits = static_cast<uint32_t>(chosenTransform);
+    const uint32_t currentTransformBits = static_cast<uint32_t>(caps.currentTransform);
 
     uint32_t imgCount = 0;
     vkGetSwapchainImagesKHR(rt->device, rt->swapchain, &imgCount, nullptr);
@@ -1232,6 +1263,7 @@ bool MetalVulkanBackend::attachNativeWindow(void* nativeWindow, std::string& out
     oss << "VkSwapchainKHR READY " << rt->extent.width << "x" << rt->extent.height
         << " fmt=" << static_cast<uint32_t>(rt->format)
         << " images=" << imgCount << " present=FIFO"
+        << " preT=" << chosenPreTransformBits << " curT=" << currentTransformBits
         << " gfxRes=" << (resReady ? "OK" : "FAIL");
     swapState_.status = oss.str();
     outReport = swapState_.status;
