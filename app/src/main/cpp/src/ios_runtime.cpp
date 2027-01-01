@@ -47,8 +47,13 @@ void IosRuntime::resetShimState() {
     windows_.clear();
     mainScreenHandle_ = 0;
     nextObjectHandle_ = 0x1F800000ULL;
+    objArenaWrapCount_ = 0;
     autoPoolRing_.fill(0);
     autoPoolCursor_ = 0;
+    mtlCmdBufRing_.fill(0);
+    mtlCmdBufCursor_ = 0;
+    mtlRenderPassDescRing_.fill(0);
+    mtlRenderPassDescCursor_ = 0;
     singletons_.clear();
     viewLayers_.clear();
     objProps_.clear();
@@ -67,7 +72,7 @@ void IosRuntime::resetShimState() {
     pendingThreads_.clear();
 }
 
-static uint64_t advanceObjHandleArena(uint64_t& cursor, uint64_t stride) {
+static uint64_t advanceObjHandleArena(uint64_t& cursor, uint64_t stride, uint64_t& wrapCount) {
     // Layout: [0x1F800000..0x1F900000) Obj-C primary, [0x1F900000..0x1FA00000) kGuestFileBase,
     //         [0x1FA00000..0x1FFE0000) Obj-C overflow, [0x20000000..) guestHeap.
     constexpr uint64_t kFileStart = 0x1F900000ULL;
@@ -79,6 +84,7 @@ static uint64_t advanceObjHandleArena(uint64_t& cursor, uint64_t stride) {
     }
     if (cursor + stride > kObjArenaEnd) {
         cursor = kOverflowStart;
+        wrapCount++;
     }
     const uint64_t handle = cursor;
     cursor += stride;
@@ -86,7 +92,7 @@ static uint64_t advanceObjHandleArena(uint64_t& cursor, uint64_t stride) {
 }
 
 uint64_t IosRuntime::createStringObject(const std::string& value) {
-    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x10ULL);
+    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x10ULL, objArenaWrapCount_);
     stringObjects_[handle] = value;
     return handle;
 }
@@ -103,12 +109,48 @@ uint64_t IosRuntime::createObjectInstance(const std::string& className, uint64_t
         const size_t slot = autoPoolCursor_ & (autoPoolRing_.size() - 1u);
         autoPoolCursor_++;
         if (autoPoolRing_[slot] == 0) {
-            autoPoolRing_[slot] = advanceObjHandleArena(nextObjectHandle_, 0x40ULL);
+            autoPoolRing_[slot] = advanceObjHandleArena(nextObjectHandle_, 0x40ULL, objArenaWrapCount_);
             objectInstances_[autoPoolRing_[slot]] = SyntheticObject{className, 0};
         }
         return autoPoolRing_[slot];
     }
-    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x100ULL);
+    if (className == "MTLCommandBuffer" && guestClassPtr == 0) {
+        const size_t slot = mtlCmdBufCursor_ & (mtlCmdBufRing_.size() - 1u);
+        mtlCmdBufCursor_++;
+        if (mtlCmdBufRing_[slot] == 0) {
+            mtlCmdBufRing_[slot] = advanceObjHandleArena(nextObjectHandle_, 0x100ULL, objArenaWrapCount_);
+            objectInstances_[mtlCmdBufRing_[slot]] = SyntheticObject{className, 0};
+        } else {
+            objectInstances_[mtlCmdBufRing_[slot]] = SyntheticObject{className, 0};
+            clearObjProps(mtlCmdBufRing_[slot]);
+        }
+        return mtlCmdBufRing_[slot];
+    }
+    if (className == "MTLRenderPassDescriptor" && guestClassPtr == 0) {
+        const size_t slot = mtlRenderPassDescCursor_ & (mtlRenderPassDescRing_.size() - 1u);
+        mtlRenderPassDescCursor_++;
+        if (mtlRenderPassDescRing_[slot] == 0) {
+            mtlRenderPassDescRing_[slot] = advanceObjHandleArena(nextObjectHandle_, 0x100ULL, objArenaWrapCount_);
+            objectInstances_[mtlRenderPassDescRing_[slot]] = SyntheticObject{className, 0};
+        } else {
+            const uint64_t rp = mtlRenderPassDescRing_[slot];
+            objectInstances_[rp] = SyntheticObject{className, 0};
+            // Preserve nested attachment array/object links while clearing stale pass state.
+            uint64_t colArr = 0, dAtt = 0, sAtt = 0;
+            if (getObjProp(rp, "colorAttachments", colArr) && colArr != 0ULL) {
+                for (int ci = 0; ci < 8; ++ci) {
+                    uint64_t att = 0;
+                    if (getObjProp(colArr, "c" + std::to_string(ci), att) && att != 0ULL) {
+                        clearObjProps(att);
+                    }
+                }
+            }
+            if (getObjProp(rp, "depthAttachment", dAtt) && dAtt != 0ULL) clearObjProps(dAtt);
+            if (getObjProp(rp, "stencilAttachment", sAtt) && sAtt != 0ULL) clearObjProps(sAtt);
+        }
+        return mtlRenderPassDescRing_[slot];
+    }
+    const uint64_t handle = advanceObjHandleArena(nextObjectHandle_, 0x100ULL, objArenaWrapCount_);
     objectInstances_[handle] = SyntheticObject{className, guestClassPtr};
     return handle;
 }
@@ -264,6 +306,12 @@ bool IosRuntime::getObjStrProp(uint64_t handle, const std::string& key, std::str
     if (kIt == oIt->second.end()) return false;
     outValue = kIt->second;
     return true;
+}
+
+void IosRuntime::clearObjProps(uint64_t handle) {
+    objProps_.erase(handle);
+    objDoubleProps_.erase(handle);
+    objStrProps_.erase(handle);
 }
 
 void IosRuntime::arrayAppend(uint64_t arrHandle, uint64_t item) {

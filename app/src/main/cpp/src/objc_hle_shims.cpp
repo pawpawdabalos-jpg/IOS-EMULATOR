@@ -11519,7 +11519,21 @@ bool tryHandleExtendedObjcMsgSend(
             ctx.runtime.getObjProp(rx, "device", dev);
             const uint64_t reqFmt = st.x[2];
             if (rx == ctx.cachedDrawableTexHandle || (w > 0ULL && h > 0ULL)) {
-                const uint64_t tv = ctx.runtime.createObjectInstance("MTLTexture", 0);
+                uint64_t tv = 0;
+                bool reusedDrawableView = false;
+                if (rx == ctx.cachedDrawableTexHandle) {
+                    const std::string vKey = "cachedView_" + std::to_string(reqFmt);
+                    uint64_t cachedTv = 0;
+                    if (ctx.runtime.getObjProp(rx, vKey, cachedTv) && cachedTv != 0ULL) {
+                        tv = cachedTv;
+                        reusedDrawableView = true;
+                    } else {
+                        tv = ctx.runtime.createObjectInstance("MTLTexture", 0);
+                        ctx.runtime.setObjProp(rx, vKey, tv);
+                    }
+                } else {
+                    tv = ctx.runtime.createObjectInstance("MTLTexture", 0);
+                }
                 ctx.runtime.setObjProp(tv, "device", dev);
                 ctx.runtime.setObjProp(tv, "width", w);
                 ctx.runtime.setObjProp(tv, "height", h);
@@ -11530,8 +11544,8 @@ bool tryHandleExtendedObjcMsgSend(
                 ctx.runtime.setObjProp(tv, "mipmapLevelCount", mips);
                 ctx.runtime.setObjProp(tv, "sampleCount", sc);
                 ctx.runtime.setObjProp(tv, "parentTex", rx);
-                std::string viewTag = "";
-                if (ctx.graphics != nullptr && rx != ctx.cachedDrawableTexHandle) {
+                std::string viewTag = reusedDrawableView ? " (cached)" : "";
+                if (!reusedDrawableView && ctx.graphics != nullptr && rx != ctx.cachedDrawableTexHandle) {
                     std::string verr;
                     if (ctx.graphics->createTextureView(tv, rx, static_cast<uint32_t>(reqFmt), verr)) {
                         viewTag = " (vkView=OK)";

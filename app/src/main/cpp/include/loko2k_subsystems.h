@@ -178,6 +178,9 @@ public:
     bool getObjDoubleProp(uint64_t handle, const std::string& key, double& outValue) const;
     void setObjStrProp(uint64_t handle, const std::string& key, const std::string& value);
     bool getObjStrProp(uint64_t handle, const std::string& key, std::string& outValue) const;
+    void clearObjProps(uint64_t handle);
+    uint64_t objArenaWrapCount() const { return objArenaWrapCount_; }
+    size_t objInstanceCount() const { return objectInstances_.size(); }
     void arrayAppend(uint64_t arrHandle, uint64_t item);
     void arrayClear(uint64_t arrHandle);
     void arrayInsert(uint64_t arrHandle, size_t idx, uint64_t item);
@@ -240,8 +243,13 @@ private:
     double displayHeightPt_ = 0.0;
     double displayScale_ = 1.0;
     uint64_t nextObjectHandle_ = 0x1F800000ULL;
+    uint64_t objArenaWrapCount_ = 0;
     std::array<uint64_t, 16> autoPoolRing_{};
     size_t autoPoolCursor_ = 0;
+    std::array<uint64_t, 64> mtlCmdBufRing_{};
+    size_t mtlCmdBufCursor_ = 0;
+    std::array<uint64_t, 32> mtlRenderPassDescRing_{};
+    size_t mtlRenderPassDescCursor_ = 0;
     std::string appExecutablePath_;
     std::string appBundlePath_;
     std::string appBundleDirName_;
