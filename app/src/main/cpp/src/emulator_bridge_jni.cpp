@@ -482,7 +482,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r83 (coop-rr-v82 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r84 (coop-rr-v83 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -670,7 +670,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v82 | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
+    out += "EngineRev: coop-rr-v83 | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1359,6 +1359,33 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     size_t memcpyCount = 0;
     size_t strlenCount = 0;
     size_t strcmpCount = 0;
+    uint64_t memcmpEqCount = 0;
+    uint64_t lastMemcmpLr = 0;
+    uint64_t lastMemcmpP1 = 0;
+    uint64_t lastMemcmpP2 = 0;
+    uint64_t lastMemcmpLen = 0;
+    int lastMemcmpRes = 0;
+    struct MemcmpSample {
+        uint64_t lr = 0;
+        uint64_t p1 = 0;
+        uint64_t p2 = 0;
+        uint64_t len = 0;
+        int res = 0;
+        char s1[33]{};
+        char s2[33]{};
+    };
+    std::array<MemcmpSample, 8> memcmpSamples{};
+    size_t memcmpSampleCount = 0;
+    uint64_t lastSampleMemcmpP2 = 0;
+    uint64_t lastSampleMemcmpLr = 0;
+    auto copyPrintableSample = [](char dst[33], const uint8_t* src, size_t n) {
+        const size_t k = std::min<size_t>(n, 32u);
+        for (size_t i = 0; i < k; ++i) {
+            const uint8_t ch = src[i];
+            dst[i] = (ch >= 0x20u && ch <= 0x7Eu) ? static_cast<char>(ch) : '.';
+        }
+        dst[k] = '\0';
+    };
     size_t autopoolPushCount = 0;
     size_t autopoolPopCount = 0;
     size_t objcRetainLogCount = 0;
@@ -2808,7 +2835,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         return td.str();
     };
 
-    // O(1) hot-import dispatch tags (eliminates ~2.7M+ string comparisons per run).
+    // O(1) hot-import dispatch tags (eliminates ~12M+ string comparisons & allocs per run).
     enum HotSymTag : uint8_t {
         kHotNone = 0,
         kHotPthreadSelf = 1,
@@ -2818,11 +2845,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         kHotPthreadGetSpecific = 5,
         kHotMachThreadSelf = 6,
         kHotGettimeofday = 7,
+        kHotMemcmp = 8,
+        kHotStrlen = 9,
+        kHotStrcmp = 10,
+        kHotStrncmp = 11,
+        kHotMemcpy = 12,
+        kHotMemset = 13,
+        kHotBzero = 14,
     };
     std::vector<uint8_t> hotSymTags(img.chainedImports.size(), kHotNone);
     for (size_t i = 0; i < img.chainedImports.size(); ++i) {
         const std::string& nm = img.chainedImports[i].name;
-        if (nm.size() < 13u) continue;
+        if (nm.size() < 6u) continue;
         const char c1 = nm[1];
         if (c1 == 'p') {
             if (nm == "_pthread_self") hotSymTags[i] = kHotPthreadSelf;
@@ -2830,8 +2864,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             else if (nm == "_pthread_mutex_lock") hotSymTags[i] = kHotPthreadMutexLock;
             else if (nm == "_pthread_mutex_unlock") hotSymTags[i] = kHotPthreadMutexUnlock;
             else if (nm == "_pthread_getspecific") hotSymTags[i] = kHotPthreadGetSpecific;
-        } else if (c1 == 'm' && nm == "_mach_thread_self") {
-            hotSymTags[i] = kHotMachThreadSelf;
+        } else if (c1 == 'm') {
+            if (nm == "_memcmp") hotSymTags[i] = kHotMemcmp;
+            else if (nm == "_memcpy" || nm == "_memmove") hotSymTags[i] = kHotMemcpy;
+            else if (nm == "_memset") hotSymTags[i] = kHotMemset;
+            else if (nm == "_mach_thread_self") hotSymTags[i] = kHotMachThreadSelf;
+        } else if (c1 == 's') {
+            if (nm == "_strlen") hotSymTags[i] = kHotStrlen;
+            else if (nm == "_strcmp") hotSymTags[i] = kHotStrcmp;
+            else if (nm == "_strncmp") hotSymTags[i] = kHotStrncmp;
+        } else if (c1 == 'b' && nm == "_bzero") {
+            hotSymTags[i] = kHotBzero;
         } else if (c1 == 'g' && nm == "_gettimeofday") {
             hotSymTags[i] = kHotGettimeofday;
         }
@@ -3356,6 +3399,162 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 gCpu.resumeFromShim(0);
                                                 continue;
                                             }
+                                        }
+                                    }
+                                }
+                                if (hotTag >= kHotMemcmp) {
+                                    const size_t msz = gCpu.memorySize();
+                                    uint8_t* const mb = gCpu.memoryBase();
+                                    if (hotTag == kHotMemcmp) {
+                                        const uint64_t p1 = gCpu.state().x[0];
+                                        const uint64_t p2 = gCpu.state().x[1];
+                                        const size_t n = static_cast<size_t>(gCpu.state().x[2]);
+                                        if (n == 0u) {
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            hleCtx.memcmpLogCount++;
+                                            memcmpEqCount++;
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
+                                        if (p1 != 0 && p2 != 0 && n <= 0x100000u &&
+                                            p1 <= msz && msz - static_cast<size_t>(p1) >= n &&
+                                            p2 <= msz && msz - static_cast<size_t>(p2) >= n) {
+                                            const int cmp = std::memcmp(mb + p1, mb + p2, n);
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (cmp == 0) memcmpEqCount++;
+                                            const uint64_t clr = gCpu.state().x[30];
+                                            lastMemcmpLr = clr;
+                                            lastMemcmpP1 = p1;
+                                            lastMemcmpP2 = p2;
+                                            lastMemcmpLen = n;
+                                            lastMemcmpRes = cmp;
+                                            if (__builtin_expect(hleCtx.memcmpLogCount < 12u, 0)) {
+                                                hleCtx.traceOut += "  -> HLE _memcmp() -> " + std::to_string(cmp) + "\n";
+                                            } else if (__builtin_expect(hleCtx.memcmpLogCount == 12u, 0)) {
+                                                hleCtx.traceOut += "  -> (further _memcmp logs suppressed)\n";
+                                            }
+                                            hleCtx.memcmpLogCount++;
+                                            if (__builtin_expect(memcmpSampleCount < memcmpSamples.size() &&
+                                                mainStepsExecuted >= 900000000 &&
+                                                (p2 != lastSampleMemcmpP2 || clr != lastSampleMemcmpLr), 0)) {
+                                                auto& sm = memcmpSamples[memcmpSampleCount++];
+                                                sm.lr = clr;
+                                                sm.p1 = p1;
+                                                sm.p2 = p2;
+                                                sm.len = n;
+                                                sm.res = cmp;
+                                                copyPrintableSample(sm.s1, mb + p1, n);
+                                                copyPrintableSample(sm.s2, mb + p2, n);
+                                                lastSampleMemcmpP2 = p2;
+                                                lastSampleMemcmpLr = clr;
+                                            }
+                                            gCpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
+                                            continue;
+                                        }
+                                    } else if (hotTag == kHotStrlen) {
+                                        const uint64_t s = gCpu.state().x[0];
+                                        if (s != 0 && s < msz) {
+                                            const size_t avail = msz - static_cast<size_t>(s);
+                                            const size_t maxCap = avail < 65536u ? avail : 65536u;
+                                            const size_t len = strnlen(reinterpret_cast<const char*>(mb + s), maxCap);
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (__builtin_expect(strlenCount < 16u, 0)) {
+                                                std::ostringstream sn;
+                                                sn << "HLE _strlen(0x" << std::hex << s << ") -> " << std::dec << len;
+                                                out += "  -> " + sn.str() + "\n";
+                                            }
+                                            strlenCount++;
+                                            gCpu.resumeFromShim(len);
+                                            continue;
+                                        }
+                                    } else if (hotTag == kHotStrcmp || hotTag == kHotStrncmp) {
+                                        const uint64_t s1 = gCpu.state().x[0];
+                                        const uint64_t s2 = gCpu.state().x[1];
+                                        const size_t n = (hotTag == kHotStrncmp) ? static_cast<size_t>(gCpu.state().x[2]) : 65536u;
+                                        if (s1 != 0 && s2 != 0 && s1 < msz && s2 < msz) {
+                                            const size_t avail1 = msz - static_cast<size_t>(s1);
+                                            const size_t avail2 = msz - static_cast<size_t>(s2);
+                                            const size_t cap = std::min(n, std::min(avail1, avail2));
+                                            const int cmp = strncmp(
+                                                reinterpret_cast<const char*>(mb + s1),
+                                                reinterpret_cast<const char*>(mb + s2),
+                                                cap
+                                            );
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (__builtin_expect(strcmpCount < 16u, 0)) {
+                                                std::ostringstream sn;
+                                                sn << "HLE " << sym.name << "() -> " << cmp;
+                                                out += "  -> " + sn.str() + "\n";
+                                            }
+                                            strcmpCount++;
+                                            gCpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
+                                            continue;
+                                        }
+                                    } else if (hotTag == kHotMemcpy) {
+                                        const uint64_t dst = gCpu.state().x[0];
+                                        const uint64_t src = gCpu.state().x[1];
+                                        const uint64_t len = gCpu.state().x[2];
+                                        if (dst != 0 && src != 0 && len <= 0x04000000ULL &&
+                                            dst <= msz && msz - dst >= len &&
+                                            src <= msz && msz - src >= len) {
+                                            std::memmove(mb + dst, mb + src, static_cast<size_t>(len));
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (__builtin_expect(memcpyCount < 16u, 0)) {
+                                                std::ostringstream sn;
+                                                sn << "HLE " << sym.name << "(0x" << std::hex << dst
+                                                   << ", 0x" << src << ", " << std::dec << len << ")";
+                                                out += "  -> " + sn.str() + "\n";
+                                            } else if (__builtin_expect(memcpyCount == 16u, 0)) {
+                                                out += "  -> (further _memcpy/_memmove calls suppressed)\n";
+                                            }
+                                            memcpyCount++;
+                                            gCpu.resumeFromShim(dst);
+                                            continue;
+                                        }
+                                    } else if (hotTag == kHotMemset) {
+                                        const uint64_t dst = gCpu.state().x[0];
+                                        const int val = static_cast<int>(gCpu.state().x[1] & 0xFFu);
+                                        const uint64_t len = gCpu.state().x[2];
+                                        if (dst != 0 && len <= 0x04000000ULL &&
+                                            dst <= msz && msz - dst >= len) {
+                                            std::memset(mb + dst, val, static_cast<size_t>(len));
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (__builtin_expect(memsetCount < 16u, 0)) {
+                                                std::ostringstream sn;
+                                                sn << "HLE _memset(0x" << std::hex << dst << ", 0x" << val
+                                                   << ", " << std::dec << len << ")";
+                                                out += "  -> " + sn.str() + "\n";
+                                            } else if (__builtin_expect(memsetCount == 16u, 0)) {
+                                                out += "  -> (further _memset calls suppressed)\n";
+                                            }
+                                            memsetCount++;
+                                            gCpu.resumeFromShim(dst);
+                                            continue;
+                                        }
+                                    } else if (hotTag == kHotBzero) {
+                                        const uint64_t dst = gCpu.state().x[0];
+                                        const uint64_t len = gCpu.state().x[1];
+                                        if (len == 0) {
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            gCpu.resumeFromShim(0);
+                                            continue;
+                                        }
+                                        if (dst != 0 && len <= 0x04000000ULL &&
+                                            dst <= msz && msz - dst >= len) {
+                                            std::memset(mb + dst, 0, static_cast<size_t>(len));
+                                            if (!inInitPhase) mainSymCounts[ordinal]++;
+                                            if (__builtin_expect(bzeroCount < 16u, 0)) {
+                                                std::ostringstream sn;
+                                                sn << "HLE _bzero(0x" << std::hex << dst << ", " << std::dec << len << ")";
+                                                out += "  -> " + sn.str() + "\n";
+                                            } else if (__builtin_expect(bzeroCount == 16u, 0)) {
+                                                out += "  -> (further _bzero calls suppressed)\n";
+                                            }
+                                            lastBzeroDst = dst;
+                                            lastBzeroLen = len;
+                                            bzeroCount++;
+                                            gCpu.resumeFromShim(0);
+                                            continue;
                                         }
                                     }
                                 }
@@ -6128,6 +6327,49 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         }
         bt << std::dec << "\n";
         out += bt.str();
+    }
+    if (hitStepBudget && (lastMemcmpLr != 0 || memcmpSampleCount > 0)) {
+        const uint8_t* mem = gCpu.memoryBase();
+        const size_t msz = gCpu.memorySize();
+        auto dumpMemcmpRange = [&](const char* label, uint64_t startAddr, uint64_t endAddr) {
+            if (startAddr < 4ULL || endAddr <= startAddr || endAddr + 4ULL > msz) return;
+            std::ostringstream cd;
+            cd << "--- " << label << " (0x" << std::hex << startAddr << "..0x" << endAddr << ") ---\n";
+            for (uint64_t a = startAddr; a <= endAddr && a + 4ULL <= msz; a += 16ULL) {
+                cd << "  0x" << a << ":";
+                for (uint64_t off = 0; off < 16ULL && a + off <= endAddr && a + off + 4ULL <= msz; off += 4ULL) {
+                    uint32_t w = 0;
+                    std::memcpy(&w, mem + a + off, 4);
+                    cd << " " << std::setw(8) << std::setfill('0') << w;
+                }
+                cd << std::setfill(' ') << "\n";
+            }
+            out += cd.str();
+        };
+        std::ostringstream ms;
+        ms << "--- _memcmp xray (eq=" << memcmpEqCount << "/" << hleCtx.memcmpLogCount
+           << ", lastLR=0x" << std::hex << lastMemcmpLr
+           << " p1=0x" << lastMemcmpP1 << " p2=0x" << lastMemcmpP2
+           << " n=0x" << lastMemcmpLen << std::dec << " cmp=" << lastMemcmpRes << ") ---\n";
+        if (lastMemcmpLen > 0 && lastMemcmpP1 != 0 && lastMemcmpP2 != 0 &&
+            lastMemcmpP1 <= msz && msz - static_cast<size_t>(lastMemcmpP1) >= lastMemcmpLen &&
+            lastMemcmpP2 <= msz && msz - static_cast<size_t>(lastMemcmpP2) >= lastMemcmpLen) {
+            char a1[33]{}, a2[33]{};
+            copyPrintableSample(a1, mem + lastMemcmpP1, static_cast<size_t>(lastMemcmpLen));
+            copyPrintableSample(a2, mem + lastMemcmpP2, static_cast<size_t>(lastMemcmpLen));
+            ms << "  last s1=\"" << a1 << "\" s2=\"" << a2 << "\"\n";
+        }
+        for (size_t si = 0; si < memcmpSampleCount; ++si) {
+            const auto& sm = memcmpSamples[si];
+            ms << "  sample#" << si << " LR=0x" << std::hex << sm.lr
+               << " n=0x" << sm.len << std::dec << " cmp=" << sm.res
+               << " s1=\"" << sm.s1 << "\" s2=\"" << sm.s2 << "\"\n";
+        }
+        out += ms.str();
+        dumpMemcmpRange("MainStr 0x35f9a0", 0x35f9a0ULL, 0x35fa20ULL);
+        dumpMemcmpRange("MainStr 0x35f5b0", 0x35f5b0ULL, 0x35f610ULL);
+        dumpMemcmpRange("MainStr 0x3103e0", 0x3103e0ULL, 0x310420ULL);
+        dumpMemcmpRange("MainStr 0x355f00", 0x355f00ULL, 0x355f70ULL);
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
     gCpu.shutdown();

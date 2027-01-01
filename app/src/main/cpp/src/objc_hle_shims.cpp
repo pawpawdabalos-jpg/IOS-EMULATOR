@@ -1522,7 +1522,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             p1 <= memSize && memSize - static_cast<size_t>(p1) >= n &&
             p2 <= memSize && memSize - static_cast<size_t>(p2) >= n) {
             const int cmp = std::memcmp(mem + p1, mem + p2, n);
-            logHle(ctx, "HLE _memcmp() -> " + std::to_string(cmp));
+            if (ctx.memcmpLogCount < 12u) {
+                logHle(ctx, "HLE _memcmp() -> " + std::to_string(cmp));
+            } else {
+                ctx.memcmpLogCount++;
+            }
             ctx.cpu.resumeFromShim(static_cast<uint64_t>(static_cast<int64_t>(cmp)));
             return true;
         }
