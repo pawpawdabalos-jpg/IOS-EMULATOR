@@ -2205,19 +2205,29 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
         spv.emit(b, 61u, {in2Ty, in2, in2Var});
         outLoweredOps += 3u;
 
-        // pos = vec4(POSITION0.xyz * m0.w + m0.xyz, 1.0)
+        // pos = local transform; AIR#3 (font) and AIR#5 (masked) use scale=(m0.w,m0.w,1), add mat offset, and always multiply ViewProj
         const uint32_t m0 = loadUboConst(b, uModel, 0u);
         const uint32_t m0Scale = extF(b, m0, 3u);
-        const uint32_t posXyz = spv.nextId();
-        const uint32_t m0Xyz = spv.nextId();
-        spv.emit(b, 79u, {tV3, posXyz, inPos, inPos, 0u, 1u, 2u});
-        spv.emit(b, 79u, {tV3, m0Xyz, m0, m0, 0u, 1u, 2u});
-        outLoweredOps += 2u;
-        const uint32_t scaledPos = vScale(b, tV3, posXyz, m0Scale);
-        const uint32_t localPos3 = fAdd(b, tV3, scaledPos, m0Xyz);
-        const uint32_t lp0 = extF(b, localPos3, 0u);
-        const uint32_t lp1 = extF(b, localPos3, 1u);
-        const uint32_t lp2 = extF(b, localPos3, 2u);
+        uint32_t lp0 = 0u, lp1 = 0u, lp2 = 0u;
+        if (isQuadVs) {
+            const uint32_t posXyz = spv.nextId();
+            const uint32_t m0Xyz = spv.nextId();
+            spv.emit(b, 79u, {tV3, posXyz, inPos, inPos, 0u, 1u, 2u});
+            spv.emit(b, 79u, {tV3, m0Xyz, m0, m0, 0u, 1u, 2u});
+            outLoweredOps += 2u;
+            const uint32_t scaledPos = vScale(b, tV3, posXyz, m0Scale);
+            const uint32_t localPos3 = fAdd(b, tV3, scaledPos, m0Xyz);
+            lp0 = extF(b, localPos3, 0u);
+            lp1 = extF(b, localPos3, 1u);
+            lp2 = extF(b, localPos3, 2u);
+        } else {
+            lp0 = fAdd(b, tF32, fMul(b, tF32, extF(b, inPos, 0u), m0Scale), extF(b, m0, 0u));
+            lp1 = fAdd(b, tF32, fMul(b, tF32, extF(b, inPos, 1u), m0Scale), extF(b, m0, 1u));
+            const uint32_t matOff = loadUboConst(b, uMat, isFontVs ? 5u : 3u);
+            lp0 = fAdd(b, tF32, lp0, extF(b, matOff, 0u));
+            lp1 = fAdd(b, tF32, lp1, extF(b, matOff, 1u));
+            lp2 = isFontVs ? spv.constF32(0.0f) : fAdd(b, tF32, extF(b, inPos, 2u), extF(b, m0, 2u));
+        }
         const uint32_t localPos4 = makeVec4(b, lp0, lp1, lp2, spv.constF32(1.0f));
 
         // idx = min(bitcast<uint>(VCModelParameters[8].x), 4u)
@@ -2243,42 +2253,56 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
         const uint32_t wz = fDot(b, localPos4, r2);
         const uint32_t worldPos = makeVec4(b, wx, wy, wz, spv.constF32(1.0f));
 
-        // Optional 4x4 ViewProjection when (u8(VCMaterialParameters[32]) != 0)
-        const uint32_t mat2 = loadUboConst(b, uMat, 2u);
-        const uint32_t mat2x = extF(b, mat2, 0u);
-        const uint32_t flagWord = spv.nextId();
-        const uint32_t flagByte = spv.nextId();
-        const uint32_t useVp = spv.nextId();
-        spv.emit(b, 124u, {tU32, flagWord, mat2x});
-        spv.emit(b, 199u, {tU32, flagByte, flagWord, spv.constU32(0xFFu)});
-        spv.emit(b, 171u, {tBool, useVp, flagByte, spv.constU32(0u)});
-        outLoweredOps += 3u;
+        uint32_t clipMetal = 0u;
+        if (isQuadVs) {
+            // Optional 4x4 ViewProjection when (u8(VCMaterialParameters[32]) != 0)
+            const uint32_t mat2 = loadUboConst(b, uMat, 2u);
+            const uint32_t mat2x = extF(b, mat2, 0u);
+            const uint32_t flagWord = spv.nextId();
+            const uint32_t flagByte = spv.nextId();
+            const uint32_t useVp = spv.nextId();
+            spv.emit(b, 124u, {tU32, flagWord, mat2x});
+            spv.emit(b, 199u, {tU32, flagByte, flagWord, spv.constU32(0xFFu)});
+            spv.emit(b, 171u, {tBool, useVp, flagByte, spv.constU32(0u)});
+            outLoweredOps += 3u;
 
-        const uint32_t lblVp = spv.nextId();
-        const uint32_t lblNoVp = spv.nextId();
-        const uint32_t lblMerge = spv.nextId();
-        spv.emit(b, 247u, {lblMerge, 0u});
-        spv.emit(b, 250u, {useVp, lblVp, lblNoVp});
+            const uint32_t lblVp = spv.nextId();
+            const uint32_t lblNoVp = spv.nextId();
+            const uint32_t lblMerge = spv.nextId();
+            spv.emit(b, 247u, {lblMerge, 0u});
+            spv.emit(b, 250u, {useVp, lblVp, lblNoVp});
 
-        spv.emit(b, 248u, {lblVp});
-        const uint32_t vp0 = loadUboConst(b, uView, 0u);
-        const uint32_t vp1 = loadUboConst(b, uView, 1u);
-        const uint32_t vp2 = loadUboConst(b, uView, 2u);
-        const uint32_t vp3 = loadUboConst(b, uView, 3u);
-        const uint32_t cx = fDot(b, worldPos, vp0);
-        const uint32_t cy = fDot(b, worldPos, vp1);
-        const uint32_t cz = fDot(b, worldPos, vp2);
-        const uint32_t cw = fDot(b, worldPos, vp3);
-        const uint32_t vpClip = makeVec4(b, cx, cy, cz, cw);
-        spv.emit(b, 249u, {lblMerge});
+            spv.emit(b, 248u, {lblVp});
+            const uint32_t vp0 = loadUboConst(b, uView, 0u);
+            const uint32_t vp1 = loadUboConst(b, uView, 1u);
+            const uint32_t vp2 = loadUboConst(b, uView, 2u);
+            const uint32_t vp3 = loadUboConst(b, uView, 3u);
+            const uint32_t cx = fDot(b, worldPos, vp0);
+            const uint32_t cy = fDot(b, worldPos, vp1);
+            const uint32_t cz = fDot(b, worldPos, vp2);
+            const uint32_t cw = fDot(b, worldPos, vp3);
+            const uint32_t vpClip = makeVec4(b, cx, cy, cz, cw);
+            spv.emit(b, 249u, {lblMerge});
 
-        spv.emit(b, 248u, {lblNoVp});
-        spv.emit(b, 249u, {lblMerge});
+            spv.emit(b, 248u, {lblNoVp});
+            spv.emit(b, 249u, {lblMerge});
 
-        spv.emit(b, 248u, {lblMerge});
-        const uint32_t clipMetal = spv.nextId();
-        spv.emit(b, 245u, {tV4, clipMetal, vpClip, lblVp, worldPos, lblNoVp});
-        outLoweredOps++;
+            spv.emit(b, 248u, {lblMerge});
+            clipMetal = spv.nextId();
+            spv.emit(b, 245u, {tV4, clipMetal, vpClip, lblVp, worldPos, lblNoVp});
+            outLoweredOps++;
+        } else {
+            // AIR#3 (vs_font_sdf) and AIR#5 (vs_ui_masked) multiply ViewProj unconditionally
+            const uint32_t vp0 = loadUboConst(b, uView, 0u);
+            const uint32_t vp1 = loadUboConst(b, uView, 1u);
+            const uint32_t vp2 = loadUboConst(b, uView, 2u);
+            const uint32_t vp3 = loadUboConst(b, uView, 3u);
+            const uint32_t cx = fDot(b, worldPos, vp0);
+            const uint32_t cy = fDot(b, worldPos, vp1);
+            const uint32_t cz = fDot(b, worldPos, vp2);
+            const uint32_t cw = fDot(b, worldPos, vp3);
+            clipMetal = makeVec4(b, cx, cy, cz, cw);
+        }
 
         // Flip Y for Vulkan NDC (+Y down) so Metal ortho row1=(-1/360) aligns top-left with uv=(0,0)
         const uint32_t fx = extF(b, clipMetal, 0u);
@@ -2292,12 +2316,12 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
         spv.emit(b, 62u, {posPtr, clipVk});
         outLoweredOps += 2u;
 
-        // UV transform: VCModelParameters[10] = (uvScale.xy, uvOff.zw)
-        const uint32_t m10 = loadUboConst(b, uModel, 10u);
+        // UV transform: AIR#3 (vs_font_sdf) uses m14 for UV (in2); quad/masked use m10 for UV (in1)
+        const uint32_t uvVec = loadUboConst(b, uModel, isFontVs ? 14u : 10u);
         const uint32_t uvScale = spv.nextId();
         const uint32_t uvOff = spv.nextId();
-        spv.emit(b, 79u, {tV2, uvScale, m10, m10, 0u, 1u});
-        spv.emit(b, 79u, {tV2, uvOff, m10, m10, 2u, 3u});
+        spv.emit(b, 79u, {tV2, uvScale, uvVec, uvVec, 0u, 1u});
+        spv.emit(b, 79u, {tV2, uvOff, uvVec, uvVec, 2u, 3u});
         outLoweredOps += 2u;
 
         const uint32_t rawUv = isFontVs ? in2 : in1;
@@ -2319,12 +2343,20 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
             spv.emit(b, 62u, {out1Var, uv1});
             spv.emit(b, 62u, {out2Var, in2});
             outLoweredOps += 2u;
-        } else { // isFontVs
-            const uint32_t ux = extF(b, rawUv, 0u);
-            const uint32_t uy = extF(b, rawUv, 1u);
-            const uint32_t clipUv = makeVec4(b, ux, uy, ux, uy);
-            spv.emit(b, 62u, {out1Var, clipUv});
-            spv.emit(b, 62u, {out2Var, in1});
+        } else { // isFontVs (AIR#3): out1=(mat1.xy*localPos.xy+mat1.zw, 0, 0), out2=vec4(m10.xy,m12.xy)*in1+vec4(m10.zw,m12.zw)
+            const uint32_t mat1 = loadUboConst(b, uMat, 1u);
+            const uint32_t p1x = fAdd(b, tF32, fMul(b, tF32, extF(b, mat1, 0u), lp0), extF(b, mat1, 2u));
+            const uint32_t p1y = fAdd(b, tF32, fMul(b, tF32, extF(b, mat1, 1u), lp1), extF(b, mat1, 3u));
+            const uint32_t c0 = spv.constF32(0.0f);
+            const uint32_t out1Val = makeVec4(b, p1x, p1y, c0, c0);
+            spv.emit(b, 62u, {out1Var, out1Val});
+
+            const uint32_t m10 = loadUboConst(b, uModel, 10u);
+            const uint32_t m12 = loadUboConst(b, uModel, 12u);
+            const uint32_t maskS = makeVec4(b, extF(b, m10, 0u), extF(b, m10, 1u), extF(b, m12, 0u), extF(b, m12, 1u));
+            const uint32_t maskO = makeVec4(b, extF(b, m10, 2u), extF(b, m10, 3u), extF(b, m12, 2u), extF(b, m12, 3u));
+            const uint32_t out2Val = fAdd(b, tV4, fMul(b, tV4, in1, maskS), maskO);
+            spv.emit(b, 62u, {out2Var, out2Val});
             outLoweredOps += 2u;
         }
 
@@ -2530,8 +2562,13 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
             spv.emit(b, 248u, {lblAfter});
 
             const uint32_t mat0 = loadUboConst(b, uMat, 0u);
+            const uint32_t mat4 = loadUboConst(b, uMat, 4u);
+            const uint32_t mat6 = loadUboConst(b, uMat, 6u);
+            const uint32_t patUv = spv.nextId();
+            spv.emit(b, 80u, {tV2, patUv, extF(b, in1, 0u), extF(b, in1, 1u)});
+            outLoweredOps++;
             const uint32_t fTex = sample2D(tex0Var, samp0Var, uv0);
-            const uint32_t pTex = sample2D(tex1Var, samp1Var, uv0);
+            const uint32_t pTex = sample2D(tex1Var, samp1Var, patUv);
             const uint32_t d = fDot(b, fTex, in2);
             const uint32_t d2 = fMul(b, tF32, d, spv.constF32(2.0f));
             const uint32_t tVal = spv.nextId();
@@ -2539,14 +2576,22 @@ std::vector<uint32_t> tryBuildLoweredStageSpirv(
             const uint32_t tSq = fMul(b, tF32, tVal, tVal);
             const uint32_t twoT = fMul(b, tF32, tVal, spv.constF32(2.0f));
             const uint32_t threeMinus2T = fSub(b, tF32, spv.constF32(3.0f), twoT);
-            const uint32_t smAlpha = fMul(b, tF32, tSq, threeMinus2T);
-            const uint32_t outR = fMul(b, tF32, extF(b, mat0, 0u), extF(b, pTex, 0u));
-            const uint32_t outG = fMul(b, tF32, extF(b, mat0, 1u), extF(b, pTex, 1u));
-            const uint32_t outB = fMul(b, tF32, extF(b, mat0, 2u), extF(b, pTex, 2u));
-            const uint32_t outA = fMul(b, tF32, fMul(b, tF32, extF(b, mat0, 3u), extF(b, pTex, 3u)), smAlpha);
-            const uint32_t finalCol = makeVec4(b, outR, outG, outB, outA);
+            const uint32_t smAlpha = fMul(b, tF32, fMul(b, tF32, tSq, d), threeMinus2T);
+            const uint32_t c1 = spv.constF32(1.0f);
+            const uint32_t m0r = extF(b, mat0, 0u);
+            const uint32_t m0g = extF(b, mat0, 1u);
+            const uint32_t m0b = extF(b, mat0, 2u);
+            const uint32_t mixR = fAdd(b, tF32, m0r, fMul(b, tF32, fSub(b, tF32, c1, m0r), d));
+            const uint32_t mixG = fAdd(b, tF32, m0g, fMul(b, tF32, fSub(b, tF32, c1, m0g), d));
+            const uint32_t mixB = fAdd(b, tF32, m0b, fMul(b, tF32, fSub(b, tF32, c1, m0b), d));
+            const uint32_t baseCol = makeVec4(b, mixR, mixG, mixB, smAlpha);
+            const uint32_t patCol = fMul(b, tV4, baseCol, pTex);
+            const uint32_t mat4Col = fMul(b, tV4, patCol, mat4);
+            const uint32_t m6y = extF(b, mat6, 1u);
+            const uint32_t fadeCol = makeVec4(b, m6y, m6y, m6y, c1);
+            const uint32_t finalCol = fMul(b, tV4, mat4Col, fadeCol);
             spv.emit(b, 62u, {outColor, finalCol});
-            outLoweredOps += 3u;
+            outLoweredOps += 2u;
         }
 
         spv.emit(b, 253u, {});

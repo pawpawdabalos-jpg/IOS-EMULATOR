@@ -1895,6 +1895,21 @@ bool MetalVulkanBackend::presentFrameWithDraws(
                     diagStream << "]";
                 }
                 if (matSrc.size() >= 112u) {
+                    diagStream << " mat1=[";
+                    for (uint32_t fi = 4u; fi < 8u; ++fi) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
+                        if (fi > 4u) diagStream << ",";
+                        diagStream << fv;
+                    }
+                    diagStream << "] mat2=[";
+                    for (uint32_t fi = 8u; fi < 12u; ++fi) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, matSrc.data() + fi * 4u, 4u);
+                        if (fi > 8u) diagStream << ",";
+                        diagStream << fv;
+                    }
+                    diagStream << "] vpB=0x" << std::hex << static_cast<uint32_t>(matSrc[32]) << std::dec;
                     diagStream << " mat4=[";
                     for (uint32_t fi = 16u; fi < 20u; ++fi) {
                         float fv = 0.0f;
@@ -1917,6 +1932,21 @@ bool MetalVulkanBackend::presentFrameWithDraws(
                         diagStream << fv;
                     }
                     diagStream << "]";
+                }
+                if (pkt.vb10.size() >= 240u) {
+                    auto dumpVb10 = [&](const char* lbl, uint32_t baseF) {
+                        diagStream << " " << lbl << "=[";
+                        for (uint32_t fi = baseF; fi < baseF + 4u; ++fi) {
+                            float fv = 0.0f;
+                            std::memcpy(&fv, pkt.vb10.data() + fi * 4u, 4u);
+                            if (fi > baseF) diagStream << ",";
+                            diagStream << fv;
+                        }
+                        diagStream << "]";
+                    };
+                    dumpVb10("m10", 40u);
+                    dumpVb10("m12", 48u);
+                    dumpVb10("m14", 56u);
                 }
             }
             diagStream << "]\n";
