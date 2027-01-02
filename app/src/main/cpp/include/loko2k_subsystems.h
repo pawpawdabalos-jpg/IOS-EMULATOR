@@ -112,6 +112,7 @@ private:
         uint64_t count = 0;
     };
     void recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val);
+    bool tryFastVcMutex(uint64_t pc, uint32_t insn, uint64_t x0, uint64_t lr, uint64_t& outX0, uint64_t& outNextPc);
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
