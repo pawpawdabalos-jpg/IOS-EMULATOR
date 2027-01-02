@@ -19,8 +19,8 @@ android {
     applicationId = "com.aistudio.loko2k.emuqxz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 93
-    versionName = "1.1-r95"
+    versionCode = 94
+    versionName = "1.1-r96"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

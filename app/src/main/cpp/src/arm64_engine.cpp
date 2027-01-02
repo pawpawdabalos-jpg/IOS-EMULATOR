@@ -1202,9 +1202,18 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
+        // 0c..0h. Single 64-bit hot-PC page mask gating all address-specific fast-paths:
+        //   0x30c5(&63=5), 0x318f(&63=15), 0x15(&63=21), 0x16(&63=22),
+        //   0x31b(&63=27), 0x3e1d(&63=29), 0x3e1e(&63=30), 0x35f(&63=31).
+        // Avoids 14+ sequential PC compares/branches per instruction on cold hot-loop pages.
+        static constexpr uint64_t kHotPcPageMask =
+            (1ULL << 5) | (1ULL << 15) | (1ULL << 21) | (1ULL << 22) |
+            (1ULL << 27) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31);
+        if (__builtin_expect(((kHotPcPageMask >> ((pc >> 12) & 63u)) & 1ULL) != 0ULL, 0)) {
+
         // 0c. Exact bit-for-bit native super-loop for guest 2-stream 15-bit rANS 4-bit nibble literal decoder (0x318f3e8..0x318f6a0)
-        if (__builtin_expect(pc == 0x318f3e8ULL && insn == 0x8b0d0189u && x[16] == 0x22ULL &&
-                             0x318f6a4ULL <= memSize, 0)) {
+        if (pc == 0x318f3e8ULL && insn == 0x8b0d0189u && x[16] == 0x22ULL &&
+            0x318f6a4ULL <= memSize) {
             uint32_t s1 = 0u, s2 = 0u, s3 = 0u, s4 = 0u, s5 = 0u, s6 = 0u, s7 = 0u;
             std::memcpy(&s1, mem + 0x318f430ULL, 4);
             std::memcpy(&s2, mem + 0x318f4c8ULL, 4);
@@ -1407,11 +1416,10 @@ uint32_t Arm64Engine::runFastSlice(
                     continue;
                 }
             }
-        }
 
         // 0d. Exact native fast-path for guest SSO string-eq helper (0x35f5b0)
         // Eliminates millions of dyld _strlen/_memcmp traps inside linear ECS/schema registry scans.
-        if (__builtin_expect(pc == 0x35f5b0ULL && insn == 0xa9bd57f6u, 0)) {
+        } else if (pc == 0x35f5b0ULL && insn == 0xa9bd57f6u) {
             if (__builtin_expect(!strEqSigChecked_, 0)) {
                 strEqSigChecked_ = true;
                 strEqSigOk_ = false;
@@ -1463,11 +1471,10 @@ uint32_t Arm64Engine::runFastSlice(
                     }
                 }
             }
-        }
 
         // 0e. Exact native fast-path for guest string_view compare helper (0x35f9a8)
         // Eliminates remaining ~894K _memcmp dyld traps from non-0x35f5b0 callers.
-        if (__builtin_expect(pc == 0x35f9a8ULL && insn == 0xa9be4ff4u, 0)) {
+        } else if (pc == 0x35f9a8ULL && insn == 0xa9be4ff4u) {
             if (__builtin_expect(!strCmpSigChecked_, 0)) {
                 strCmpSigChecked_ = true;
                 strCmpSigOk_ = false;
@@ -1523,11 +1530,10 @@ uint32_t Arm64Engine::runFastSlice(
                     continue;
                 }
             }
-        }
 
         // 0f. Exact native fast-path for guest mach thread id helper (0x16754)
         // Eliminates ~3.61M _pthread_self + ~3.61M _pthread_mach_thread_np (~7.22M dyld traps).
-        if (__builtin_expect(pc == 0x16754ULL && insn == 0xa9bf7bfdu && currentMachTid_ != 0ULL, 0)) {
+        } else if (pc == 0x16754ULL && insn == 0xa9bf7bfdu && currentMachTid_ != 0ULL) {
             if (__builtin_expect(!hotTidSigChecked_, 0)) {
                 hotTidSigChecked_ = true;
                 hotTidSigOk_ = false;
@@ -1548,14 +1554,14 @@ uint32_t Arm64Engine::runFastSlice(
                 hotTidAccelCalls_++;
                 continue;
             }
-        }
 
         // 0g. Exact signature-verified out-of-line fast-path for VCMutexLock (0x15b3c) & VCMutexUnlock (0x15a5c).
         // Eliminates ~3.05M non-diagnostic _pthread_mutex_lock/_pthread_mutex_unlock dyld traps
         // without bloating runFastSlice L1i cache footprint.
-        if (__builtin_expect((pc == 0x15b3cULL || pc == 0x15a5cULL ||
-                              pc == 0x30c5304ULL || pc == 0x30c5334ULL ||
-                              pc == 0x31b380ULL || pc == 0x31b3e4ULL) && !inInitPhase_, 0)) {
+        } else if (!inInitPhase_ &&
+                   (pc == 0x15b3cULL || pc == 0x15a5cULL ||
+                    pc == 0x30c5304ULL || pc == 0x30c5334ULL ||
+                    pc == 0x31b380ULL || pc == 0x31b3e4ULL)) {
             uint64_t retX0 = 0ULL;
             uint64_t nextPc = 0ULL;
             if (tryFastVcMutex(pc, insn, x[0], x[1], x[30], retX0, nextPc)) {
@@ -1564,11 +1570,10 @@ uint32_t Arm64Engine::runFastSlice(
                 execCount++;
                 continue;
             }
-        }
-
         // 0h. Exact signature-verified out-of-line fast-path for hot TLS getter (0x16dd8) and
         // 4 leaf CRT/pthread import stubs (_memcpy, _pthread_getspecific, _strlen, _strncmp).
-        if (__builtin_expect(((pc == 0x16dd8ULL) || (pc >= 0x3e1dedcULL && pc <= 0x3e1e3ecULL)) && !inInitPhase_, 0)) {
+        } else if (!inInitPhase_ &&
+                   ((pc == 0x16dd8ULL) || (pc >= 0x3e1dedcULL && pc <= 0x3e1e3ecULL))) {
             uint64_t retX0 = 0ULL;
             uint64_t nextPc = 0ULL;
             if (tryFastHotCrt(pc, insn, x[0], x[1], x[2], x[30], retX0, nextPc)) {
@@ -1578,6 +1583,7 @@ uint32_t Arm64Engine::runFastSlice(
                 continue;
             }
         }
+        } // end kHotPcPageMask gate (0c..0h)
 
         // 1. STR / LDR (unsigned immediate, 32-bit & 64-bit)
         if ((insn & 0xBF800000u) == 0xB9000000u) {

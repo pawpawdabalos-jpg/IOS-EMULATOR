@@ -482,7 +482,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r95 (coop-rr-v94 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r96 (coop-rr-v95 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -670,7 +670,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v94 | hotcrt-fast=ON | hottls-fast=ON | poolpush-fast=ON | w18-mtxfast=ON | poolpop-fast=ON | mtl-fastmsg=ON | hot31b-xray=ON | hot-msgsend=ON | hot-clkns=ON | hot-objcrel=ON | page-map=ON | mtx-lr=ON | vcmtx-noinline=ON | stackguard-fast=ON | vcmtx-fast=ON | mtxcache-fast=ON | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
+    out += "EngineRev: coop-rr-v95 | hotpc-mask=ON | hotcrt-fast=ON | hottls-fast=ON | poolpush-fast=ON | w18-mtxfast=ON | poolpop-fast=ON | mtl-fastmsg=ON | hot31b-xray=ON | hot-msgsend=ON | hot-clkns=ON | hot-objcrel=ON | page-map=ON | mtx-lr=ON | vcmtx-noinline=ON | stackguard-fast=ON | vcmtx-fast=ON | mtxcache-fast=ON | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1405,6 +1405,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::array<uint32_t, 64> hot35eBuckets{};
     std::array<uint32_t, 64> hot16kBuckets{};
     std::array<uint32_t, 64> hot360Buckets{};
+    std::array<uint32_t, 64> hot3cBuckets{};
+    std::array<uint32_t, 64> hot128Buckets{};
+    std::array<uint32_t, 64> hot318fBuckets{};
+    std::array<uint32_t, 64> hot3190Buckets{};
+    std::array<uint32_t, 64> hot15kBuckets{};
+    std::array<uint32_t, 64> hot347Buckets{};
+    uint64_t stubBzeroPc = 0ULL;
+    uint64_t stubGtodPc = 0ULL;
+    uint64_t stubClkNsPc = 0ULL;
+    uint64_t stubMsgSendPc = 0ULL;
     struct MtxMissLrEntry {
         uint64_t lr = 0;
         uint64_t sampleMtx = 0;
@@ -3117,6 +3127,18 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     hot16kBuckets[(curPcSample & 0xFFFULL) >> 6]++;
                 } else if (samplePage == 0x360000ULL) {
                     hot360Buckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x3c000ULL) {
+                    hot3cBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x128000ULL) {
+                    hot128Buckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x318f000ULL) {
+                    hot318fBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x3190000ULL) {
+                    hot3190Buckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x15000ULL) {
+                    hot15kBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x347000ULL) {
+                    hot347Buckets[(curPcSample & 0xFFFULL) >> 6]++;
                 } else if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
                     hot6cSamples[curPcSample & ~0x3FULL]++;
                 }
@@ -3360,13 +3382,35 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                         if (__builtin_expect(!gCpu.lastTrapIsDataBind(), 1)) {
                             const uint8_t hotTag = hotSymTags[ordinal];
                             if (hotTag != kHotNone) {
+                                auto captureStubPcOnce = [&](uint64_t& dst) {
+                                    if (__builtin_expect(dst != 0ULL || inInitPhase || tailCount < 3u, 1)) return;
+                                    const uint8_t* const mbS = gCpu.memoryBase();
+                                    const size_t mszS = gCpu.memorySize();
+                                    if (!mbS) return;
+                                    for (size_t back = 1u; back <= 4u && back <= tailCount; ++back) {
+                                        const size_t idx = (tailWriteIdx - back) & (kTailRingCap - 1u);
+                                        const uint64_t cand = tailPcRing[idx];
+                                        const uint32_t w0 = tailInsnRing[idx];
+                                        if ((w0 & 0x9F00001Fu) == 0x90000010u && cand + 12ULL <= mszS) {
+                                            uint32_t w1 = 0u, w2 = 0u;
+                                            std::memcpy(&w1, mbS + cand + 4ULL, 4);
+                                            std::memcpy(&w2, mbS + cand + 8ULL, 4);
+                                            if ((w1 & 0xFFC003FFu) == 0xF9400210u && w2 == 0xD61F0200u) {
+                                                dst = cand;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                };
                                 if (hotTag == kHotObjcMsgSend) {
+                                    captureStubPcOnce(stubMsgSendPc);
                                     if (!inInitPhase) {
                                         mainSymCounts[ordinal]++;
                                         if (activeCoopIdx < 0) mainMsgSendCalls++; else wkMsgSendCalls++;
                                     }
                                     isHotObjcMsgSend = true;
                                 } else if (hotTag == kHotClockGettimeNsecNp) {
+                                    captureStubPcOnce(stubClkNsPc);
                                     if (!inInitPhase) {
                                         mainSymCounts[ordinal]++;
                                         timeQueryCount++;
@@ -3442,6 +3486,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     continue;
                                 }
                                 if (hotTag == kHotGettimeofday) {
+                                    captureStubPcOnce(stubGtodPc);
                                     if (!inInitPhase) {
                                         mainSymCounts[ordinal]++;
                                         timeQueryCount++;
@@ -3730,6 +3775,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             continue;
                                         }
                                     } else if (hotTag == kHotBzero) {
+                                        captureStubPcOnce(stubBzeroPc);
                                         const uint64_t dst = gCpu.state().x[0];
                                         const uint64_t len = gCpu.state().x[1];
                                         if (len == 0) {
@@ -5852,6 +5898,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         printPageBuckets("Hot 0x35e", 0x35e000ULL, hot35eBuckets);
         printPageBuckets("Hot 0x16", 0x16000ULL, hot16kBuckets);
         printPageBuckets("Hot 0x360", 0x360000ULL, hot360Buckets);
+        printPageBuckets("Hot 0x3c", 0x3c000ULL, hot3cBuckets);
+        printPageBuckets("Hot 0x128", 0x128000ULL, hot128Buckets);
+        printPageBuckets("Hot 0x318f", 0x318f000ULL, hot318fBuckets);
+        printPageBuckets("Hot 0x3190", 0x3190000ULL, hot3190Buckets);
+        printPageBuckets("Hot 0x15", 0x15000ULL, hot15kBuckets);
+        printPageBuckets("Hot 0x347", 0x347000ULL, hot347Buckets);
         if (!hot6cSamples.empty()) {
             std::vector<std::pair<uint64_t, uint32_t>> h6c(hot6cSamples.begin(), hot6cSamples.end());
             std::sort(h6c.begin(), h6c.end(), [](const auto& a, const auto& b) {
@@ -5897,6 +5949,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
            << " getTime=" << mainGetTimeCalls << "/" << wkGetTimeCalls
            << " bcast=" << mainBcastCalls << "/" << wkBcastCalls
            << " msgSend=" << mainMsgSendCalls << "/" << wkMsgSendCalls << "\n";
+        if (stubBzeroPc != 0ULL || stubGtodPc != 0ULL || stubClkNsPc != 0ULL || stubMsgSendPc != 0ULL) {
+            ss << "  HotStubs: bzero=0x" << std::hex << stubBzeroPc
+               << " gtod=0x" << stubGtodPc
+               << " clkNs=0x" << stubClkNsPc
+               << " msgSend=0x" << stubMsgSendPc << std::dec << "\n";
+        }
         if (mtxMissLrUsed > 0) {
             std::vector<MtxMissLrEntry> mlr(mtxMissLrTable.begin(), mtxMissLrTable.begin() + mtxMissLrUsed);
             std::sort(mlr.begin(), mlr.end(), [](const auto& a, const auto& b) {
@@ -6118,6 +6176,27 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Hot35e500", 0x35e500ULL, 0x35e548ULL);
         dumpRange("Hot35e710", 0x35e710ULL, 0x35e748ULL);
         dumpRange("Hot35ea40", 0x35ea40ULL, 0x35ea68ULL);
+        auto dumpTopBucket = [&](const char* label, uint64_t pageBase, const std::array<uint32_t, 64>& buckets) {
+            size_t bestIdx = 0u;
+            uint32_t bestCnt = 0u;
+            for (size_t bi = 0u; bi < buckets.size(); ++bi) {
+                if (buckets[bi] > bestCnt) {
+                    bestCnt = buckets[bi];
+                    bestIdx = bi;
+                }
+            }
+            if (bestCnt > 0u) {
+                const uint64_t s = pageBase + (static_cast<uint64_t>(bestIdx) << 6);
+                const uint64_t dStart = (s >= pageBase + 0x20ULL) ? (s - 0x20ULL) : pageBase;
+                dumpRange(label, dStart, dStart + 0x80ULL);
+            }
+        };
+        dumpTopBucket("Hot3cTop", 0x3c000ULL, hot3cBuckets);
+        dumpTopBucket("Hot128Top", 0x128000ULL, hot128Buckets);
+        dumpTopBucket("Hot318fTop", 0x318f000ULL, hot318fBuckets);
+        dumpTopBucket("Hot3190Top", 0x3190000ULL, hot3190Buckets);
+        dumpTopBucket("Hot15Top", 0x15000ULL, hot15kBuckets);
+        dumpTopBucket("Hot347Top", 0x347000ULL, hot347Buckets);
         auto dumpObjcClassMethods = [&](const char* label, uint64_t clsPtr) {
             if (clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40ULL > msz) return;
             uint64_t gBits = 0, gBaseMethods = 0;
