@@ -309,6 +309,30 @@ struct CoopMutexState {
     uint32_t depth = 0;
 };
 
+struct Mtx3bEventRecord {
+    const char* op = "";
+    uint64_t tid = 0;
+    uint64_t ownerTid = 0;
+    uint32_t depth = 0;
+    uint32_t held = 0;
+    uint64_t lr = 0;
+    uint64_t callerLr = 0;
+};
+
+struct RawBtSnapshot {
+    uint64_t tid = 0;
+    uint64_t lr = 0;
+    std::array<uint64_t, 6> frames{};
+    uint8_t count = 0;
+    bool valid = false;
+};
+
+struct FastMutexCacheEntry {
+    uint64_t addr = 0;
+    CoopMutexState* state = nullptr;
+    uint32_t epoch = 0;
+};
+
 struct SpawnedThreadRecord {
     uint64_t startFn = 0;
     uint64_t arg = 0;
@@ -533,19 +557,60 @@ struct HleDispatchContext {
     uint64_t lastMainCondAddr = 0;
     uint64_t lastMainCondMutexAddr = 0;
     std::vector<std::string> condSyncLog;
-    std::vector<std::string> mtx3bRing;
-    std::string lastMainMtx3bBt;
-    std::string lastMainMtx3bUnlockBt;
-    std::string lastMainMtxD3Bt;
-    std::string lastMainMtx208Bt;
-    std::string lastWorkerMtx3bBt;
+    std::array<Mtx3bEventRecord, 16> mtx3bRing{};
+    size_t mtx3bRingHead = 0;
+    size_t mtx3bRingCount = 0;
+    RawBtSnapshot lastMainMtx3bBt{};
+    RawBtSnapshot lastMainMtx3bUnlockBt{};
+    RawBtSnapshot lastMainMtxD3Bt{};
+    RawBtSnapshot lastMainMtx208Bt{};
+    RawBtSnapshot lastWorkerMtx3bBt{};
     size_t mainMtx3bLockCount = 0;
     size_t mainMtx3bUnlockCount = 0;
     size_t mainMtxD3LockCount = 0;
     size_t mainMtxD3UnlockCount = 0;
+    bool coopAnyMutexWaiter = false;
+    uint32_t coopMutexEpoch = 1;
+    std::array<FastMutexCacheEntry, 32> mutexCache{};
+    uint64_t hotMutexFastCalls = 0;
+    uint64_t hotMutexCacheHits = 0;
+    uint64_t hotMutexSkipFlushCalls = 0;
+    uint64_t hotMutexDiagCalls = 0;
     std::unordered_map<uint64_t, CoopMutexState> coopMutexes;
     std::array<uint64_t, 64> tlsSlots{};
     std::vector<SpawnedThreadRecord> spawnedThreads;
+
+    inline CoopMutexState& getOrCreateCoopMutexFast(uint64_t mtx, bool& outCacheHit) {
+        const size_t slot = static_cast<size_t>(((mtx >> 6) ^ (mtx >> 13)) & 31u);
+        auto& ent = mutexCache[slot];
+        if (__builtin_expect(ent.epoch == coopMutexEpoch && ent.addr == mtx && ent.state != nullptr, 1)) {
+            outCacheHit = true;
+            return *ent.state;
+        }
+        outCacheHit = false;
+        CoopMutexState& st = coopMutexes[mtx];
+        ent.addr = mtx;
+        ent.state = &st;
+        ent.epoch = coopMutexEpoch;
+        return st;
+    }
+
+    inline CoopMutexState* findCoopMutexFast(uint64_t mtx, bool& outCacheHit) {
+        const size_t slot = static_cast<size_t>(((mtx >> 6) ^ (mtx >> 13)) & 31u);
+        auto& ent = mutexCache[slot];
+        if (__builtin_expect(ent.epoch == coopMutexEpoch && ent.addr == mtx && ent.state != nullptr, 1)) {
+            outCacheHit = true;
+            return ent.state;
+        }
+        outCacheHit = false;
+        auto it = coopMutexes.find(mtx);
+        if (it == coopMutexes.end()) return nullptr;
+        CoopMutexState* ptr = &it->second;
+        ent.addr = mtx;
+        ent.state = ptr;
+        ent.epoch = coopMutexEpoch;
+        return ptr;
+    }
 };
 
 // Clean-room Foundation/UIKit/QuartzCore/C-runtime HLE dispatcher (objc_hle_shims.cpp)

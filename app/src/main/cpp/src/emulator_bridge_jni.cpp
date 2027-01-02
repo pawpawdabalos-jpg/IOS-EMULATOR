@@ -482,7 +482,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r87 (coop-rr-v86 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r88 (coop-rr-v87 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -670,7 +670,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v86 | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
+    out += "EngineRev: coop-rr-v87 | mtxcache-fast=ON | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1776,6 +1776,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         if (hleCtx.coopWakeMutexAddr != 0) {
             const uint64_t m = hleCtx.coopWakeMutexAddr;
             hleCtx.coopWakeMutexAddr = 0;
+            bool anyStillWaiting = false;
             for (auto& w : coopWorkers) {
                 if (w.state == 4 && w.waitMutexAddr == m) {
                     w.waitMutexAddr = 0;
@@ -1784,9 +1785,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                     rec.state = 0;
                     rec.waitingOn = 0;
                     rec.wakeCount++;
+                } else if (w.state == 4 && w.waitMutexAddr != 0) {
+                    anyStillWaiting = true;
                 }
             }
             if (mainSaved.waitMutexAddr == m) mainSaved.waitMutexAddr = 0;
+            if (mainSaved.waitMutexAddr != 0) anyStillWaiting = true;
+            hleCtx.coopAnyMutexWaiter = anyStillWaiting;
         }
         if (hleCtx.coopSignalCondAddr != 0) {
             const uint64_t c = hleCtx.coopSignalCondAddr;
@@ -1909,6 +1914,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 w.state = 4;
                 rec.state = 4;
                 rec.waitingOn = w.waitMutexAddr;
+                hleCtx.coopAnyMutexWaiter = true;
                 hleCtx.coopWaitMutexAddr = 0;
             }
         }
@@ -2403,6 +2409,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 if (ms.ownerTid != 0 && ms.ownerTid != w.machTid) {
                     w.waitMutexAddr = w.relockMutexAddr;
                     w.state = 4;
+                    hleCtx.coopAnyMutexWaiter = true;
                     auto& rec = hleCtx.spawnedThreads[w.spawnIdx];
                     rec.state = 4;
                     rec.waitingOn = w.waitMutexAddr;
@@ -2711,6 +2718,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             hleCtx.currentInitIdx = -1;
             hleCtx.coopMutexes.clear();
             hleCtx.coopMutexes.reserve(256u);
+            hleCtx.coopMutexEpoch++;
+            hleCtx.coopAnyMutexWaiter = false;
             hleCtx.currentHeldMutexCount = 0;
             hleCtx.coopWaitMutexAddr = 0;
             hleCtx.coopWaitCondAddr = 0;
@@ -2727,16 +2736,21 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
             hleCtx.lastMainCondAddr = 0;
             hleCtx.lastMainCondMutexAddr = 0;
             hleCtx.condSyncLog.clear();
-            hleCtx.mtx3bRing.clear();
-            hleCtx.lastMainMtx3bBt.clear();
-            hleCtx.lastMainMtx3bUnlockBt.clear();
-            hleCtx.lastMainMtxD3Bt.clear();
-            hleCtx.lastMainMtx208Bt.clear();
-            hleCtx.lastWorkerMtx3bBt.clear();
+            hleCtx.mtx3bRingHead = 0;
+            hleCtx.mtx3bRingCount = 0;
+            hleCtx.lastMainMtx3bBt = {};
+            hleCtx.lastMainMtx3bUnlockBt = {};
+            hleCtx.lastMainMtxD3Bt = {};
+            hleCtx.lastMainMtx208Bt = {};
+            hleCtx.lastWorkerMtx3bBt = {};
             hleCtx.mainMtx3bLockCount = 0;
             hleCtx.mainMtx3bUnlockCount = 0;
             hleCtx.mainMtxD3LockCount = 0;
             hleCtx.mainMtxD3UnlockCount = 0;
+            hleCtx.hotMutexFastCalls = 0;
+            hleCtx.hotMutexCacheHits = 0;
+            hleCtx.hotMutexSkipFlushCalls = 0;
+            hleCtx.hotMutexDiagCalls = 0;
             mainStartMs = initEndMs;
             if (gCpu.nullWriteCount() > 0) {
                 std::ostringstream inw;
@@ -2768,6 +2782,8 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         curInitSteps = 0;
         hleCtx.currentInitIdx = static_cast<int>(initIdx);
         hleCtx.coopMutexes.clear();
+        hleCtx.coopMutexEpoch++;
+        hleCtx.coopAnyMutexWaiter = false;
         hleCtx.currentHeldMutexCount = 0;
         initLogMark = out.size();
         gCpu.restoreState(initBaseState);
@@ -3369,39 +3385,122 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         gCpu.resumeFromShim(hleCtx.tlsSlots[static_cast<size_t>(slot)]);
                                         continue;
                                     }
-                                } else if (!inInitPhase) {
+                                } else if (!inInitPhase && (hotTag == kHotPthreadMutexLock || hotTag == kHotPthreadMutexUnlock)) {
                                     const uint64_t mtx = gCpu.state().x[0];
-                                    if (hotTag == kHotPthreadMutexLock) {
-                                        if (mtx != 0 && mtx != 0x2003b698ULL &&
-                                            mtx != 0xd3778f0ULL && mtx != 0x20800c08ULL) {
-                                            auto& ms = hleCtx.coopMutexes[mtx];
+                                    if (mtx != 0) {
+                                        const uint8_t* const mb = gCpu.memoryBase();
+                                        const size_t msz = gCpu.memorySize();
+                                        auto captureDiagBt = [&](loko2k::RawBtSnapshot& dst) {
+                                            const auto& cst = gCpu.state();
+                                            dst.tid = hleCtx.currentMachThreadId;
+                                            dst.lr = cst.x[30];
+                                            dst.count = 0;
+                                            dst.valid = true;
+                                            uint64_t fp = cst.x[29];
+                                            for (int f = 0; f < 6; ++f) {
+                                                if (!mb || fp < 0x1000ULL || (fp & 7ULL) != 0ULL || fp + 16ULL > msz) break;
+                                                uint64_t nextFp = 0, retLr = 0;
+                                                std::memcpy(&nextFp, mb + fp, 8);
+                                                std::memcpy(&retLr, mb + fp + 8ULL, 8);
+                                                if (retLr == 0ULL) break;
+                                                dst.frames[dst.count++] = retLr;
+                                                if (nextFp <= fp) break;
+                                                fp = nextFp;
+                                            }
+                                        };
+                                        auto recordDiag3b = [&](const char* op, uint64_t ownerTid, uint32_t depth) {
+                                            const auto& cst = gCpu.state();
+                                            uint64_t callerLr = 0;
+                                            const uint64_t fp = cst.x[29];
+                                            if (mb && fp >= 0x1000ULL && (fp & 7ULL) == 0ULL && fp + 16ULL <= msz) {
+                                                std::memcpy(&callerLr, mb + fp + 8ULL, 8);
+                                            }
+                                            const size_t slot = hleCtx.mtx3bRingHead;
+                                            hleCtx.mtx3bRing[slot] = loko2k::Mtx3bEventRecord{
+                                                op, hleCtx.currentMachThreadId, ownerTid, depth,
+                                                hleCtx.currentHeldMutexCount, cst.x[30], callerLr
+                                            };
+                                            hleCtx.mtx3bRingHead = (slot + 1u) & 15u;
+                                            if (hleCtx.mtx3bRingCount < 16u) hleCtx.mtx3bRingCount++;
+                                        };
+                                        if (hotTag == kHotPthreadMutexLock) {
+                                            bool cacheHit = false;
+                                            auto& ms = hleCtx.getOrCreateCoopMutexFast(mtx, cacheHit);
                                             if (ms.ownerTid == 0 || ms.ownerTid == hleCtx.currentMachThreadId) {
                                                 ms.ownerTid = hleCtx.currentMachThreadId;
                                                 ms.depth++;
                                                 hleCtx.currentHeldMutexCount++;
-                                                mainSymCounts[ordinal]++;
-                                                gCpu.resumeFromShim(0);
-                                                continue;
-                                            }
-                                        }
-                                    } else if (hotTag == kHotPthreadMutexUnlock) {
-                                        if (mtx != 0 && mtx != 0x2003b698ULL && mtx != 0xd3778f0ULL) {
-                                            auto it = hleCtx.coopMutexes.find(mtx);
-                                            if (it != hleCtx.coopMutexes.end() &&
-                                                it->second.ownerTid == hleCtx.currentMachThreadId &&
-                                                it->second.depth > 0) {
-                                                it->second.depth--;
-                                                if (hleCtx.currentHeldMutexCount > 0) hleCtx.currentHeldMutexCount--;
-                                                if (it->second.depth == 0) {
-                                                    it->second.ownerTid = 0;
-                                                    hleCtx.coopWakeMutexAddr = mtx;
-                                                    flushCoopSyncEvents();
+                                                hleCtx.hotMutexFastCalls++;
+                                                if (cacheHit) hleCtx.hotMutexCacheHits++;
+                                                if (__builtin_expect(mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL || mtx == 0x20800c08ULL, 0)) {
+                                                    hleCtx.hotMutexDiagCalls++;
+                                                    if (mtx == 0x2003b698ULL) {
+                                                        recordDiag3b("LOCK", ms.ownerTid, ms.depth);
+                                                        if (hleCtx.currentMachThreadId == 0x102ULL) {
+                                                            hleCtx.mainMtx3bLockCount++;
+                                                            captureDiagBt(hleCtx.lastMainMtx3bBt);
+                                                        }
+                                                    } else if (hleCtx.currentMachThreadId == 0x102ULL) {
+                                                        if (mtx == 0xd3778f0ULL) {
+                                                            hleCtx.mainMtxD3LockCount++;
+                                                            captureDiagBt(hleCtx.lastMainMtxD3Bt);
+                                                        } else {
+                                                            captureDiagBt(hleCtx.lastMainMtx208Bt);
+                                                        }
+                                                    }
                                                 }
                                                 mainSymCounts[ordinal]++;
                                                 gCpu.resumeFromShim(0);
                                                 continue;
                                             }
+                                        } else {
+                                            bool cacheHit = false;
+                                            loko2k::CoopMutexState* msp = hleCtx.findCoopMutexFast(mtx, cacheHit);
+                                            if (msp != nullptr &&
+                                                msp->ownerTid == hleCtx.currentMachThreadId &&
+                                                msp->depth > 0) {
+                                                msp->depth--;
+                                                if (hleCtx.currentHeldMutexCount > 0) hleCtx.currentHeldMutexCount--;
+                                                const uint32_t newDepth = msp->depth;
+                                                if (newDepth == 0) {
+                                                    msp->ownerTid = 0;
+                                                    if (__builtin_expect(hleCtx.coopAnyMutexWaiter, 0)) {
+                                                        hleCtx.coopWakeMutexAddr = mtx;
+                                                        flushCoopSyncEvents();
+                                                    } else {
+                                                        hleCtx.hotMutexSkipFlushCalls++;
+                                                    }
+                                                }
+                                                hleCtx.hotMutexFastCalls++;
+                                                if (cacheHit) hleCtx.hotMutexCacheHits++;
+                                                if (__builtin_expect(mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL, 0)) {
+                                                    hleCtx.hotMutexDiagCalls++;
+                                                    if (mtx == 0x2003b698ULL) {
+                                                        recordDiag3b("UNLOCK", msp->ownerTid, newDepth);
+                                                        if (hleCtx.currentMachThreadId == 0x102ULL) {
+                                                            hleCtx.mainMtx3bUnlockCount++;
+                                                            captureDiagBt(hleCtx.lastMainMtx3bUnlockBt);
+                                                        }
+                                                    } else if (hleCtx.currentMachThreadId == 0x102ULL) {
+                                                        hleCtx.mainMtxD3UnlockCount++;
+                                                    }
+                                                }
+                                                mainSymCounts[ordinal]++;
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
+                                            if (mtx != 0x2003b698ULL) {
+                                                hleCtx.hotMutexFastCalls++;
+                                                if (cacheHit) hleCtx.hotMutexCacheHits++;
+                                                mainSymCounts[ordinal]++;
+                                                gCpu.resumeFromShim(0);
+                                                continue;
+                                            }
                                         }
+                                    } else {
+                                        mainSymCounts[ordinal]++;
+                                        gCpu.resumeFromShim(0);
+                                        continue;
                                     }
                                 }
                                 if (hotTag >= kHotMemcmp) {
@@ -5329,6 +5428,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                    " strEqCalls=" + std::to_string(gCpu.strEqAccelCalls()) +
                    " strCmpCalls=" + std::to_string(gCpu.strCmpAccelCalls()) +
                    " hotTidCalls=" + std::to_string(gCpu.hotTidAccelCalls()) +
+                   " mtxFast=" + std::to_string(hleCtx.hotMutexFastCalls) +
+                   " mtxCache=" + std::to_string(hleCtx.hotMutexCacheHits) +
+                   " mtxSkipFlush=" + std::to_string(hleCtx.hotMutexSkipFlushCalls) +
+                   " mtxDiag=" + std::to_string(hleCtx.hotMutexDiagCalls) +
                    " neonFastOps=" + std::to_string(gCpu.neonFastOps()) +
                    " fallbackSteps=" + std::to_string(gCpu.fallbackSteps()) + "\n";
             const std::string fbSum = gCpu.formatFallbackSummary();
@@ -5700,7 +5803,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("DebugMsg spin 0x15a50", 0x15a50ULL, 0x15a90ULL);
         dumpRange("InitNullW PC 0x24d2b0", 0x24d2b0ULL, 0x24d310ULL);
         dumpRange("SubCtor 0x24d270", 0x24d270ULL, 0x24d2b4ULL);
-        dumpRange("VCMutexLock 0x15b3c", 0x15b3cULL, 0x15ba4ULL);
+        dumpRange("VCMutexLock 0x15b3c", 0x15b3cULL, 0x15bc0ULL);
         dumpRange("VCMutexUnlock 0x15a90", 0x15a90ULL, 0x15ae0ULL);
         dumpRange("MainLoop mid 0x2b6290", 0x2b6290ULL, 0x2b62d4ULL);
         dumpRange("InitNullW LR 0x2b9490", 0x2b9490ULL, 0x2b94e0ULL);
@@ -6072,19 +6175,34 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 }
             }
         }
-        if (!hleCtx.mtx3bRing.empty() || hleCtx.mainMtx3bLockCount > 0 || hleCtx.mainMtxD3LockCount > 0) {
+        if (hleCtx.mtx3bRingCount > 0 || hleCtx.mainMtx3bLockCount > 0 || hleCtx.mainMtxD3LockCount > 0) {
+            auto formatRawBt = [](const loko2k::RawBtSnapshot& snap) -> std::string {
+                std::ostringstream bs;
+                bs << "tid=0x" << std::hex << snap.tid << " LR=0x" << snap.lr;
+                for (uint8_t i = 0; i < snap.count; ++i) {
+                    bs << " <- 0x" << snap.frames[i];
+                }
+                return bs.str();
+            };
             std::ostringstream m3r;
-            m3r << "--- Mutex 0x2003b698 LC_MAIN ring (last " << hleCtx.mtx3bRing.size()
+            m3r << "--- Mutex 0x2003b698 LC_MAIN ring (last " << hleCtx.mtx3bRingCount
                 << ", main3b L=" << hleCtx.mainMtx3bLockCount << "/U=" << hleCtx.mainMtx3bUnlockCount
                 << ", mainD3 L=" << hleCtx.mainMtxD3LockCount << "/U=" << hleCtx.mainMtxD3UnlockCount << ") ---\n";
-            for (const auto& ev : hleCtx.mtx3bRing) {
-                m3r << "  " << ev << "\n";
+            const size_t startSlot = (hleCtx.mtx3bRingCount < 16u) ? 0u : hleCtx.mtx3bRingHead;
+            for (size_t i = 0; i < hleCtx.mtx3bRingCount; ++i) {
+                const auto& ev = hleCtx.mtx3bRing[(startSlot + i) & 15u];
+                m3r << "  " << ev.op << " tid=0x" << std::hex << ev.tid
+                    << " own=0x" << ev.ownerTid
+                    << std::dec << " d=" << ev.depth
+                    << " held=" << ev.held
+                    << " lr=0x" << std::hex << ev.lr
+                    << " clr=0x" << ev.callerLr << std::dec << "\n";
             }
-            if (!hleCtx.lastMainMtx3bBt.empty()) m3r << "  -> lastMainLOCK(0x2003b698): " << hleCtx.lastMainMtx3bBt << "\n";
-            if (!hleCtx.lastMainMtx3bUnlockBt.empty()) m3r << "  -> lastMainUNLOCK(0x2003b698): " << hleCtx.lastMainMtx3bUnlockBt << "\n";
-            if (!hleCtx.lastMainMtxD3Bt.empty()) m3r << "  -> lastMainLOCK(0xd3778f0): " << hleCtx.lastMainMtxD3Bt << "\n";
-            if (!hleCtx.lastMainMtx208Bt.empty()) m3r << "  -> lastMainLOCK(0x20800c08): " << hleCtx.lastMainMtx208Bt << "\n";
-            if (!hleCtx.lastWorkerMtx3bBt.empty()) m3r << "  -> lastWorkerCONTEND(0x2003b698): " << hleCtx.lastWorkerMtx3bBt << "\n";
+            if (hleCtx.lastMainMtx3bBt.valid) m3r << "  -> lastMainLOCK(0x2003b698): " << formatRawBt(hleCtx.lastMainMtx3bBt) << "\n";
+            if (hleCtx.lastMainMtx3bUnlockBt.valid) m3r << "  -> lastMainUNLOCK(0x2003b698): " << formatRawBt(hleCtx.lastMainMtx3bUnlockBt) << "\n";
+            if (hleCtx.lastMainMtxD3Bt.valid) m3r << "  -> lastMainLOCK(0xd3778f0): " << formatRawBt(hleCtx.lastMainMtxD3Bt) << "\n";
+            if (hleCtx.lastMainMtx208Bt.valid) m3r << "  -> lastMainLOCK(0x20800c08): " << formatRawBt(hleCtx.lastMainMtx208Bt) << "\n";
+            if (hleCtx.lastWorkerMtx3bBt.valid) m3r << "  -> lastWorkerCONTEND(0x2003b698): " << formatRawBt(hleCtx.lastWorkerMtx3bBt) << "\n";
             out += m3r.str();
         }
         {
@@ -6383,6 +6501,12 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpMemcmpRange("MainScan 0x2d07b0", 0x2d07b0ULL, 0x2d0840ULL);
         dumpMemcmpRange("BootRenderLoop 0x2eca3e0", 0x2eca3e0ULL, 0x2eca460ULL);
         dumpMemcmpRange("BootRenderSleep 0x16ad0", 0x16ad0ULL, 0x16b04ULL);
+        dumpMemcmpRange("Hot6d680 0x6d670", 0x6d670ULL, 0x6d6d0ULL);
+        dumpMemcmpRange("Hot6d880 0x6d870", 0x6d870ULL, 0x6d910ULL);
+        dumpMemcmpRange("Hot6de00 0x6dde0", 0x6dde0ULL, 0x6de60ULL);
+        dumpMemcmpRange("Hot6e3c0 0x6e3b0", 0x6e3b0ULL, 0x6e440ULL);
+        dumpMemcmpRange("Hot6cbc0 0x6cbb0", 0x6cbb0ULL, 0x6cce0ULL);
+        dumpMemcmpRange("Main322ec0 0x322ec0", 0x322ec0ULL, 0x322f80ULL);
     }
     out += "--- Registers ---\n" + gCpu.formatRegisterDump() + "\n";
     gCpu.shutdown();

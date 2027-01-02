@@ -1227,9 +1227,11 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
     uint8_t* mem = ctx.cpu.memoryBase();
     const size_t memSize = ctx.cpu.memorySize();
 
-    auto captureBt = [&]() -> std::string {
-        std::ostringstream bs;
-        bs << "tid=0x" << std::hex << ctx.currentMachThreadId << " LR=0x" << st.x[30];
+    auto captureRawBt = [&](RawBtSnapshot& dst) {
+        dst.tid = ctx.currentMachThreadId;
+        dst.lr = st.x[30];
+        dst.count = 0;
+        dst.valid = true;
         uint64_t fp = st.x[29];
         for (int f = 0; f < 6; ++f) {
             if (!mem || fp < 0x1000ULL || (fp & 7ULL) != 0ULL || fp + 16ULL > memSize) break;
@@ -1237,11 +1239,10 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             std::memcpy(&nextFp, mem + fp, 8);
             std::memcpy(&retLr, mem + fp + 8ULL, 8);
             if (retLr == 0ULL) break;
-            bs << " <- 0x" << retLr;
+            dst.frames[dst.count++] = retLr;
             if (nextFp <= fp) break;
             fp = nextFp;
         }
-        return bs.str();
     };
 
     auto recordMtx3bEvent = [&](const char* op, uint64_t mtxAddr, uint64_t ownerTid, uint32_t depth) {
@@ -1251,17 +1252,13 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
         if (mem && fp >= 0x1000ULL && (fp & 7ULL) == 0ULL && fp + 16ULL <= memSize) {
             std::memcpy(&callerLr, mem + fp + 8ULL, 8);
         }
-        std::ostringstream mslog;
-        mslog << op << " tid=0x" << std::hex << ctx.currentMachThreadId
-              << " own=0x" << ownerTid
-              << std::dec << " d=" << depth
-              << " held=" << ctx.currentHeldMutexCount
-              << " lr=0x" << std::hex << st.x[30]
-              << " clr=0x" << callerLr;
-        if (ctx.mtx3bRing.size() >= 16u) {
-            ctx.mtx3bRing.erase(ctx.mtx3bRing.begin());
-        }
-        ctx.mtx3bRing.push_back(mslog.str());
+        const size_t slot = ctx.mtx3bRingHead;
+        ctx.mtx3bRing[slot] = Mtx3bEventRecord{
+            op, ctx.currentMachThreadId, ownerTid, depth,
+            ctx.currentHeldMutexCount, st.x[30], callerLr
+        };
+        ctx.mtx3bRingHead = (slot + 1u) & 15u;
+        if (ctx.mtx3bRingCount < 16u) ctx.mtx3bRingCount++;
     };
 
     // Hot-path dispatch for the highest-frequency LC_MAIN imports (>1.16M calls per run)
@@ -1286,7 +1283,8 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             if (symName == "_pthread_mutex_lock") {
                 const uint64_t mtx = st.x[0];
                 if (mtx != 0) {
-                    auto& ms = ctx.coopMutexes[mtx];
+                    bool hit = false;
+                    auto& ms = ctx.getOrCreateCoopMutexFast(mtx, hit);
                     if (ms.ownerTid == 0 || ms.ownerTid == ctx.currentMachThreadId) {
                         ms.ownerTid = ctx.currentMachThreadId;
                         ms.depth++;
@@ -1295,12 +1293,12 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                         if (ctx.currentInitIdx < 0 && ctx.currentMachThreadId == 0x102ULL) {
                             if (mtx == 0x2003b698ULL) {
                                 ctx.mainMtx3bLockCount++;
-                                ctx.lastMainMtx3bBt = captureBt();
+                                captureRawBt(ctx.lastMainMtx3bBt);
                             } else if (mtx == 0xd3778f0ULL) {
                                 ctx.mainMtxD3LockCount++;
-                                ctx.lastMainMtxD3Bt = captureBt();
+                                captureRawBt(ctx.lastMainMtxD3Bt);
                             } else if (mtx == 0x20800c08ULL) {
-                                ctx.lastMainMtx208Bt = captureBt();
+                                captureRawBt(ctx.lastMainMtx208Bt);
                             }
                         }
                         ctx.cpu.resumeFromShim(0);
@@ -1309,7 +1307,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     // Contended: leave PC at stub so thread retries lock once woken.
                     recordMtx3bEvent("CONTEND", mtx, ms.ownerTid, ms.depth);
                     if (ctx.currentInitIdx < 0 && mtx == 0x2003b698ULL && ctx.currentMachThreadId != 0x102ULL) {
-                        ctx.lastWorkerMtx3bBt = captureBt();
+                        captureRawBt(ctx.lastWorkerMtx3bBt);
                     }
                     ctx.mutexContendCount++;
                     ctx.coopWaitMutexAddr = mtx;
@@ -1323,29 +1321,32 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
             if (symName == "_pthread_mutex_unlock") {
                 const uint64_t mtx = st.x[0];
                 if (mtx != 0) {
-                    auto it = ctx.coopMutexes.find(mtx);
-                    if (it != ctx.coopMutexes.end() &&
-                        it->second.ownerTid == ctx.currentMachThreadId &&
-                        it->second.depth > 0) {
-                        it->second.depth--;
+                    bool hit = false;
+                    CoopMutexState* msp = ctx.findCoopMutexFast(mtx, hit);
+                    if (msp != nullptr &&
+                        msp->ownerTid == ctx.currentMachThreadId &&
+                        msp->depth > 0) {
+                        msp->depth--;
                         if (ctx.currentHeldMutexCount > 0) ctx.currentHeldMutexCount--;
-                        const uint32_t newDepth = it->second.depth;
-                        if (it->second.depth == 0) {
-                            it->second.ownerTid = 0;
-                            ctx.coopWakeMutexAddr = mtx;
+                        const uint32_t newDepth = msp->depth;
+                        if (msp->depth == 0) {
+                            msp->ownerTid = 0;
+                            if (ctx.coopAnyMutexWaiter) {
+                                ctx.coopWakeMutexAddr = mtx;
+                            }
                         }
-                        recordMtx3bEvent("UNLOCK", mtx, it->second.ownerTid, newDepth);
+                        recordMtx3bEvent("UNLOCK", mtx, msp->ownerTid, newDepth);
                         if (ctx.currentInitIdx < 0 && ctx.currentMachThreadId == 0x102ULL) {
                             if (mtx == 0x2003b698ULL) {
                                 ctx.mainMtx3bUnlockCount++;
-                                ctx.lastMainMtx3bUnlockBt = captureBt();
+                                captureRawBt(ctx.lastMainMtx3bUnlockBt);
                             } else if (mtx == 0xd3778f0ULL) {
                                 ctx.mainMtxD3UnlockCount++;
                             }
                         }
                     } else if (mtx == 0x2003b698ULL && ctx.currentInitIdx < 0) {
-                        const uint64_t own = (it != ctx.coopMutexes.end()) ? it->second.ownerTid : 0ULL;
-                        const uint32_t dep = (it != ctx.coopMutexes.end()) ? it->second.depth : 0u;
+                        const uint64_t own = (msp != nullptr) ? msp->ownerTid : 0ULL;
+                        const uint32_t dep = (msp != nullptr) ? msp->depth : 0u;
                         recordMtx3bEvent("UNLOCK_MISS", mtx, own, dep);
                     }
                 }
@@ -1669,6 +1670,7 @@ bool tryHandleExtendedCFunction(HleDispatchContext& ctx, const std::string& symN
                     ctx.currentHeldMutexCount -= it->second.depth;
                 }
                 ctx.coopMutexes.erase(it);
+                ctx.coopMutexEpoch++;
             }
         }
         if (symName == "_usleep" || symName == "_sched_yield") {
