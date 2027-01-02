@@ -73,6 +73,7 @@ public:
     uint64_t rans318fAccelCalls() const { return rans318fAccelCalls_; }
     uint64_t rans318fAccelBytes() const { return rans318fAccelBytes_; }
     uint64_t strEqAccelCalls() const { return strEqAccelCalls_; }
+    uint64_t strCmpAccelCalls() const { return strCmpAccelCalls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -112,6 +113,9 @@ private:
     uint64_t strEqAccelCalls_ = 0;
     bool strEqSigChecked_ = false;
     bool strEqSigOk_ = false;
+    uint64_t strCmpAccelCalls_ = 0;
+    bool strCmpSigChecked_ = false;
+    bool strCmpSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};

@@ -167,6 +167,9 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     strEqAccelCalls_ = 0;
     strEqSigChecked_ = false;
     strEqSigOk_ = false;
+    strCmpAccelCalls_ = 0;
+    strCmpSigChecked_ = false;
+    strCmpSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -193,6 +196,9 @@ void Arm64Engine::shutdown() {
     strEqAccelCalls_ = 0;
     strEqSigChecked_ = false;
     strEqSigOk_ = false;
+    strCmpAccelCalls_ = 0;
+    strCmpSigChecked_ = false;
+    strCmpSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -222,6 +228,9 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     strEqAccelCalls_ = 0;
     strEqSigChecked_ = false;
     strEqSigOk_ = false;
+    strCmpAccelCalls_ = 0;
+    strCmpSigChecked_ = false;
+    strCmpSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -749,6 +758,66 @@ uint32_t Arm64Engine::runFastSlice(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // 0e. Exact native fast-path for guest string_view compare helper (0x35f9a8)
+        // Eliminates remaining ~894K _memcmp dyld traps from non-0x35f5b0 callers.
+        if (__builtin_expect(pc == 0x35f9a8ULL && insn == 0xa9be4ff4u, 0)) {
+            if (__builtin_expect(!strCmpSigChecked_, 0)) {
+                strCmpSigChecked_ = true;
+                strCmpSigOk_ = false;
+                if (0x35fa04ULL <= memSize) {
+                    uint32_t w0 = 0u, w1 = 0u, w2 = 0u;
+                    std::memcpy(&w0, mem + 0x35f9b4ULL, 4);
+                    std::memcpy(&w1, mem + 0x35f9d4ULL, 4);
+                    std::memcpy(&w2, mem + 0x35fa00ULL, 4);
+                    strCmpSigOk_ = (w0 == 0xaa0303f3u && w1 == 0x94eaf93fu && w2 == 0x94eaf934u);
+                }
+            }
+            if (__builtin_expect(strCmpSigOk_, 1)) {
+                const uint64_t p1 = x[0];
+                const uint64_t len1 = x[1];
+                const uint64_t p2 = x[2];
+                const uint64_t len2 = x[3];
+                bool handled = false;
+                int32_t res = 0;
+                if (len1 == 0ULL) {
+                    res = (p2 != 0ULL && len2 != 0ULL) ? 1 : 0;
+                    handled = true;
+                } else if (p2 == 0ULL) {
+                    res = -1;
+                    handled = true;
+                } else {
+                    const uint64_t n = std::min(len1, len2);
+                    if (n == 0ULL) {
+                        res = -1;
+                        handled = true;
+                    } else if (n <= 0x100000ULL &&
+                               p1 >= 0x1000ULL && p1 <= memSize && memSize - p1 >= n &&
+                               p2 >= 0x1000ULL && p2 <= memSize && memSize - p2 >= n) {
+                        const int cmp = std::memcmp(mem + p1, mem + p2, static_cast<size_t>(n));
+                        if (cmp != 0) {
+                            res = static_cast<int32_t>(cmp);
+                        } else if (len2 < len1) {
+                            res = -1;
+                        } else if (len2 == len1) {
+                            res = 0;
+                        } else {
+                            res = 1;
+                        }
+                        handled = true;
+                    }
+                }
+                if (handled) {
+                    const uint64_t resU32 = static_cast<uint64_t>(static_cast<uint32_t>(res));
+                    x[0] = resU32;
+                    setAddSubFlags(pstate, false, true, resU32, 0ULL, resU32);
+                    pc = x[30];
+                    execCount++;
+                    strCmpAccelCalls_++;
+                    continue;
                 }
             }
         }
