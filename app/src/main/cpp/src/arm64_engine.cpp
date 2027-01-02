@@ -174,6 +174,19 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     hotTidAccelCalls_ = 0;
     hotTidSigChecked_ = false;
     hotTidSigOk_ = false;
+    stackChkGuardEnabled_ = false;
+    stackChkGuardOrdinal_ = 0;
+    stackChkGuardOrdinalMask_ = 0x00FFFFFFULL;
+    stackChkGuardVal_ = 0;
+    stackGuardFastCalls_ = 0;
+    fastMutexCtx_ = nullptr;
+    inInitPhase_ = true;
+    vcMtxLockFastCalls_ = 0;
+    vcMtxUnlockFastCalls_ = 0;
+    vcMtxLockSigChecked_ = false;
+    vcMtxLockSigOk_ = false;
+    vcMtxUnlockSigChecked_ = false;
+    vcMtxUnlockSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -207,6 +220,19 @@ void Arm64Engine::shutdown() {
     hotTidAccelCalls_ = 0;
     hotTidSigChecked_ = false;
     hotTidSigOk_ = false;
+    stackChkGuardEnabled_ = false;
+    stackChkGuardOrdinal_ = 0;
+    stackChkGuardOrdinalMask_ = 0x00FFFFFFULL;
+    stackChkGuardVal_ = 0;
+    stackGuardFastCalls_ = 0;
+    fastMutexCtx_ = nullptr;
+    inInitPhase_ = true;
+    vcMtxLockFastCalls_ = 0;
+    vcMtxUnlockFastCalls_ = 0;
+    vcMtxLockSigChecked_ = false;
+    vcMtxLockSigOk_ = false;
+    vcMtxUnlockSigChecked_ = false;
+    vcMtxUnlockSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -243,6 +269,14 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     hotTidAccelCalls_ = 0;
     hotTidSigChecked_ = false;
     hotTidSigOk_ = false;
+    stackGuardFastCalls_ = 0;
+    inInitPhase_ = true;
+    vcMtxLockFastCalls_ = 0;
+    vcMtxUnlockFastCalls_ = 0;
+    vcMtxLockSigChecked_ = false;
+    vcMtxLockSigOk_ = false;
+    vcMtxUnlockSigChecked_ = false;
+    vcMtxUnlockSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -859,6 +893,175 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
+        // 0g. Exact signature-verified fast-path for VCMutexLock (0x15b3c) & VCMutexUnlock (0x15a5c).
+        // Eliminates ~3.05M non-diagnostic _pthread_mutex_lock/_pthread_mutex_unlock dyld traps.
+        if (__builtin_expect(!inInitPhase_ && fastMutexCtx_ != nullptr &&
+                             currentMachTid_ != 0ULL && insn == 0xa9be4ff4u &&
+                             (pc == 0x15b3cULL || pc == 0x15a5cULL), 0)) {
+            const uint64_t mtx = x[0];
+            if (mtx >= 0x1000ULL && mtx + 0x4cULL <= memSize &&
+                mtx != 0x2003b698ULL && mtx != 0xd3778f0ULL && mtx != 0x20800c08ULL) {
+                if (pc == 0x15b3cULL) {
+                    if (__builtin_expect(!vcMtxLockSigChecked_, 0)) {
+                        vcMtxLockSigChecked_ = true;
+                        vcMtxLockSigOk_ = false;
+                        static constexpr uint32_t kVcLockSig[29] = {
+                            0xa9017bfdu, 0x910043fdu, 0xb9404808u, 0x340002c8u,
+                            0xaa0003f3u, 0xb9404014u, 0x940002ffu, 0x6b00029fu,
+                            0x540000e1u, 0xb9404668u, 0x7100051fu, 0x5400008bu,
+                            0x11000508u, 0xb9004668u, 0x1400000bu, 0xaa1303e0u,
+                            0x94f82176u, 0x34000060u, 0x52800000u, 0x14000007u,
+                            0xb9404668u, 0x11000508u, 0xb9004668u, 0x940002eeu,
+                            0xb9004260u, 0x52800020u, 0xa9417bfdu, 0xa8c24ff4u,
+                            0xd65f03c0u
+                        };
+                        if (0x15bb4ULL <= memSize && 0x16768ULL <= memSize) {
+                            bool ok = (std::memcmp(mem + 0x15b40ULL, kVcLockSig, sizeof(kVcLockSig)) == 0);
+                            if (ok) {
+                                uint32_t t0 = 0u, t1 = 0u, t2 = 0u, t3 = 0u, t4 = 0u;
+                                std::memcpy(&t0, mem + 0x16754ULL, 4);
+                                std::memcpy(&t1, mem + 0x16758ULL, 4);
+                                std::memcpy(&t2, mem + 0x1675cULL, 4);
+                                std::memcpy(&t3, mem + 0x16760ULL, 4);
+                                std::memcpy(&t4, mem + 0x16764ULL, 4);
+                                ok = (t0 == 0xa9bf7bfdu && t1 == 0x910003fdu &&
+                                      t2 == 0x94f81ea9u && t3 == 0xa8c17bfdu &&
+                                      t4 == 0x14f81e74u);
+                            }
+                            vcMtxLockSigOk_ = ok;
+                        }
+                    }
+                    if (__builtin_expect(vcMtxLockSigOk_, 1)) {
+                        uint32_t enabled = 0u;
+                        std::memcpy(&enabled, mem + mtx + 0x48ULL, 4);
+                        if (enabled == 0u) {
+                            x[0] = 1ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxLockFastCalls_++;
+                            continue;
+                        }
+                        uint32_t owner = 0u;
+                        int32_t depth = 0;
+                        std::memcpy(&owner, mem + mtx + 0x40ULL, 4);
+                        std::memcpy(&depth, mem + mtx + 0x44ULL, 4);
+                        const uint32_t tid32 = static_cast<uint32_t>(currentMachTid_);
+                        if (owner == tid32 && depth >= 1) {
+                            const uint32_t nextDepth = static_cast<uint32_t>(depth) + 1u;
+                            std::memcpy(mem + mtx + 0x44ULL, &nextDepth, 4);
+                            x[0] = 1ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxLockFastCalls_++;
+                            continue;
+                        }
+                        bool cacheHit = false;
+                        CoopMutexState& ms = fastMutexCtx_->getOrCreateCoopMutexFast(mtx, cacheHit);
+                        if (ms.ownerTid == 0ULL || ms.ownerTid == currentMachTid_) {
+                            ms.ownerTid = currentMachTid_;
+                            ms.depth++;
+                            fastMutexCtx_->currentHeldMutexCount++;
+                            fastMutexCtx_->hotMutexFastCalls++;
+                            if (cacheHit) fastMutexCtx_->hotMutexCacheHits++;
+                            const uint32_t nextDepth = static_cast<uint32_t>(depth) + 1u;
+                            std::memcpy(mem + mtx + 0x44ULL, &nextDepth, 4);
+                            std::memcpy(mem + mtx + 0x40ULL, &tid32, 4);
+                            x[0] = 1ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxLockFastCalls_++;
+                            continue;
+                        }
+                    }
+                } else {
+                    if (__builtin_expect(!vcMtxUnlockSigChecked_, 0)) {
+                        vcMtxUnlockSigChecked_ = true;
+                        vcMtxUnlockSigOk_ = false;
+                        static constexpr uint32_t kVcUnlockSig[24] = {
+                            0xa9017bfdu, 0x910043fdu, 0xb9404808u, 0x34000148u,
+                            0xaa0003f3u, 0x94000338u, 0xb9404268u, 0x6b00011fu,
+                            0x54000181u, 0xb9404668u, 0x71000508u, 0xb9004668u,
+                            0x54000060u, 0x52800020u, 0x14000007u, 0x12800008u,
+                            0xb9004268u, 0xaa1303e0u, 0x94f821b2u, 0x34ffff40u,
+                            0x52800000u, 0xa9417bfdu, 0xa8c24ff4u, 0xd65f03c0u
+                        };
+                        if (0x15ac0ULL <= memSize && 0x16768ULL <= memSize) {
+                            bool ok = (std::memcmp(mem + 0x15a60ULL, kVcUnlockSig, sizeof(kVcUnlockSig)) == 0);
+                            if (ok) {
+                                uint32_t t0 = 0u, t1 = 0u, t2 = 0u, t3 = 0u, t4 = 0u;
+                                std::memcpy(&t0, mem + 0x16754ULL, 4);
+                                std::memcpy(&t1, mem + 0x16758ULL, 4);
+                                std::memcpy(&t2, mem + 0x1675cULL, 4);
+                                std::memcpy(&t3, mem + 0x16760ULL, 4);
+                                std::memcpy(&t4, mem + 0x16764ULL, 4);
+                                ok = (t0 == 0xa9bf7bfdu && t1 == 0x910003fdu &&
+                                      t2 == 0x94f81ea9u && t3 == 0xa8c17bfdu &&
+                                      t4 == 0x14f81e74u);
+                            }
+                            vcMtxUnlockSigOk_ = ok;
+                        }
+                    }
+                    if (__builtin_expect(vcMtxUnlockSigOk_, 1)) {
+                        uint32_t enabled = 0u;
+                        std::memcpy(&enabled, mem + mtx + 0x48ULL, 4);
+                        if (enabled == 0u) {
+                            x[0] = 1ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxUnlockFastCalls_++;
+                            continue;
+                        }
+                        uint32_t owner = 0u;
+                        uint32_t depth = 0u;
+                        std::memcpy(&owner, mem + mtx + 0x40ULL, 4);
+                        std::memcpy(&depth, mem + mtx + 0x44ULL, 4);
+                        const uint32_t tid32 = static_cast<uint32_t>(currentMachTid_);
+                        if (owner != tid32) {
+                            x[0] = 0ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxUnlockFastCalls_++;
+                            continue;
+                        }
+                        const uint32_t newDepth = depth - 1u;
+                        if (newDepth != 0u) {
+                            std::memcpy(mem + mtx + 0x44ULL, &newDepth, 4);
+                            x[0] = 1ULL;
+                            pc = x[30];
+                            execCount++;
+                            vcMtxUnlockFastCalls_++;
+                            continue;
+                        }
+                        if (!fastMutexCtx_->coopAnyMutexWaiter) {
+                            bool cacheHit = false;
+                            CoopMutexState* msp = fastMutexCtx_->findCoopMutexFast(mtx, cacheHit);
+                            if (msp != nullptr && msp->ownerTid == currentMachTid_ && msp->depth > 0u) {
+                                msp->depth--;
+                                if (fastMutexCtx_->currentHeldMutexCount > 0u) {
+                                    fastMutexCtx_->currentHeldMutexCount--;
+                                }
+                                if (msp->depth == 0u) {
+                                    msp->ownerTid = 0ULL;
+                                    fastMutexCtx_->hotMutexSkipFlushCalls++;
+                                }
+                                fastMutexCtx_->hotMutexFastCalls++;
+                                if (cacheHit) fastMutexCtx_->hotMutexCacheHits++;
+                                const uint32_t zero = 0u;
+                                const uint32_t invalidOwner = 0xFFFFFFFFu;
+                                std::memcpy(mem + mtx + 0x44ULL, &zero, 4);
+                                std::memcpy(mem + mtx + 0x40ULL, &invalidOwner, 4);
+                                x[0] = 1ULL;
+                                pc = x[30];
+                                execCount++;
+                                vcMtxUnlockFastCalls_++;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. STR / LDR (unsigned immediate, 32-bit & 64-bit)
         if ((insn & 0xBF800000u) == 0xB9000000u) {
             const bool is64 = (insn & 0x40000000u) != 0;
@@ -870,6 +1073,15 @@ uint32_t Arm64Engine::runFastSlice(
             const uint64_t addr = base + off;
             const size_t width = is64 ? 8u : 4u;
             if (__builtin_expect(isLoad && is64 && off == 0u && (base & (1ULL << 63)) != 0u, 0)) {
+                if (__builtin_expect(stackChkGuardEnabled_ &&
+                                     ((base >> 24) & 0x7FFFFFFULL) == 0ULL &&
+                                     (base & stackChkGuardOrdinalMask_) == stackChkGuardOrdinal_, 1)) {
+                    if (rt < 31u) x[rt] = stackChkGuardVal_;
+                    pc += 4u;
+                    execCount++;
+                    stackGuardFastCalls_++;
+                    continue;
+                }
                 goto fallback_step;
             }
             if (__builtin_expect(addr > memSize || memSize - addr < width, 0)) {

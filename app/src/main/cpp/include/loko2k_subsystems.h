@@ -34,6 +34,8 @@ struct Arm64CpuState {
     bool halted = false;
 };
 
+struct HleDispatchContext;
+
 class Arm64Engine {
 public:
     Arm64Engine() = default;
@@ -76,6 +78,17 @@ public:
     uint64_t strCmpAccelCalls() const { return strCmpAccelCalls_; }
     uint64_t hotTidAccelCalls() const { return hotTidAccelCalls_; }
     void setCurrentMachThreadId(uint64_t tid) { currentMachTid_ = tid; }
+    void setStackChkGuardBind(uint64_t ordinal, uint64_t ordinalMask, uint64_t canaryValue) {
+        stackChkGuardEnabled_ = true;
+        stackChkGuardOrdinal_ = ordinal;
+        stackChkGuardOrdinalMask_ = ordinalMask;
+        stackChkGuardVal_ = canaryValue;
+    }
+    uint64_t stackGuardFastCalls() const { return stackGuardFastCalls_; }
+    void bindFastMutexContext(HleDispatchContext* ctx) { fastMutexCtx_ = ctx; }
+    void setInInitPhase(bool inInit) { inInitPhase_ = inInit; }
+    uint64_t vcMtxLockFastCalls() const { return vcMtxLockFastCalls_; }
+    uint64_t vcMtxUnlockFastCalls() const { return vcMtxUnlockFastCalls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -122,6 +135,19 @@ private:
     uint64_t hotTidAccelCalls_ = 0;
     bool hotTidSigChecked_ = false;
     bool hotTidSigOk_ = false;
+    bool stackChkGuardEnabled_ = false;
+    uint64_t stackChkGuardOrdinal_ = 0;
+    uint64_t stackChkGuardOrdinalMask_ = 0x00FFFFFFULL;
+    uint64_t stackChkGuardVal_ = 0;
+    uint64_t stackGuardFastCalls_ = 0;
+    HleDispatchContext* fastMutexCtx_ = nullptr;
+    bool inInitPhase_ = true;
+    uint64_t vcMtxLockFastCalls_ = 0;
+    uint64_t vcMtxUnlockFastCalls_ = 0;
+    bool vcMtxLockSigChecked_ = false;
+    bool vcMtxLockSigOk_ = false;
+    bool vcMtxUnlockSigChecked_ = false;
+    bool vcMtxUnlockSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};
