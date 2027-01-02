@@ -1,5 +1,6 @@
 #include "loko2k_subsystems.h"
 #include <sys/mman.h>
+#include <sys/time.h>
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -216,6 +217,12 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     fastTlsGetSpecCalls_ = 0;
     fastTlsGetSpecSigChecked_ = false;
     fastTlsGetSpecSigOk_ = false;
+    fastBzeroCalls_ = 0;
+    fastBzeroSigChecked_ = false;
+    fastBzeroSigOk_ = false;
+    fastGtodCalls_ = 0;
+    fastGtodSigChecked_ = false;
+    fastGtodSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -291,6 +298,12 @@ void Arm64Engine::shutdown() {
     fastTlsGetSpecCalls_ = 0;
     fastTlsGetSpecSigChecked_ = false;
     fastTlsGetSpecSigOk_ = false;
+    fastBzeroCalls_ = 0;
+    fastBzeroSigChecked_ = false;
+    fastBzeroSigOk_ = false;
+    fastGtodCalls_ = 0;
+    fastGtodSigChecked_ = false;
+    fastGtodSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -360,6 +373,12 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     fastTlsGetSpecCalls_ = 0;
     fastTlsGetSpecSigChecked_ = false;
     fastTlsGetSpecSigOk_ = false;
+    fastBzeroCalls_ = 0;
+    fastBzeroSigChecked_ = false;
+    fastBzeroSigOk_ = false;
+    fastGtodCalls_ = 0;
+    fastGtodSigChecked_ = false;
+    fastGtodSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -958,7 +977,52 @@ bool Arm64Engine::tryFastHotCrt(
     };
 
     // HotSymTag values from emulator_bridge_jni.cpp:
-    // kHotPthreadGetSpecific=5, kHotStrlen=9, kHotStrncmp=11, kHotMemcpy=12.
+    // kHotPthreadGetSpecific=5, kHotGettimeofday=7, kHotStrlen=9, kHotStrncmp=11, kHotMemcpy=12, kHotBzero=14.
+    if (pc == 0x3e1dc00ULL) {
+        if (__builtin_expect(!fastBzeroSigChecked_, 0)) {
+            fastBzeroSigChecked_ = true;
+            fastBzeroSigOk_ = verifyImportStub(0x3e1dc00ULL, 14u);
+        }
+        if (__builtin_expect(!fastBzeroSigOk_, 0)) return false;
+        if (x1 == 0ULL) {
+            fastBzeroCalls_++;
+            outX0 = 0ULL;
+            outNextPc = lr;
+            return true;
+        }
+        if (x0 != 0ULL && x1 <= 0x04000000ULL && x0 <= memSize && memSize - x0 >= x1) {
+            std::memset(mem + x0, 0, static_cast<size_t>(x1));
+            fastBzeroCalls_++;
+            outX0 = 0ULL;
+            outNextPc = lr;
+            return true;
+        }
+        return false;
+    }
+
+    if (pc == 0x3e1de34ULL) {
+        if (__builtin_expect(!fastGtodSigChecked_, 0)) {
+            fastGtodSigChecked_ = true;
+            fastGtodSigOk_ = verifyImportStub(0x3e1de34ULL, 7u);
+        }
+        if (__builtin_expect(!fastGtodSigOk_, 0)) return false;
+        struct timeval tv{};
+        ::gettimeofday(&tv, nullptr);
+        if (x0 != 0ULL && x0 <= memSize && memSize - x0 >= 16u) {
+            const int64_t sec = static_cast<int64_t>(tv.tv_sec);
+            const int32_t usec = static_cast<int32_t>(tv.tv_usec);
+            const int32_t pad = 0;
+            uint8_t* dst = mem + x0;
+            std::memcpy(dst, &sec, 8);
+            std::memcpy(dst + 8, &usec, 4);
+            std::memcpy(dst + 12, &pad, 4);
+        }
+        fastGtodCalls_++;
+        outX0 = 0ULL;
+        outNextPc = lr;
+        return true;
+    }
+
     if (pc == 0x3e1dedcULL) {
         if (__builtin_expect(!fastMemcpySigChecked_, 0)) {
             fastMemcpySigChecked_ = true;
@@ -1571,9 +1635,9 @@ uint32_t Arm64Engine::runFastSlice(
                 continue;
             }
         // 0h. Exact signature-verified out-of-line fast-path for hot TLS getter (0x16dd8) and
-        // 4 leaf CRT/pthread import stubs (_memcpy, _pthread_getspecific, _strlen, _strncmp).
+        // 6 leaf CRT/pthread/time import stubs (_bzero, _gettimeofday, _memcpy, _pthread_getspecific, _strlen, _strncmp).
         } else if (!inInitPhase_ &&
-                   ((pc == 0x16dd8ULL) || (pc >= 0x3e1dedcULL && pc <= 0x3e1e3ecULL))) {
+                   ((pc == 0x16dd8ULL) || (pc >= 0x3e1dc00ULL && pc <= 0x3e1e3ecULL))) {
             uint64_t retX0 = 0ULL;
             uint64_t nextPc = 0ULL;
             if (tryFastHotCrt(pc, insn, x[0], x[1], x[2], x[30], retX0, nextPc)) {
