@@ -198,6 +198,24 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     poolPushFastCalls_ = 0;
     poolPushSigChecked_ = false;
     poolPushSigOk_ = false;
+    hotSymTagsData_ = nullptr;
+    hotSymTagsCount_ = 0;
+    hotSymOrdinalMask_ = 0x00FFFFFFULL;
+    hotTlsFastCalls_ = 0;
+    hotTlsSigChecked_ = false;
+    hotTlsSigOk_ = false;
+    fastMemcpyCalls_ = 0;
+    fastMemcpySigChecked_ = false;
+    fastMemcpySigOk_ = false;
+    fastStrlenCalls_ = 0;
+    fastStrlenSigChecked_ = false;
+    fastStrlenSigOk_ = false;
+    fastStrncmpCalls_ = 0;
+    fastStrncmpSigChecked_ = false;
+    fastStrncmpSigOk_ = false;
+    fastTlsGetSpecCalls_ = 0;
+    fastTlsGetSpecSigChecked_ = false;
+    fastTlsGetSpecSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -255,6 +273,24 @@ void Arm64Engine::shutdown() {
     poolPushFastCalls_ = 0;
     poolPushSigChecked_ = false;
     poolPushSigOk_ = false;
+    hotSymTagsData_ = nullptr;
+    hotSymTagsCount_ = 0;
+    hotSymOrdinalMask_ = 0x00FFFFFFULL;
+    hotTlsFastCalls_ = 0;
+    hotTlsSigChecked_ = false;
+    hotTlsSigOk_ = false;
+    fastMemcpyCalls_ = 0;
+    fastMemcpySigChecked_ = false;
+    fastMemcpySigOk_ = false;
+    fastStrlenCalls_ = 0;
+    fastStrlenSigChecked_ = false;
+    fastStrlenSigOk_ = false;
+    fastStrncmpCalls_ = 0;
+    fastStrncmpSigChecked_ = false;
+    fastStrncmpSigOk_ = false;
+    fastTlsGetSpecCalls_ = 0;
+    fastTlsGetSpecSigChecked_ = false;
+    fastTlsGetSpecSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -309,6 +345,21 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     poolPushFastCalls_ = 0;
     poolPushSigChecked_ = false;
     poolPushSigOk_ = false;
+    hotTlsFastCalls_ = 0;
+    hotTlsSigChecked_ = false;
+    hotTlsSigOk_ = false;
+    fastMemcpyCalls_ = 0;
+    fastMemcpySigChecked_ = false;
+    fastMemcpySigOk_ = false;
+    fastStrlenCalls_ = 0;
+    fastStrlenSigChecked_ = false;
+    fastStrlenSigOk_ = false;
+    fastStrncmpCalls_ = 0;
+    fastStrncmpSigChecked_ = false;
+    fastStrncmpSigOk_ = false;
+    fastTlsGetSpecCalls_ = 0;
+    fastTlsGetSpecSigChecked_ = false;
+    fastTlsGetSpecSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -806,6 +857,188 @@ bool Arm64Engine::tryFastVcMutex(
             }
         }
     }
+    return false;
+}
+
+__attribute__((noinline))
+bool Arm64Engine::tryFastHotCrt(
+    uint64_t pc,
+    uint32_t insn,
+    uint64_t x0,
+    uint64_t x1,
+    uint64_t x2,
+    uint64_t lr,
+    uint64_t& outX0,
+    uint64_t& outNextPc
+) {
+    uint8_t* const mem = memoryBase_;
+    const size_t memSize = memorySize_;
+    if (inInitPhase_ || !mem) {
+        return false;
+    }
+
+    // 1. Hot TLS lazy-init getter @ 0x16dd8 (11.2% of main-thread samples + _pthread_getspecific).
+    if (pc == 0x16dd8ULL) {
+        if (insn != 0xa9bd57f6u || fastMutexCtx_ == nullptr) {
+            return false;
+        }
+        if (__builtin_expect(!hotTlsSigChecked_, 0)) {
+            hotTlsSigChecked_ = true;
+            hotTlsSigOk_ = false;
+            static constexpr uint32_t kHotTlsBodySig[27] = {
+                0xa9014ff4u, 0xa9027bfdu, 0x910083fdu, 0xaa0103f4u,
+                0xaa0003f3u, 0x3100041fu, 0x540000c0u, 0x2a1303e0u,
+                0x94f81cc2u, 0xaa0003f5u, 0xb5000094u, 0x1400000bu,
+                0xd2800015u, 0xb4000134u, 0xb5000115u, 0x52800020u,
+                0xaa1403e1u, 0x94f81b7bu, 0xaa0003f5u, 0x2a1303e0u,
+                0xaa1503e1u, 0x94f81cfau, 0xaa1503e0u, 0xa9427bfdu,
+                0xa9414ff4u, 0xa8c357f6u, 0xd65f03c0u
+            };
+            if (0x16e48ULL <= memSize) {
+                hotTlsSigOk_ =
+                    (std::memcmp(mem + 0x16ddcULL, kHotTlsBodySig, sizeof(kHotTlsBodySig)) == 0);
+            }
+        }
+        if (__builtin_expect(!hotTlsSigOk_, 0)) {
+            return false;
+        }
+        const uint32_t slot = static_cast<uint32_t>(x0);
+        if (slot == 0xFFFFFFFFu) {
+            if (x1 == 0ULL) {
+                hotTlsFastCalls_++;
+                outX0 = 0ULL;
+                outNextPc = lr;
+                return true;
+            }
+            return false;
+        }
+        if (slot < fastMutexCtx_->tlsSlots.size()) {
+            const uint64_t val = fastMutexCtx_->tlsSlots[slot];
+            if (val != 0ULL || x1 == 0ULL) {
+                hotTlsFastCalls_++;
+                outX0 = val;
+                outNextPc = lr;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // 2. Verify ADRP X16; LDR X16, [X16, #uimm]; BR X16 stub + GOT chained-fixup tag once per stub.
+    auto verifyImportStub = [&](uint64_t stubPc, uint8_t expectedTag) -> bool {
+        if (hotSymTagsData_ == nullptr || hotSymTagsCount_ == 0u || stubPc + 12ULL > memSize) {
+            return false;
+        }
+        uint32_t w0 = 0u, w1 = 0u, w2 = 0u;
+        std::memcpy(&w0, mem + stubPc, 4);
+        std::memcpy(&w1, mem + stubPc + 4ULL, 4);
+        std::memcpy(&w2, mem + stubPc + 8ULL, 4);
+        if (w0 != insn ||
+            (w0 & 0x9F00001Fu) != 0x90000010u ||
+            (w1 & 0xFFC003FFu) != 0xF9400210u ||
+            w2 != 0xD61F0200u) {
+            return false;
+        }
+        const uint64_t immlo = static_cast<uint64_t>((w0 >> 29) & 0x3u);
+        const uint64_t immhi = static_cast<uint64_t>((w0 >> 5) & 0x7FFFFu);
+        const int64_t imm = (static_cast<int64_t>((immhi << 2) | immlo) << 43) >> 31;
+        const uint64_t page = (stubPc & ~0xFFFULL) + static_cast<uint64_t>(imm);
+        const uint64_t gotOff = static_cast<uint64_t>((w1 >> 10) & 0xFFFu) * 8ULL;
+        const uint64_t gotAddr = page + gotOff;
+        if (gotAddr > memSize || memSize - gotAddr < 8ULL) {
+            return false;
+        }
+        uint64_t slotVal = 0ULL;
+        std::memcpy(&slotVal, mem + gotAddr, 8);
+        if ((slotVal & (1ULL << 63)) == 0ULL) {
+            return false;
+        }
+        const uint64_t ordinal = slotVal & hotSymOrdinalMask_;
+        return ordinal < hotSymTagsCount_ && hotSymTagsData_[ordinal] == expectedTag;
+    };
+
+    // HotSymTag values from emulator_bridge_jni.cpp:
+    // kHotPthreadGetSpecific=5, kHotStrlen=9, kHotStrncmp=11, kHotMemcpy=12.
+    if (pc == 0x3e1dedcULL) {
+        if (__builtin_expect(!fastMemcpySigChecked_, 0)) {
+            fastMemcpySigChecked_ = true;
+            fastMemcpySigOk_ = verifyImportStub(0x3e1dedcULL, 12u);
+        }
+        if (__builtin_expect(!fastMemcpySigOk_, 0)) return false;
+        if (x0 != 0ULL && x1 != 0ULL && x2 <= 0x04000000ULL &&
+            x0 <= memSize && memSize - x0 >= x2 &&
+            x1 <= memSize && memSize - x1 >= x2) {
+            if (x2 > 0ULL) {
+                std::memmove(mem + x0, mem + x1, static_cast<size_t>(x2));
+            }
+            fastMemcpyCalls_++;
+            outX0 = x0;
+            outNextPc = lr;
+            return true;
+        }
+        return false;
+    }
+
+    if (pc == 0x3e1e104ULL) {
+        if (fastMutexCtx_ == nullptr) return false;
+        if (__builtin_expect(!fastTlsGetSpecSigChecked_, 0)) {
+            fastTlsGetSpecSigChecked_ = true;
+            fastTlsGetSpecSigOk_ = verifyImportStub(0x3e1e104ULL, 5u);
+        }
+        if (__builtin_expect(!fastTlsGetSpecSigOk_, 0)) return false;
+        if (x0 < fastMutexCtx_->tlsSlots.size()) {
+            fastTlsGetSpecCalls_++;
+            outX0 = fastMutexCtx_->tlsSlots[static_cast<size_t>(x0)];
+            outNextPc = lr;
+            return true;
+        }
+        return false;
+    }
+
+    if (pc == 0x3e1e3e0ULL) {
+        if (__builtin_expect(!fastStrlenSigChecked_, 0)) {
+            fastStrlenSigChecked_ = true;
+            fastStrlenSigOk_ = verifyImportStub(0x3e1e3e0ULL, 9u);
+        }
+        if (__builtin_expect(!fastStrlenSigOk_, 0)) return false;
+        if (x0 != 0ULL && x0 < memSize) {
+            const size_t avail = memSize - static_cast<size_t>(x0);
+            const size_t maxCap = avail < 65536u ? avail : 65536u;
+            const void* nul = std::memchr(mem + x0, 0, maxCap);
+            const size_t len = nul
+                ? static_cast<size_t>(static_cast<const uint8_t*>(nul) - (mem + x0))
+                : maxCap;
+            fastStrlenCalls_++;
+            outX0 = static_cast<uint64_t>(len);
+            outNextPc = lr;
+            return true;
+        }
+        return false;
+    }
+
+    if (pc == 0x3e1e3ecULL) {
+        if (__builtin_expect(!fastStrncmpSigChecked_, 0)) {
+            fastStrncmpSigChecked_ = true;
+            fastStrncmpSigOk_ = verifyImportStub(0x3e1e3ecULL, 11u);
+        }
+        if (__builtin_expect(!fastStrncmpSigOk_, 0)) return false;
+        if (x0 != 0ULL && x1 != 0ULL && x0 < memSize && x1 < memSize) {
+            const uint64_t avail1 = memSize - static_cast<size_t>(x0);
+            const uint64_t avail2 = memSize - static_cast<size_t>(x1);
+            const size_t cap = static_cast<size_t>(std::min<uint64_t>(x2, std::min(avail1, avail2)));
+            const int cmp = std::strncmp(
+                reinterpret_cast<const char*>(mem + x0),
+                reinterpret_cast<const char*>(mem + x1),
+                cap
+            );
+            fastStrncmpCalls_++;
+            outX0 = static_cast<uint64_t>(static_cast<int64_t>(cmp));
+            outNextPc = lr;
+            return true;
+        }
+        return false;
+    }
+
     return false;
 }
 
@@ -1326,6 +1559,19 @@ uint32_t Arm64Engine::runFastSlice(
             uint64_t retX0 = 0ULL;
             uint64_t nextPc = 0ULL;
             if (tryFastVcMutex(pc, insn, x[0], x[1], x[30], retX0, nextPc)) {
+                x[0] = retX0;
+                pc = nextPc;
+                execCount++;
+                continue;
+            }
+        }
+
+        // 0h. Exact signature-verified out-of-line fast-path for hot TLS getter (0x16dd8) and
+        // 4 leaf CRT/pthread import stubs (_memcpy, _pthread_getspecific, _strlen, _strncmp).
+        if (__builtin_expect(((pc == 0x16dd8ULL) || (pc >= 0x3e1dedcULL && pc <= 0x3e1e3ecULL)) && !inInitPhase_, 0)) {
+            uint64_t retX0 = 0ULL;
+            uint64_t nextPc = 0ULL;
+            if (tryFastHotCrt(pc, insn, x[0], x[1], x[2], x[30], retX0, nextPc)) {
                 x[0] = retX0;
                 pc = nextPc;
                 execCount++;

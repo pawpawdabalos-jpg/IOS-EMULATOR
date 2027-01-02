@@ -86,12 +86,22 @@ public:
     }
     uint64_t stackGuardFastCalls() const { return stackGuardFastCalls_; }
     void bindFastMutexContext(HleDispatchContext* ctx) { fastMutexCtx_ = ctx; }
+    void setHotSymTags(const uint8_t* tags, size_t count, uint64_t ordinalMask) {
+        hotSymTagsData_ = tags;
+        hotSymTagsCount_ = count;
+        hotSymOrdinalMask_ = ordinalMask;
+    }
     void setInInitPhase(bool inInit) { inInitPhase_ = inInit; }
     uint64_t vcMtxLockFastCalls() const { return vcMtxLockFastCalls_; }
     uint64_t vcMtxUnlockFastCalls() const { return vcMtxUnlockFastCalls_; }
     uint64_t w18MtxFastCalls() const { return w18MtxFastCalls_; }
     uint64_t poolPopFastCalls() const { return poolPopFastCalls_; }
     uint64_t poolPushFastCalls() const { return poolPushFastCalls_; }
+    uint64_t hotTlsFastCalls() const { return hotTlsFastCalls_; }
+    uint64_t fastMemcpyCalls() const { return fastMemcpyCalls_; }
+    uint64_t fastStrlenCalls() const { return fastStrlenCalls_; }
+    uint64_t fastStrncmpCalls() const { return fastStrncmpCalls_; }
+    uint64_t fastTlsGetSpecCalls() const { return fastTlsGetSpecCalls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -116,6 +126,7 @@ private:
     };
     void recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val);
     bool tryFastVcMutex(uint64_t pc, uint32_t insn, uint64_t x0, uint64_t x1, uint64_t lr, uint64_t& outX0, uint64_t& outNextPc);
+    bool tryFastHotCrt(uint64_t pc, uint32_t insn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t lr, uint64_t& outX0, uint64_t& outNextPc);
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
@@ -163,6 +174,24 @@ private:
     uint64_t poolPushFastCalls_ = 0;
     bool poolPushSigChecked_ = false;
     bool poolPushSigOk_ = false;
+    const uint8_t* hotSymTagsData_ = nullptr;
+    size_t hotSymTagsCount_ = 0;
+    uint64_t hotSymOrdinalMask_ = 0x00FFFFFFULL;
+    uint64_t hotTlsFastCalls_ = 0;
+    bool hotTlsSigChecked_ = false;
+    bool hotTlsSigOk_ = false;
+    uint64_t fastMemcpyCalls_ = 0;
+    bool fastMemcpySigChecked_ = false;
+    bool fastMemcpySigOk_ = false;
+    uint64_t fastStrlenCalls_ = 0;
+    bool fastStrlenSigChecked_ = false;
+    bool fastStrlenSigOk_ = false;
+    uint64_t fastStrncmpCalls_ = 0;
+    bool fastStrncmpSigChecked_ = false;
+    bool fastStrncmpSigOk_ = false;
+    uint64_t fastTlsGetSpecCalls_ = 0;
+    bool fastTlsGetSpecSigChecked_ = false;
+    bool fastTlsGetSpecSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};
