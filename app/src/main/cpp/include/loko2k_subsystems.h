@@ -74,6 +74,8 @@ public:
     uint64_t rans318fAccelBytes() const { return rans318fAccelBytes_; }
     uint64_t strEqAccelCalls() const { return strEqAccelCalls_; }
     uint64_t strCmpAccelCalls() const { return strCmpAccelCalls_; }
+    uint64_t hotTidAccelCalls() const { return hotTidAccelCalls_; }
+    void setCurrentMachThreadId(uint64_t tid) { currentMachTid_ = tid; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -116,6 +118,10 @@ private:
     uint64_t strCmpAccelCalls_ = 0;
     bool strCmpSigChecked_ = false;
     bool strCmpSigOk_ = false;
+    uint64_t currentMachTid_ = 0x102ULL;
+    uint64_t hotTidAccelCalls_ = 0;
+    bool hotTidSigChecked_ = false;
+    bool hotTidSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};

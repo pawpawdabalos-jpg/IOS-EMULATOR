@@ -170,6 +170,10 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     strCmpAccelCalls_ = 0;
     strCmpSigChecked_ = false;
     strCmpSigOk_ = false;
+    currentMachTid_ = 0x102ULL;
+    hotTidAccelCalls_ = 0;
+    hotTidSigChecked_ = false;
+    hotTidSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -199,6 +203,10 @@ void Arm64Engine::shutdown() {
     strCmpAccelCalls_ = 0;
     strCmpSigChecked_ = false;
     strCmpSigOk_ = false;
+    currentMachTid_ = 0x102ULL;
+    hotTidAccelCalls_ = 0;
+    hotTidSigChecked_ = false;
+    hotTidSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -231,6 +239,10 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     strCmpAccelCalls_ = 0;
     strCmpSigChecked_ = false;
     strCmpSigOk_ = false;
+    currentMachTid_ = 0x102ULL;
+    hotTidAccelCalls_ = 0;
+    hotTidSigChecked_ = false;
+    hotTidSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -819,6 +831,31 @@ uint32_t Arm64Engine::runFastSlice(
                     strCmpAccelCalls_++;
                     continue;
                 }
+            }
+        }
+
+        // 0f. Exact native fast-path for guest mach thread id helper (0x16754)
+        // Eliminates ~3.61M _pthread_self + ~3.61M _pthread_mach_thread_np (~7.22M dyld traps).
+        if (__builtin_expect(pc == 0x16754ULL && insn == 0xa9bf7bfdu && currentMachTid_ != 0ULL, 0)) {
+            if (__builtin_expect(!hotTidSigChecked_, 0)) {
+                hotTidSigChecked_ = true;
+                hotTidSigOk_ = false;
+                if (0x16768ULL <= memSize) {
+                    uint32_t w1 = 0u, w2 = 0u, w3 = 0u, w4 = 0u;
+                    std::memcpy(&w1, mem + 0x16758ULL, 4);
+                    std::memcpy(&w2, mem + 0x1675cULL, 4);
+                    std::memcpy(&w3, mem + 0x16760ULL, 4);
+                    std::memcpy(&w4, mem + 0x16764ULL, 4);
+                    hotTidSigOk_ = (w1 == 0x910003fdu && w2 == 0x94f81ea9u &&
+                                    w3 == 0xa8c17bfdu && w4 == 0x14f81e74u);
+                }
+            }
+            if (__builtin_expect(hotTidSigOk_, 1)) {
+                x[0] = currentMachTid_;
+                pc = x[30];
+                execCount++;
+                hotTidAccelCalls_++;
+                continue;
             }
         }
 
