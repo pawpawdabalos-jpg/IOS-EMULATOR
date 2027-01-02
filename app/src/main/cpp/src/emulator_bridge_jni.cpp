@@ -482,7 +482,7 @@ extern "C" {
 
 JNIEXPORT jstring JNICALL
 Java_com_example_nativebridge_EmulatorBridge_nativeGetEngineVersion(JNIEnv* env, jobject) {
-    return env->NewStringUTF("LOKO2K Native Engine 1.1-r91 (coop-rr-v90 / arm64-v8a / C++17)");
+    return env->NewStringUTF("LOKO2K Native Engine 1.1-r92 (coop-rr-v91 / arm64-v8a / C++17)");
 }
 
 JNIEXPORT jstring JNICALL
@@ -670,7 +670,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
 
     const auto mapRep = gLoader.mapSegments(img, gCpu.memoryBase(), gCpu.memorySize());
     out += "=== LOKO2K Native Segment Map & ARM64 Entry Trace ===\n";
-    out += "EngineRev: coop-rr-v90 | hot-msgsend=ON | hot-clkns=ON | hot-objcrel=ON | page-map=ON | mtx-lr=ON | vcmtx-noinline=ON | stackguard-fast=ON | vcmtx-fast=ON | mtxcache-fast=ON | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
+    out += "EngineRev: coop-rr-v91 | mtl-fastmsg=ON | hot31b-xray=ON | hot-msgsend=ON | hot-clkns=ON | hot-objcrel=ON | page-map=ON | mtx-lr=ON | vcmtx-noinline=ON | stackguard-fast=ON | vcmtx-fast=ON | mtxcache-fast=ON | hottid-fast=ON | strcmp-fast=ON | streq-fast=ON | hot-memstr=ON | memcmp-xray=ON | pre-transform-id=ON | budget=2000M | clock_nsec=ON | lsl32-fix=ON | nullhdr-guard=4K-all | objarena-fix=ON | init1.5M=ON | barrier=ON | nextprime=ON | worker-cap=4M/16M | vcview-gl=ON | dl-pump=350 | init-nullw=ON | dl-quiet=ON | mtx-retry=ON | mtx-abba=ON | rpass-desc=ON | shader-hunt=ON | vfs-readlog=ON | mtl-diag=ON | zip-multi=ON | vk-surf=ON | vk-drawable=ON | m27-peek=ON | launch-surf=ON | no-ipsw=ON | mtl-hdl=ON | mtl-xray=ON | ui-order=ON | dl-coop=ON | full-xray=ON | fp-bt=ON | dl-repeat=ON | pwrite-cfg=ON | hot-dump=ON | main-vs-wk=ON | cfg-log=ON | q34640=ON | nw-idx=ON | dl-stat=ON | pre-yield=ON | appstate=ON | mtx-init-fix=ON | main-cond-relock=ON | m3b698-log=ON | stale-yield=ON | m3b-ring=ON | m3b-bt=ON | d3-bt=ON | obj3b650-dump=ON | r28-callers=ON | r29-mtxfix=ON | vbit-fix=ON | str-resize=ON | timedwait-etimedout=ON | str-append=ON | str-append-log=ON | appstate-store-xref=ON | proto-diag=ON | appstate-xref-wide=ON | str21a-trap2=ON | r35-dumps=ON | bl2b58dc=ON | alt-str-layout=ON | inc-head=ON | ldurs-unsc=ON | str-pushback=ON | vcmtx-brkreset=ON | r38-98b0diag=ON | sincos-stret=ON | r39-c66d=ON | sshll=ON | r40-c66d0b8=ON | math-batch=ON | r41-b4d=ON | ldr32-bind=ON | r42-rt7=ON | r43-glv=ON | gcd-q=ON | r44-d804=ON | usra-sli=ON | vararg-dict=ON | notif-disp=ON | r46-bt=ON | addp=ON | mv-view=ON | uqadd=ON | present-vc=ON | tbl-tbx=ON | del-ext=ON | gfx-mtx=ON | av-player=ON | saddw=ON | inst-class=ON | ushl=ON | vcasync-32m=ON | av-end=ON | dl100=ON | nstimer=ON | io-launch=ON | bhr-48m=ON | b1000=ON | dl350=ON | r55-bt=ON | crc32-fast=ON | crc32-x1=ON | cache-peek=ON | fast-ldrh-csel=ON | cache-mtlb=ON | lzcopy-fast=ON | hle-fast=ON | samp16=ON | symvec=ON | gtod-fast=ON | neon-fast=ON | fb-hist=ON | ls-idx-fast=ON | ldur-fast=ON | ls-reg-fast=ON | addsub-ext-fast=ON | b1300=ON | rans318f-fast=ON | ldrsw-fmov-shv=ON | osatomic=ON | nop-blr-ccmp-movi=ON | wcap-240m=ON | clz-ldrsb-fast=ON | dispatch-data=ON | bfm-rbit-fast=ON | mtlb-dump=ON | mtl-pipe-desc=ON | rev-ldar-fmul-fast=ON | air-bc-parse=ON | desc-quiet=ON | udiv-smaddl-ucvtf-fast=ON | air-ir-dump=ON | addv-fcvt-fast=ON | md-blob-dump=ON | air-spirv-diag=ON | fp-reg-ld1r-fmulx-smulh-fast=ON | c35-vbr6=ON | strtab-defer=ON | fmov-fcmp-fast=ON | air-bind-spv=ON | mtl-diag-enc=ON | fma-umulh-ldaxr-fast=ON | air-ir-dec=ON | draw-xray=ON | fmaxnm-fcsel-fneg-fast=ON | spv-lower=ON | vk-draw-real=ON | astc-upload=ON | vbo-exact=ON | vp-fit=ON | draw-exec=ON | br-fast=ON | draw-skip=ON | draw-chg=ON | vfmt-fix=ON | tri-strip=ON | sdf-dot=ON | pso-attr=ON | sdf-vp=ON | sdf-uv14=ON | sdf-mix=ON | rth-240m=ON | brk-log=ON | b2000=ON | wcap-640m=ON | wq-64k=ON | mvy-64k=ON | wtot-75=ON | aud-16m=ON | obj-ring=ON | rpd-ring=ON | dtv-cache=ON | trap-cls=ON\n";
     out += "Segments mapped: " + std::to_string(mapRep.segmentsMapped) + " (" + std::to_string(mapRep.totalMappedBytes / (1024 * 1024)) + " MB)\n";
     out += mapRep.summary + "\n";
     out += "Symbols (LC_SYMTAB): " + std::to_string(img.symtabCount) +
@@ -1401,8 +1401,17 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
     std::unordered_map<uint64_t, uint32_t> pageSamples;
     pageSamples.reserve(512);
     std::unordered_map<uint64_t, uint32_t> hot6cSamples;
-    std::unordered_map<uint64_t, uint32_t> mtxMissLrCounts;
-    mtxMissLrCounts.reserve(64);
+    std::array<uint32_t, 64> hot31bBuckets{};
+    std::array<uint32_t, 64> hot35eBuckets{};
+    std::array<uint32_t, 64> hot16kBuckets{};
+    std::array<uint32_t, 64> hot360Buckets{};
+    struct MtxMissLrEntry {
+        uint64_t lr = 0;
+        uint64_t sampleMtx = 0;
+        uint32_t count = 0;
+    };
+    std::array<MtxMissLrEntry, 24> mtxMissLrTable{};
+    size_t mtxMissLrUsed = 0;
     uint32_t pageSampleTick = 0;
     size_t pageSampleTotal = 0;
     size_t pageSampleOverflow = 0;
@@ -3095,7 +3104,15 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                 } else {
                     pageSampleOverflow++;
                 }
-                if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
+                if (samplePage == 0x31b000ULL) {
+                    hot31bBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x35e000ULL) {
+                    hot35eBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x16000ULL) {
+                    hot16kBuckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (samplePage == 0x360000ULL) {
+                    hot360Buckets[(curPcSample & 0xFFFULL) >> 6]++;
+                } else if (curPcSample >= 0x6c000ULL && curPcSample < 0x6f000ULL) {
                     hot6cSamples[curPcSample & ~0x3FULL]++;
                 }
             }
@@ -3452,11 +3469,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     const uint64_t mtx = gCpu.state().x[0];
                                     if (mtx != 0) {
                                         const uint64_t missLr = gCpu.state().x[30];
-                                        auto mit = mtxMissLrCounts.find(missLr);
-                                        if (mit != mtxMissLrCounts.end()) {
-                                            mit->second++;
-                                        } else if (mtxMissLrCounts.size() < 64u) {
-                                            mtxMissLrCounts.emplace(missLr, 1u);
+                                        bool foundMissLr = false;
+                                        for (size_t mi = 0; mi < mtxMissLrUsed; ++mi) {
+                                            if (mtxMissLrTable[mi].lr == missLr) {
+                                                mtxMissLrTable[mi].count++;
+                                                foundMissLr = true;
+                                                break;
+                                            }
+                                        }
+                                        if (!foundMissLr && mtxMissLrUsed < mtxMissLrTable.size()) {
+                                            mtxMissLrTable[mtxMissLrUsed++] = MtxMissLrEntry{missLr, mtx, 1u};
                                         }
                                         const uint8_t* const mb = gCpu.memoryBase();
                                         const size_t msz = gCpu.memorySize();
@@ -4532,14 +4554,41 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     continue;
                                 }
                             }
-                            const std::string rxDesc = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
-                            if (gRuntime.handleMinimalMsgSend(rx, selStr, rxDesc, shimRet, shimNote)) {
-                                if (!readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx).empty()) {
-                                    lastInspectedClassPtr = rx;
+                            std::string cachedInstCls;
+                            uint64_t cachedInstClsPtr = 0;
+                            const bool cachedHasInst = gRuntime.lookupObjectInstance(rx, cachedInstCls, cachedInstClsPtr);
+                            const bool isSilentHotSel =
+                                (selStr == "objectAtIndexedSubscript:" || selStr == "colorAttachments" ||
+                                 selStr == "depthAttachment" || selStr == "stencilAttachment" ||
+                                 selStr == "setTexture:" || selStr == "commandBuffer" ||
+                                 selStr == "commit" || selStr == "presentDrawable:afterMinimumDuration:");
+                            static const std::string kEmptyRxDesc;
+                            if (cachedHasInst && cachedInstClsPtr == 0 && isSilentHotSel &&
+                                cachedInstCls.rfind("MTL", 0) == 0) {
+                                if (loko2k::tryHandleExtendedObjcMsgSend(
+                                        hleCtx, rx, kEmptyRxDesc, kEmptyRxDesc, cachedInstCls, selStr)) {
+                                    continue;
                                 }
-                                out += "  -> " + shimNote + "\n";
-                                gCpu.resumeFromShim(shimRet);
-                                continue;
+                            }
+                            bool rxDescComputed = false;
+                            std::string rxDescCache;
+                            auto getRxDesc = [&]() -> const std::string& {
+                                if (!rxDescComputed) {
+                                    rxDescCache = describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), rx);
+                                    rxDescComputed = true;
+                                }
+                                return rxDescCache;
+                            };
+                            if (selStr == "class" || selStr == "self" || selStr == "retain" ||
+                                selStr == "autorelease" || selStr == "release") {
+                                if (gRuntime.handleMinimalMsgSend(rx, selStr, getRxDesc(), shimRet, shimNote)) {
+                                    if (!readGuestClassName(gCpu.memoryBase(), gCpu.memorySize(), rx).empty()) {
+                                        lastInspectedClassPtr = rx;
+                                    }
+                                    out += "  -> " + shimNote + "\n";
+                                    gCpu.resumeFromShim(shimRet);
+                                    continue;
+                                }
                             }
                             if (selStr == "respondsToSelector:" || selStr == "instancesRespondToSelector:") {
                                 const uint64_t querySelPtr = gCpu.state().x[2];
@@ -4608,7 +4657,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                     }
                                 }
                                 std::ostringstream rn;
-                                rn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                rn << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                    << "\"" << (querySel.empty() ? "<unreadable>" : querySel)
                                    << "\"]) -> " << (hasResp ? "YES" : "NO")
                                    << " (" << reason << ")";
@@ -4624,7 +4673,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 if (!clsName.empty()) {
                                     const uint64_t instHandle = gRuntime.createObjectInstance(clsName, guestClsPtr);
                                     std::ostringstream an;
-                                    an << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                    an << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                        << "]) -> Instance(" << clsName << ") handle=0x" << std::hex << instHandle;
                                     out += "  -> " + an.str() + "\n";
                                     gCpu.resumeFromShim(instHandle);
@@ -4632,18 +4681,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                             }
                             if (selStr == "init") {
-                                std::string instCls;
-                                uint64_t instClsPtr = 0;
-                                if (gRuntime.lookupObjectInstance(rx, instCls, instClsPtr)) {
-                                    const bool hasCustomInit = (instClsPtr != 0) &&
-                                        (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), instClsPtr, "init") != 0);
+                                if (cachedHasInst) {
+                                    const bool hasCustomInit = (cachedInstClsPtr != 0) &&
+                                        (findObjcClassMethodImp(gCpu.memoryBase(), gCpu.memorySize(), cachedInstClsPtr, "init") != 0);
                                     if (!hasCustomInit) {
-                                        const bool isMtlDesc = (instCls.rfind("MTL", 0) == 0 &&
-                                                                instCls.find("Descriptor") != std::string::npos);
-                                        if ((instCls != "NSAutoreleasePool" || nsAutoPoolAllocCount <= 8u) &&
+                                        const bool isMtlDesc = (cachedInstCls.rfind("MTL", 0) == 0 &&
+                                                                cachedInstCls.find("Descriptor") != std::string::npos);
+                                        if ((cachedInstCls != "NSAutoreleasePool" || nsAutoPoolAllocCount <= 8u) &&
                                             (!isMtlDesc || mtlDescAllocLogCount <= 6u)) {
                                             std::ostringstream in;
-                                            in << "HLE objc_msgSend([" << rxDesc << " init]) -> 0x" << std::hex << rx;
+                                            in << "HLE objc_msgSend([" << getRxDesc() << " init]) -> 0x" << std::hex << rx;
                                             out += "  -> " + in.str() + "\n";
                                         }
                                         gCpu.resumeFromShim(rx);
@@ -4919,9 +4966,9 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                 }
                             }
                             {
-                                std::string instCls;
-                                uint64_t instClsPtr = 0;
-                                if (gRuntime.lookupObjectInstance(rx, instCls, instClsPtr)) {
+                                if (cachedHasInst) {
+                                    const std::string& instCls = cachedInstCls;
+                                    const uint64_t instClsPtr = cachedInstClsPtr;
                                     if (instCls == "UIScreen") {
                                         if ((selStr == "bounds" || selStr == "nativeBounds") &&
                                             gRuntime.displayWidthPt() > 0.0 && gRuntime.displayHeightPt() > 0.0) {
@@ -4934,7 +4981,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.setDoubleReg(2, w);
                                             gCpu.setDoubleReg(3, h);
                                             std::ostringstream bn;
-                                            bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                            bn << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                                << "]) -> CGRect{{0, 0}, {" << w << ", " << h << "}} (D0..D3)";
                                             out += "  -> " + bn.str() + "\n";
                                             continue;
@@ -4945,7 +4992,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.resumeFromShim(0);
                                             gCpu.setDoubleReg(0, sc);
                                             std::ostringstream scNote;
-                                            scNote << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                            scNote << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                                    << "]) -> " << sc << " (D0)";
                                             out += "  -> " + scNote.str() + "\n";
                                             continue;
@@ -4958,7 +5005,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             const double h = gCpu.getDoubleReg(3);
                                             gRuntime.setWindowFrame(rx, x, y, w, h);
                                             std::ostringstream wn;
-                                            wn << "HLE objc_msgSend([" << rxDesc << " initWithFrame:{{"
+                                            wn << "HLE objc_msgSend([" << getRxDesc() << " initWithFrame:{{"
                                                << x << ", " << y << "}, {" << w << ", " << h
                                                << "}}]) -> 0x" << std::hex << rx;
                                             out += "  -> " + wn.str() + "\n";
@@ -4976,7 +5023,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 gCpu.setDoubleReg(2, w);
                                                 gCpu.setDoubleReg(3, h);
                                                 std::ostringstream bn;
-                                                bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                                bn << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                                    << "]) -> CGRect{{" << outX << ", " << outY
                                                    << "}, {" << w << ", " << h << "}} (D0..D3)";
                                                 out += "  -> " + bn.str() + "\n";
@@ -4987,7 +5034,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             const uint64_t vc = gCpu.state().x[2];
                                             gRuntime.setWindowRootVC(rx, vc);
                                             std::ostringstream wn;
-                                            wn << "HLE objc_msgSend([" << rxDesc << " setRootViewController:"
+                                            wn << "HLE objc_msgSend([" << getRxDesc() << " setRootViewController:"
                                                << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), vc) << "])";
                                             out += "  -> " + wn.str() + "\n";
                                             gCpu.resumeFromShim(0);
@@ -4996,7 +5043,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                         if (selStr == "rootViewController") {
                                             const uint64_t vc = gRuntime.getWindowRootVC(rx);
                                             std::ostringstream wn;
-                                            wn << "HLE objc_msgSend([" << rxDesc << " rootViewController]) -> 0x" << std::hex << vc;
+                                            wn << "HLE objc_msgSend([" << getRxDesc() << " rootViewController]) -> 0x" << std::hex << vc;
                                             out += "  -> " + wn.str() + "\n";
                                             gCpu.resumeFromShim(vc);
                                             continue;
@@ -5005,7 +5052,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             const uint64_t sub = gCpu.state().x[2];
                                             gRuntime.addWindowSubview(rx, sub);
                                             std::ostringstream wn;
-                                            wn << "HLE objc_msgSend([" << rxDesc << " addSubview:"
+                                            wn << "HLE objc_msgSend([" << getRxDesc() << " addSubview:"
                                                << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), sub) << "])";
                                             out += "  -> " + wn.str() + "\n";
                                             gCpu.resumeFromShim(0);
@@ -5015,7 +5062,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gRuntime.setWindowKeyAndVisible(rx, true);
                                             const uint64_t appSingleton = gRuntime.getOrCreateSingleton("UIApplication");
                                             gRuntime.setObjProp(appSingleton, "keyWindow", rx);
-                                            out += "  -> HLE objc_msgSend([" + rxDesc + " makeKeyAndVisible]) (state tracked)\n";
+                                            out += "  -> HLE objc_msgSend([" + getRxDesc() + " makeKeyAndVisible]) (state tracked)\n";
                                             gCpu.resumeFromShim(0);
                                             continue;
                                         }
@@ -5034,7 +5081,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 const uint64_t col = gCpu.state().x[2];
                                                 gRuntime.setViewBackgroundColor(rx, col);
                                                 std::ostringstream vn;
-                                                vn << "HLE objc_msgSend([" << rxDesc << " setBackgroundColor:"
+                                                vn << "HLE objc_msgSend([" << getRxDesc() << " setBackgroundColor:"
                                                    << describeObjcReceiver(img, gCpu.memoryBase(), gCpu.memorySize(), col) << "])";
                                                 out += "  -> " + vn.str() + "\n";
                                                 gCpu.resumeFromShim(0);
@@ -5043,7 +5090,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             if (selStr == "backgroundColor") {
                                                 const uint64_t col = gRuntime.getViewBackgroundColor(rx);
                                                 std::ostringstream vn;
-                                                vn << "HLE objc_msgSend([" << rxDesc << " backgroundColor]) -> 0x" << std::hex << col;
+                                                vn << "HLE objc_msgSend([" << getRxDesc() << " backgroundColor]) -> 0x" << std::hex << col;
                                                 out += "  -> " + vn.str() + "\n";
                                                 gCpu.resumeFromShim(col);
                                                 continue;
@@ -5051,13 +5098,13 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             if (selStr == "setOpaque:") {
                                                 const bool op = (gCpu.state().x[2] & 0xFFu) != 0;
                                                 gRuntime.setViewOpaque(rx, op);
-                                                out += "  -> HLE objc_msgSend([" + rxDesc + " setOpaque:" + (op ? "YES" : "NO") + "])\n";
+                                                out += "  -> HLE objc_msgSend([" + getRxDesc() + " setOpaque:" + (op ? "YES" : "NO") + "])\n";
                                                 gCpu.resumeFromShim(0);
                                                 continue;
                                             }
                                             if (selStr == "isOpaque") {
                                                 const bool op = gRuntime.isViewOpaque(rx);
-                                                out += "  -> HLE objc_msgSend([" + rxDesc + " isOpaque]) -> " + (op ? "YES" : "NO") + "\n";
+                                                out += "  -> HLE objc_msgSend([" + getRxDesc() + " isOpaque]) -> " + (op ? "YES" : "NO") + "\n";
                                                 gCpu.resumeFromShim(op ? 1ULL : 0ULL);
                                                 continue;
                                             }
@@ -5065,7 +5112,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 const double sf = gCpu.getDoubleReg(0);
                                                 gRuntime.setViewContentScaleFactor(rx, sf);
                                                 std::ostringstream vn;
-                                                vn << "HLE objc_msgSend([" << rxDesc << " setContentScaleFactor:" << sf << "])";
+                                                vn << "HLE objc_msgSend([" << getRxDesc() << " setContentScaleFactor:" << sf << "])";
                                                 out += "  -> " + vn.str() + "\n";
                                                 gCpu.resumeFromShim(0);
                                                 continue;
@@ -5075,7 +5122,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 gCpu.resumeFromShim(0);
                                                 gCpu.setDoubleReg(0, sf);
                                                 std::ostringstream vn;
-                                                vn << "HLE objc_msgSend([" << rxDesc << " contentScaleFactor]) -> " << sf << " (D0)";
+                                                vn << "HLE objc_msgSend([" << getRxDesc() << " contentScaleFactor]) -> " << sf << " (D0)";
                                                 out += "  -> " + vn.str() + "\n";
                                                 continue;
                                             }
@@ -5091,7 +5138,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                                 selStr == "setTranslatesAutoresizingMaskIntoConstraints:" ||
                                                 selStr == "setNeedsLayout" ||
                                                 selStr == "setNeedsDisplay") {
-                                                out += "  -> HLE objc_msgSend([" + rxDesc + " " + selStr + "]) (UIView property tracked)\n";
+                                                out += "  -> HLE objc_msgSend([" + getRxDesc() + " " + selStr + "]) (UIView property tracked)\n";
                                                 gCpu.resumeFromShim(0);
                                                 continue;
                                             }
@@ -5110,7 +5157,7 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                                             gCpu.setDoubleReg(2, w);
                                             gCpu.setDoubleReg(3, h);
                                             std::ostringstream bn;
-                                            bn << "HLE objc_msgSend([" << rxDesc << " " << selStr
+                                            bn << "HLE objc_msgSend([" << getRxDesc() << " " << selStr
                                                << "]) -> CGRect{{" << outX << ", " << outY
                                                << "}, {" << w << ", " << h << "}} (D0..D3)";
                                             out += "  -> " + bn.str() + "\n";
@@ -5121,21 +5168,20 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                             }
                             // Clean-room extended Foundation / UIKit / QuartzCore HLE shims
                             if (!selStr.empty()) {
-                                std::string extInstCls;
-                                uint64_t extGuestClsPtr = 0;
-                                const bool hasInst = gRuntime.lookupObjectInstance(rx, extInstCls, extGuestClsPtr);
-                                const bool guestOverrides = hasInst && extGuestClsPtr != 0 &&
-                                    findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), extGuestClsPtr, selStr) != 0;
+                                const bool guestOverrides = cachedHasInst && cachedInstClsPtr != 0 &&
+                                    findObjcHierarchyMethodImp(gCpu.memoryBase(), gCpu.memorySize(), cachedInstClsPtr, selStr) != 0;
                                 if (!guestOverrides &&
-                                    loko2k::tryHandleExtendedObjcMsgSend(hleCtx, rx, rxDesc, rxBindCls, hasInst ? extInstCls : "", selStr)) {
+                                    loko2k::tryHandleExtendedObjcMsgSend(
+                                        hleCtx, rx, isSilentHotSel ? kEmptyRxDesc : getRxDesc(),
+                                        rxBindCls, cachedHasInst ? cachedInstCls : "", selStr)) {
                                     continue;
                                 }
                             }
                             // Dispatch directly into real compiled ARM64 method on guest Obj-C instances/classes
                             if (!selStr.empty() && callReturnStack.size() < 24) {
-                                uint64_t guestClsPtr = 0;
-                                std::string instCls;
-                                if (gRuntime.lookupObjectInstance(rx, instCls, guestClsPtr) && guestClsPtr != 0) {
+                                if (cachedHasInst && cachedInstClsPtr != 0) {
+                                    const std::string& instCls = cachedInstCls;
+                                    const uint64_t guestClsPtr = cachedInstClsPtr;
                                     const uint64_t methodImp = findObjcHierarchyMethodImp(
                                         gCpu.memoryBase(), gCpu.memorySize(), guestClsPtr, selStr
                                     );
@@ -5768,6 +5814,30 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
                << ": " << activePages[k].second << " (" << std::fixed << std::setprecision(1) << pct << "%)\n";
         }
         out += hs.str();
+        auto printPageBuckets = [&](const char* label, uint64_t pageBase, const std::array<uint32_t, 64>& buckets) {
+            std::vector<std::pair<uint64_t, uint32_t>> active;
+            for (size_t bi = 0; bi < buckets.size(); ++bi) {
+                if (buckets[bi] > 0) {
+                    active.emplace_back(pageBase + (static_cast<uint64_t>(bi) << 6), buckets[bi]);
+                }
+            }
+            if (active.empty()) return;
+            std::sort(active.begin(), active.end(), [](const auto& a, const auto& b) {
+                return a.second > b.second;
+            });
+            std::ostringstream bs;
+            bs << "  " << label << " (64B buckets):";
+            const size_t showB = std::min<size_t>(8u, active.size());
+            for (size_t k = 0; k < showB; ++k) {
+                bs << " 0x" << std::hex << active[k].first << "=" << std::dec << active[k].second;
+            }
+            bs << "\n";
+            out += bs.str();
+        };
+        printPageBuckets("Hot 0x31b", 0x31b000ULL, hot31bBuckets);
+        printPageBuckets("Hot 0x35e", 0x35e000ULL, hot35eBuckets);
+        printPageBuckets("Hot 0x16", 0x16000ULL, hot16kBuckets);
+        printPageBuckets("Hot 0x360", 0x360000ULL, hot360Buckets);
         if (!hot6cSamples.empty()) {
             std::vector<std::pair<uint64_t, uint32_t>> h6c(hot6cSamples.begin(), hot6cSamples.end());
             std::sort(h6c.begin(), h6c.end(), [](const auto& a, const auto& b) {
@@ -5813,15 +5883,16 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
            << " getTime=" << mainGetTimeCalls << "/" << wkGetTimeCalls
            << " bcast=" << mainBcastCalls << "/" << wkBcastCalls
            << " msgSend=" << mainMsgSendCalls << "/" << wkMsgSendCalls << "\n";
-        if (!mtxMissLrCounts.empty()) {
-            std::vector<std::pair<uint64_t, uint32_t>> mlr(mtxMissLrCounts.begin(), mtxMissLrCounts.end());
+        if (mtxMissLrUsed > 0) {
+            std::vector<MtxMissLrEntry> mlr(mtxMissLrTable.begin(), mtxMissLrTable.begin() + mtxMissLrUsed);
             std::sort(mlr.begin(), mlr.end(), [](const auto& a, const auto& b) {
-                return a.second > b.second;
+                return a.count > b.count;
             });
             ss << "  MtxMissLR:";
             const size_t showM = std::min<size_t>(8u, mlr.size());
             for (size_t i = 0; i < showM; ++i) {
-                ss << " 0x" << std::hex << mlr[i].first << "=" << std::dec << mlr[i].second;
+                ss << " 0x" << std::hex << mlr[i].lr << "=" << std::dec << mlr[i].count
+                   << "(m=0x" << std::hex << mlr[i].sampleMtx << std::dec << ")";
             }
             ss << "\n";
         }
@@ -6016,6 +6087,10 @@ Java_com_example_nativebridge_EmulatorBridge_nativeTraceEntry(
         dumpRange("Hot318f head 0x318f3e8", 0x318f3e8ULL, 0x318f4d0ULL);
         dumpRange("Hot318f mid 0x318f4d0", 0x318f4d0ULL, 0x318f5c0ULL);
         dumpRange("Hot318f tail 0x318f5c0", 0x318f5c0ULL, 0x318f6b0ULL);
+        dumpRange("Hot31b head 0x31b2c0", 0x31b2c0ULL, 0x31b3a0ULL);
+        dumpRange("Hot31b mid 0x31b3a0", 0x31b3a0ULL, 0x31b480ULL);
+        dumpRange("Hot31b tail 0x31b480", 0x31b480ULL, 0x31b530ULL);
+        dumpRange("Worker18 head 0x30c5280", 0x30c5280ULL, 0x30c5334ULL);
         auto dumpObjcClassMethods = [&](const char* label, uint64_t clsPtr) {
             if (clsPtr == 0 || (clsPtr & (1ULL << 63)) != 0 || clsPtr + 40ULL > msz) return;
             uint64_t gBits = 0, gBaseMethods = 0;

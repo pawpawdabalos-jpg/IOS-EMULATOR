@@ -11263,8 +11263,12 @@ bool tryHandleExtendedObjcMsgSend(
     }
 
     if (instCls == "MTLRenderPassColorAttachmentDescriptorArray") {
+        static constexpr const char* kColorAttKeys[16] = {
+            "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7",
+            "c8", "c9", "c10", "c11", "c12", "c13", "c14", "c15"
+        };
         if (selStr == "objectAtIndexedSubscript:" || selStr == "objectAtIndex:") {
-            const std::string key = "c" + std::to_string(st.x[2] & 15ULL);
+            const char* key = kColorAttKeys[st.x[2] & 15ULL];
             uint64_t att = 0;
             if (!ctx.runtime.getObjProp(rx, key, att) || att == 0) {
                 att = ctx.runtime.createObjectInstance("MTLRenderPassColorAttachmentDescriptor", 0);
@@ -11274,7 +11278,7 @@ bool tryHandleExtendedObjcMsgSend(
             return true;
         }
         if (selStr == "setObject:atIndexedSubscript:") {
-            const std::string key = "c" + std::to_string(st.x[3] & 15ULL);
+            const char* key = kColorAttKeys[st.x[3] & 15ULL];
             ctx.runtime.setObjProp(rx, key, st.x[2]);
             ctx.cpu.resumeFromShim(0);
             return true;
