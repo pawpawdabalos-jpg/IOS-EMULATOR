@@ -91,6 +91,7 @@ public:
     uint64_t vcMtxUnlockFastCalls() const { return vcMtxUnlockFastCalls_; }
     uint64_t w18MtxFastCalls() const { return w18MtxFastCalls_; }
     uint64_t poolPopFastCalls() const { return poolPopFastCalls_; }
+    uint64_t poolPushFastCalls() const { return poolPushFastCalls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -114,7 +115,7 @@ private:
         uint64_t count = 0;
     };
     void recordNullWrite(uint64_t pc, uint64_t addr, uint64_t val);
-    bool tryFastVcMutex(uint64_t pc, uint32_t insn, uint64_t x0, uint64_t lr, uint64_t& outX0, uint64_t& outNextPc);
+    bool tryFastVcMutex(uint64_t pc, uint32_t insn, uint64_t x0, uint64_t x1, uint64_t lr, uint64_t& outX0, uint64_t& outNextPc);
     uint8_t* memoryBase_ = nullptr;
     size_t memorySize_ = 0;
     uint64_t lastTrapTarget_ = 0;
@@ -159,6 +160,9 @@ private:
     uint64_t poolPopFastCalls_ = 0;
     bool poolPopSigChecked_ = false;
     bool poolPopSigOk_ = false;
+    uint64_t poolPushFastCalls_ = 0;
+    bool poolPushSigChecked_ = false;
+    bool poolPushSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};

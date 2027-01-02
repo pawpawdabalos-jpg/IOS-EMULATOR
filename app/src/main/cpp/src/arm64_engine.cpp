@@ -195,6 +195,9 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     poolPopFastCalls_ = 0;
     poolPopSigChecked_ = false;
     poolPopSigOk_ = false;
+    poolPushFastCalls_ = 0;
+    poolPushSigChecked_ = false;
+    poolPushSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -249,6 +252,9 @@ void Arm64Engine::shutdown() {
     poolPopFastCalls_ = 0;
     poolPopSigChecked_ = false;
     poolPopSigOk_ = false;
+    poolPushFastCalls_ = 0;
+    poolPushSigChecked_ = false;
+    poolPushSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -300,6 +306,9 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     poolPopFastCalls_ = 0;
     poolPopSigChecked_ = false;
     poolPopSigOk_ = false;
+    poolPushFastCalls_ = 0;
+    poolPushSigChecked_ = false;
+    poolPushSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -413,17 +422,96 @@ bool Arm64Engine::tryFastVcMutex(
     uint64_t pc,
     uint32_t insn,
     uint64_t x0,
+    uint64_t x1,
     uint64_t lr,
     uint64_t& outX0,
     uint64_t& outNextPc
 ) {
     uint8_t* const mem = memoryBase_;
     const size_t memSize = memorySize_;
-    if (inInitPhase_ || fastMutexCtx_ == nullptr || currentMachTid_ == 0ULL ||
-        insn != 0xa9be4ff4u || !mem) {
+    if (inInitPhase_ || fastMutexCtx_ == nullptr || currentMachTid_ == 0ULL || !mem) {
         return false;
     }
     const uint64_t mtx = x0;
+    if (pc == 0x31b3e4ULL) {
+        if (insn != 0xd10103ffu || fastMutexCtx_->coopAnyMutexWaiter ||
+            mtx < 0x1000ULL || mtx + 0x50ULL > memSize ||
+            mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL || mtx == 0x20800c08ULL) {
+            return false;
+        }
+        if (__builtin_expect(!poolPushSigChecked_, 0)) {
+            poolPushSigChecked_ = true;
+            poolPushSigOk_ = false;
+            static constexpr uint32_t kPoolPushHeadSig[10] = {
+                0xa90157f6u, 0xa9024ff4u, 0xa9037bfdu, 0x9100c3fdu,
+                0xaa0003f3u, 0xf90007e1u, 0x940113aeu, 0x91010274u,
+                0xb9404a68u, 0x350004c8u
+            };
+            static constexpr uint32_t kPoolPushTailSig[10] = {
+                0x910023e1u, 0xaa1403e0u, 0x94000008u, 0xaa1303e0u,
+                0x94011382u, 0xa9437bfdu, 0xa9424ff4u, 0xa94157f6u,
+                0x910103ffu, 0xd65f03c0u
+            };
+            static constexpr uint32_t kVecPushHeadSig[9] = {
+                0xa9bd57f6u, 0xa9014ff4u, 0xa9027bfdu, 0x910083fdu,
+                0xaa0103f4u, 0xaa0003f3u, 0x29412408u, 0x6b09011fu,
+                0x54000a21u
+            };
+            static constexpr uint32_t kVecPushFastSig[9] = {
+                0xf9400289u, 0xf940026au, 0x1100050bu, 0xb9000a6bu,
+                0xf8285949u, 0xa9427bfdu, 0xa9414ff4u, 0xa8c357f6u,
+                0xd65f03c0u
+            };
+            if (0x31b654ULL <= memSize && 0x3602c0ULL <= memSize) {
+                bool ok =
+                    (std::memcmp(mem + 0x31b3e8ULL, kPoolPushHeadSig, sizeof(kPoolPushHeadSig)) == 0) &&
+                    (std::memcmp(mem + 0x31b4a4ULL, kPoolPushTailSig, sizeof(kPoolPushTailSig)) == 0) &&
+                    (std::memcmp(mem + 0x31b4ccULL, kVecPushHeadSig, sizeof(kVecPushHeadSig)) == 0) &&
+                    (std::memcmp(mem + 0x31b630ULL, kVecPushFastSig, sizeof(kVecPushFastSig)) == 0);
+                if (ok) {
+                    uint32_t bLock = 0u, bUnlock = 0u;
+                    std::memcpy(&bLock, mem + 0x3602b8ULL, 4);
+                    std::memcpy(&bUnlock, mem + 0x3602bcULL, 4);
+                    ok = (bLock == 0x14eaf7a8u && bUnlock == 0x14eaf7adu);
+                }
+                poolPushSigOk_ = ok;
+            }
+        }
+        if (__builtin_expect(!poolPushSigOk_, 0)) {
+            return false;
+        }
+        bool cacheHit = false;
+        CoopMutexState& ms = fastMutexCtx_->getOrCreateCoopMutexFast(mtx, cacheHit);
+        if (ms.ownerTid != 0ULL) {
+            return false;
+        }
+        uint32_t count = 0u;
+        uint32_t cap = 0u;
+        uint64_t arrPtr = 0ULL;
+        std::memcpy(&count, mem + mtx + 0x48ULL, 4);
+        std::memcpy(&cap, mem + mtx + 0x4cULL, 4);
+        if (count == 0u || count >= cap) {
+            return false;
+        }
+        std::memcpy(&arrPtr, mem + mtx + 0x40ULL, 8);
+        const uint64_t elemAddr = arrPtr + static_cast<uint64_t>(count) * 8ULL;
+        if (arrPtr < 0x1000ULL || elemAddr > memSize || memSize - elemAddr < 8ULL) {
+            return false;
+        }
+        const uint32_t newCount = count + 1u;
+        std::memcpy(mem + elemAddr, &x1, 8);
+        std::memcpy(mem + mtx + 0x48ULL, &newCount, 4);
+        fastMutexCtx_->hotMutexFastCalls += 2u;
+        if (cacheHit) fastMutexCtx_->hotMutexCacheHits += 2u;
+        fastMutexCtx_->hotMutexSkipFlushCalls++;
+        poolPushFastCalls_++;
+        outX0 = 0ULL;
+        outNextPc = lr;
+        return true;
+    }
+    if (insn != 0xa9be4ff4u) {
+        return false;
+    }
     if (pc == 0x30c5304ULL || pc == 0x30c5334ULL) {
         const bool isLock = (pc == 0x30c5304ULL);
         if (isLock) {
@@ -1234,10 +1322,10 @@ uint32_t Arm64Engine::runFastSlice(
         // without bloating runFastSlice L1i cache footprint.
         if (__builtin_expect((pc == 0x15b3cULL || pc == 0x15a5cULL ||
                               pc == 0x30c5304ULL || pc == 0x30c5334ULL ||
-                              pc == 0x31b380ULL) && !inInitPhase_, 0)) {
+                              pc == 0x31b380ULL || pc == 0x31b3e4ULL) && !inInitPhase_, 0)) {
             uint64_t retX0 = 0ULL;
             uint64_t nextPc = 0ULL;
-            if (tryFastVcMutex(pc, insn, x[0], x[30], retX0, nextPc)) {
+            if (tryFastVcMutex(pc, insn, x[0], x[1], x[30], retX0, nextPc)) {
                 x[0] = retX0;
                 pc = nextPc;
                 execCount++;
