@@ -164,6 +164,9 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     lzCopyAccelBytes_ = 0;
     rans318fAccelCalls_ = 0;
     rans318fAccelBytes_ = 0;
+    strEqAccelCalls_ = 0;
+    strEqSigChecked_ = false;
+    strEqSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -187,6 +190,9 @@ void Arm64Engine::shutdown() {
     lzCopyAccelBytes_ = 0;
     rans318fAccelCalls_ = 0;
     rans318fAccelBytes_ = 0;
+    strEqAccelCalls_ = 0;
+    strEqSigChecked_ = false;
+    strEqSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -213,6 +219,9 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     lzCopyAccelBytes_ = 0;
     rans318fAccelCalls_ = 0;
     rans318fAccelBytes_ = 0;
+    strEqAccelCalls_ = 0;
+    strEqSigChecked_ = false;
+    strEqSigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -684,6 +693,62 @@ uint32_t Arm64Engine::runFastSlice(
                     rans318fAccelCalls_++;
                     rans318fAccelBytes_ += decoded;
                     continue;
+                }
+            }
+        }
+
+        // 0d. Exact native fast-path for guest SSO string-eq helper (0x35f5b0)
+        // Eliminates millions of dyld _strlen/_memcmp traps inside linear ECS/schema registry scans.
+        if (__builtin_expect(pc == 0x35f5b0ULL && insn == 0xa9bd57f6u, 0)) {
+            if (__builtin_expect(!strEqSigChecked_, 0)) {
+                strEqSigChecked_ = true;
+                strEqSigOk_ = false;
+                if (0x35f5dcULL <= memSize) {
+                    uint32_t w0 = 0u, w1 = 0u, w2 = 0u;
+                    std::memcpy(&w0, mem + 0x35f5c0ULL, 4);
+                    std::memcpy(&w1, mem + 0x35f5c4ULL, 4);
+                    std::memcpy(&w2, mem + 0x35f5d8ULL, 4);
+                    strEqSigOk_ = (w0 == 0xaa0103f3u && w1 == 0xb9400014u && w2 == 0x94eafb82u);
+                }
+            }
+            if (__builtin_expect(strEqSigOk_, 1)) {
+                const uint64_t obj = x[0];
+                const uint64_t rhs = x[1];
+                if (obj >= 0x1000ULL && obj <= memSize && memSize - obj >= 16u) {
+                    uint32_t llen = 0u;
+                    std::memcpy(&llen, mem + obj, 4);
+                    uint64_t heapPtr = 0ULL;
+                    std::memcpy(&heapPtr, mem + obj + 8ULL, 8);
+                    const uint64_t lhs = (llen < 12u) ? (obj + 8ULL) : heapPtr;
+                    if (llen <= 0x10000u && lhs >= 0x1000ULL && lhs <= memSize && memSize - lhs >= llen) {
+                        if (rhs == 0ULL) {
+                            x[0] = 0ULL;
+                            setAddSubFlags(pstate, false, true, 0xFFFFFFFFULL, 0ULL, 0xFFFFFFFFULL);
+                            pc = x[30];
+                            execCount++;
+                            strEqAccelCalls_++;
+                            continue;
+                        }
+                        if (rhs >= 0x1000ULL && rhs < memSize) {
+                            const size_t availR = memSize - static_cast<size_t>(rhs);
+                            const size_t scanLen = std::min<size_t>(availR, static_cast<size_t>(llen) + 1u);
+                            const void* nul = std::memchr(mem + rhs, 0, scanLen);
+                            if (nul != nullptr || availR > static_cast<size_t>(llen)) {
+                                const size_t rlen = (nul != nullptr)
+                                    ? static_cast<size_t>(static_cast<const uint8_t*>(nul) - (mem + rhs))
+                                    : (static_cast<size_t>(llen) + 1u);
+                                const bool eq = (rlen == static_cast<size_t>(llen)) &&
+                                    (llen == 0u || std::memcmp(mem + lhs, mem + rhs, llen) == 0);
+                                x[0] = eq ? 1ULL : 0ULL;
+                                const uint64_t cmpVal = eq ? 0ULL : 1ULL;
+                                setAddSubFlags(pstate, false, true, cmpVal, 0ULL, cmpVal);
+                                pc = x[30];
+                                execCount++;
+                                strEqAccelCalls_++;
+                                continue;
+                            }
+                        }
+                    }
                 }
             }
         }
