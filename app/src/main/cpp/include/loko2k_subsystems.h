@@ -104,6 +104,7 @@ public:
     uint64_t fastTlsGetSpecCalls() const { return fastTlsGetSpecCalls_; }
     uint64_t fastBzeroCalls() const { return fastBzeroCalls_; }
     uint64_t fastGtodCalls() const { return fastGtodCalls_; }
+    uint64_t scan2d07Calls() const { return scan2d07Calls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -200,6 +201,9 @@ private:
     uint64_t fastGtodCalls_ = 0;
     bool fastGtodSigChecked_ = false;
     bool fastGtodSigOk_ = false;
+    uint64_t scan2d07Calls_ = 0;
+    bool scan2d07SigChecked_ = false;
+    bool scan2d07SigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};

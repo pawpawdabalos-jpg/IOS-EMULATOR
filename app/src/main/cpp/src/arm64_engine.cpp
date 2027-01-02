@@ -223,6 +223,9 @@ EngineStatus Arm64Engine::initialize(size_t guestMemoryBytes, int32_t threadCoun
     fastGtodCalls_ = 0;
     fastGtodSigChecked_ = false;
     fastGtodSigOk_ = false;
+    scan2d07Calls_ = 0;
+    scan2d07SigChecked_ = false;
+    scan2d07SigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -304,6 +307,9 @@ void Arm64Engine::shutdown() {
     fastGtodCalls_ = 0;
     fastGtodSigChecked_ = false;
     fastGtodSigOk_ = false;
+    scan2d07Calls_ = 0;
+    scan2d07SigChecked_ = false;
+    scan2d07SigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -379,6 +385,9 @@ EngineStatus Arm64Engine::loadEntry(uint64_t entryPc, uint64_t initialSp) {
     fastGtodCalls_ = 0;
     fastGtodSigChecked_ = false;
     fastGtodSigOk_ = false;
+    scan2d07Calls_ = 0;
+    scan2d07SigChecked_ = false;
+    scan2d07SigOk_ = false;
     neonFastOps_ = 0;
     fallbackSteps_ = 0;
     fallbackSamples_.fill({});
@@ -506,7 +515,7 @@ bool Arm64Engine::tryFastVcMutex(
     if (pc == 0x31b3e4ULL) {
         if (insn != 0xd10103ffu || fastMutexCtx_->coopAnyMutexWaiter ||
             mtx < 0x1000ULL || mtx + 0x50ULL > memSize ||
-            mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL || mtx == 0x20800c08ULL) {
+            mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL) {
             return false;
         }
         if (__builtin_expect(!poolPushSigChecked_, 0)) {
@@ -622,7 +631,7 @@ bool Arm64Engine::tryFastVcMutex(
             return true;
         }
         if (mtx < 0x1000ULL || mtx + 0x40ULL > memSize ||
-            mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL || mtx == 0x20800c08ULL) {
+            mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL) {
             return false;
         }
         if (isLock) {
@@ -666,7 +675,7 @@ bool Arm64Engine::tryFastVcMutex(
     }
 
     if (mtx < 0x1000ULL || mtx + 0x4cULL > memSize ||
-        mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL || mtx == 0x20800c08ULL) {
+        mtx == 0x2003b698ULL || mtx == 0xd3778f0ULL) {
         return false;
     }
 
@@ -1266,12 +1275,12 @@ uint32_t Arm64Engine::runFastSlice(
             }
         }
 
-        // 0c..0h. Single 64-bit hot-PC page mask gating all address-specific fast-paths:
-        //   0x30c5(&63=5), 0x318f(&63=15), 0x15(&63=21), 0x16(&63=22),
+        // 0c..0i. Single 64-bit hot-PC page mask gating all address-specific fast-paths:
+        //   0x30c5(&63=5), 0x318f(&63=15), 0x2d0(&63=16), 0x15(&63=21), 0x16(&63=22),
         //   0x31b(&63=27), 0x3e1d(&63=29), 0x3e1e(&63=30), 0x35f(&63=31).
-        // Avoids 14+ sequential PC compares/branches per instruction on cold hot-loop pages.
+        // Avoids 15+ sequential PC compares/branches per instruction on cold hot-loop pages.
         static constexpr uint64_t kHotPcPageMask =
-            (1ULL << 5) | (1ULL << 15) | (1ULL << 21) | (1ULL << 22) |
+            (1ULL << 5) | (1ULL << 15) | (1ULL << 16) | (1ULL << 21) | (1ULL << 22) |
             (1ULL << 27) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31);
         if (__builtin_expect(((kHotPcPageMask >> ((pc >> 12) & 63u)) & 1ULL) != 0ULL, 0)) {
 
@@ -1646,8 +1655,170 @@ uint32_t Arm64Engine::runFastSlice(
                 execCount++;
                 continue;
             }
+        // 0i. Exact bit-for-bit native accelerator for guest array flag scan loop
+        // (0x2d07e4..0x2d0824 calling leaf vtable method 0x35c13c: (obj[0xf9] >> 2) & 1).
+        // Covers ~10.7% of total sampled instructions (0x2d0000 + 0x35c000).
+        } else if (!inInitPhase_ && pc == 0x2d07e4ULL && insn == 0x9100077bu) {
+            if (__builtin_expect(!scan2d07SigChecked_, 0)) {
+                scan2d07SigChecked_ = true;
+                scan2d07SigOk_ = false;
+                static constexpr uint32_t kScan2d07Sig[17] = {
+                    0x9100077bu, 0xf9400aa8u, 0xb945f109u, 0xeb09037fu,
+                    0x540006a2u, 0xb945d909u, 0xeb09037fu, 0x54000082u,
+                    0xf942e908u, 0xf87b791au, 0x14000002u, 0xd280001au,
+                    0xf9400348u, 0xf9405d08u, 0xaa1a03e0u, 0xd63f0100u,
+                    0x34fffe00u
+                };
+                static constexpr uint32_t kFlagFn35c13cSig[3] = {
+                    0x3943e408u, 0x53020900u, 0xd65f03c0u
+                };
+                if (0x2d0828ULL <= memSize && 0x35c148ULL <= memSize) {
+                    scan2d07SigOk_ =
+                        (std::memcmp(mem + 0x2d07e4ULL, kScan2d07Sig, sizeof(kScan2d07Sig)) == 0) &&
+                        (std::memcmp(mem + 0x35c13cULL, kFlagFn35c13cSig, sizeof(kFlagFn35c13cSig)) == 0);
+                }
+            }
+            if (__builtin_expect(scan2d07SigOk_, 1) &&
+                x[21] >= 0x1000ULL && x[21] <= memSize && memSize - x[21] >= 0x18ULL) {
+                uint64_t base = 0ULL;
+                std::memcpy(&base, mem + x[21] + 0x10ULL, 8);
+                if (base >= 0x1000ULL && base <= memSize && memSize - base >= 0x5f4ULL) {
+                    uint32_t count = 0u;
+                    uint32_t cap = 0u;
+                    uint64_t arr = 0ULL;
+                    std::memcpy(&count, mem + base + 0x5f0ULL, 4);
+                    std::memcpy(&cap, mem + base + 0x5d8ULL, 4);
+                    std::memcpy(&arr, mem + base + 0x5d0ULL, 8);
+                    const uint64_t count64 = static_cast<uint64_t>(count);
+                    const uint64_t cap64 = static_cast<uint64_t>(cap);
+                    constexpr uint32_t kMaxBurst = 65536u;
+                    uint64_t idx = x[27];
+                    uint64_t scanned = 0ULL;
+                    uint64_t lastObj = x[26];
+                    uint64_t lastFlagByte = 0ULL;
+                    bool ranAnyBody = false;
+                    bool handled = false;
+                    for (uint32_t iter = 0u; iter < kMaxBurst; ++iter) {
+                        idx = idx + 1ULL;
+                        if (idx >= count64) {
+                            x[27] = idx;
+                            x[8] = base;
+                            x[9] = count64;
+                            if (ranAnyBody) {
+                                x[26] = lastObj;
+                                x[0] = 0ULL;
+                                x[30] = 0x2d0824ULL;
+                            }
+                            setAddSubFlags(pstate, true, true, idx, count64, idx - count64);
+                            pc = 0x2d08c8ULL;
+                            scanned++;
+                            handled = true;
+                            break;
+                        }
+                        if (idx >= cap64) {
+                            x[27] = idx;
+                            x[26] = 0ULL;
+                            x[8] = base;
+                            x[9] = cap64;
+                            setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                            pc = 0x2d0814ULL;
+                            scanned++;
+                            handled = true;
+                            break;
+                        }
+                        if (arr < 0x1000ULL || arr > memSize || (memSize - arr) < 8ULL ||
+                            idx >= (memSize - arr) / 8ULL) {
+                            if (ranAnyBody) {
+                                x[27] = idx;
+                                x[8] = base;
+                                x[9] = cap64;
+                                x[26] = lastObj;
+                                x[0] = 0ULL;
+                                x[30] = 0x2d0824ULL;
+                                setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                                pc = 0x2d0804ULL;
+                                handled = true;
+                            }
+                            break;
+                        }
+                        uint64_t obj = 0ULL;
+                        std::memcpy(&obj, mem + arr + idx * 8ULL, 8);
+                        if (obj < 0x1000ULL || obj > memSize || memSize - obj < 0xfaULL) {
+                            x[27] = idx;
+                            x[26] = obj;
+                            x[8] = arr;
+                            x[9] = cap64;
+                            setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                            pc = 0x2d0814ULL;
+                            scanned++;
+                            handled = true;
+                            break;
+                        }
+                        uint64_t vtbl = 0ULL;
+                        std::memcpy(&vtbl, mem + obj, 8);
+                        if (vtbl < 0x1000ULL || vtbl > memSize || memSize - vtbl < 0xc0ULL) {
+                            x[27] = idx;
+                            x[26] = obj;
+                            x[8] = vtbl;
+                            x[9] = cap64;
+                            setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                            pc = 0x2d0818ULL;
+                            scanned++;
+                            handled = true;
+                            break;
+                        }
+                        uint64_t fn = 0ULL;
+                        std::memcpy(&fn, mem + vtbl + 0xb8ULL, 8);
+                        if (__builtin_expect(fn != 0x35c13cULL, 0)) {
+                            x[27] = idx;
+                            x[26] = obj;
+                            x[8] = fn;
+                            x[9] = cap64;
+                            x[0] = obj;
+                            setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                            pc = 0x2d0820ULL;
+                            scanned++;
+                            handled = true;
+                            break;
+                        }
+                        const uint64_t flagByte = static_cast<uint64_t>(mem[obj + 0xf9ULL]);
+                        lastObj = obj;
+                        lastFlagByte = flagByte;
+                        ranAnyBody = true;
+                        scanned++;
+                        if ((flagByte & 4ULL) != 0ULL) {
+                            x[27] = idx;
+                            x[26] = obj;
+                            x[0] = 1ULL;
+                            x[8] = flagByte;
+                            x[9] = cap64;
+                            x[30] = 0x2d0824ULL;
+                            setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                            pc = 0x2d0828ULL;
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if (!handled && ranAnyBody) {
+                        x[27] = idx;
+                        x[26] = lastObj;
+                        x[0] = 0ULL;
+                        x[8] = lastFlagByte;
+                        x[9] = cap64;
+                        x[30] = 0x2d0824ULL;
+                        setAddSubFlags(pstate, true, true, idx, cap64, idx - cap64);
+                        pc = 0x2d07e4ULL;
+                        handled = true;
+                    }
+                    if (handled) {
+                        execCount++;
+                        scan2d07Calls_ += scanned;
+                        continue;
+                    }
+                }
+            }
         }
-        } // end kHotPcPageMask gate (0c..0h)
+        } // end kHotPcPageMask gate (0c..0i)
 
         // 1. STR / LDR (unsigned immediate, 32-bit & 64-bit)
         if ((insn & 0xBF800000u) == 0xB9000000u) {
