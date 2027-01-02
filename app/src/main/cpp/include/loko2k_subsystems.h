@@ -89,6 +89,8 @@ public:
     void setInInitPhase(bool inInit) { inInitPhase_ = inInit; }
     uint64_t vcMtxLockFastCalls() const { return vcMtxLockFastCalls_; }
     uint64_t vcMtxUnlockFastCalls() const { return vcMtxUnlockFastCalls_; }
+    uint64_t w18MtxFastCalls() const { return w18MtxFastCalls_; }
+    uint64_t poolPopFastCalls() const { return poolPopFastCalls_; }
     uint64_t neonFastOps() const { return neonFastOps_; }
     uint64_t fallbackSteps() const { return fallbackSteps_; }
     std::string formatFallbackSummary() const;
@@ -149,6 +151,14 @@ private:
     bool vcMtxLockSigOk_ = false;
     bool vcMtxUnlockSigChecked_ = false;
     bool vcMtxUnlockSigOk_ = false;
+    uint64_t w18MtxFastCalls_ = 0;
+    bool w18MtxLockSigChecked_ = false;
+    bool w18MtxLockSigOk_ = false;
+    bool w18MtxUnlockSigChecked_ = false;
+    bool w18MtxUnlockSigOk_ = false;
+    uint64_t poolPopFastCalls_ = 0;
+    bool poolPopSigChecked_ = false;
+    bool poolPopSigOk_ = false;
     uint64_t neonFastOps_ = 0;
     uint64_t fallbackSteps_ = 0;
     std::array<FallbackSample, 16> fallbackSamples_{};
